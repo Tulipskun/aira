@@ -414,7 +414,7 @@ async def respond(question: str, session_key: str, channel=None) -> str:
                     # What she said before looking things up is not the answer.
                     text.clear()
                     await session.send_tool_response(
-                        function_responses=_tool_responses(call, session_key))
+                        function_responses=await _tool_responses(call, session_key))
                     continue
                 content = getattr(message, "server_content", None)
                 if content and content.output_transcription:
