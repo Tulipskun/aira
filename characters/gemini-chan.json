@@ -14,5 +14,5 @@
   "promptFile": "prompts/gemini-chan.md",
   "enabled": true,
   "assistant": true,
-  "avatarFile": "gemini-chan_02.png"
+  "avatarFile": "gemini-chan_01.png"
 }
