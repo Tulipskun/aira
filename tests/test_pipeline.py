@@ -184,7 +184,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
                 "text": "Gemini-chan ช่วยอธิบาย idle.py หน่อย", "session_key": "group:call",
                 "user_id": "1", "user": "Yuuta",
             })
-        self.assertEqual([item.id for item in selected], ["isla", "gemini-chan"])
+        self.assertEqual([item.id for item in selected], ["gemini-chan"])
         self.assertNotIn("gemini-chan", asked, "no need to ask the model about a called helper")
 
     async def test_mentioning_the_bot_also_calls_her(self):
@@ -201,7 +201,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
                 "text": "ช่วยดูให้หน่อย", "session_key": "group:call2", "user_id": "1",
                 "user": "Yuuta", "assistant_called": True,
             })
-        self.assertEqual([item.id for item in selected], ["isla", "gemini-chan"])
+        self.assertEqual([item.id for item in selected], ["gemini-chan"])
 
     async def test_the_assistant_stays_out_of_another_bots_message(self):
         chars = [

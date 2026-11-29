@@ -2,8 +2,15 @@
   "id": "gemini-chan",
   "name": "Gemini-chan",
   "aliases": [
+    "Gemini",
+    "เจมินี่",
+    "เจมินิ",
+    "เจมินี",
+    "จีนี่",
     "เจมินี่จัง",
-    "เจมินิจัง"
+    "เจมินิจัง",
+    "gemini chan",
+    "gemini-chan"
   ],
   "promptFile": "prompts/gemini-chan.md",
   "enabled": true,

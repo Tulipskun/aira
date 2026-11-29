@@ -337,6 +337,11 @@ async def select_characters(message: dict, prepared_media=None, superseded=None)
         if not message.get("is_bot") and item not in called_assistants
     }
 
+    if not message.get("is_bot") and not broadcast and called_assistants:
+        # The line calls her: she answers it herself, and the cast stays out of it.
+        log.info("Character selector decision: selected=%s assistant_called=True",
+                 [item.id for item in called_assistants])
+        return called_assistants
     if not message.get("is_bot") and not broadcast:
         # Somebody spoke to one of them, so somebody answers: the decision model picks
         # who, and its question has no way to answer "nobody". A call to the whole
