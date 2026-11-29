@@ -396,6 +396,42 @@ async def decide_speaker(shared_input: str, candidates: dict[str, str]) -> str:
     return picked if picked in candidates else ""
 
 
+async def decide_addressed(shared_input: str, candidates: dict[str, str]) -> str:
+    """Who the line is talking to, decided from meaning rather than spelling.
+
+    ``candidates`` maps an id to a short description; ``none`` is always an option.
+    A misspelled name still resolves here, which a list of names cannot do.
+    """
+    client = _live_client("gemini1")
+    criteria = dict(candidates)
+    criteria["none"] = "ไม่ได้เจาะจงตัวใดตัวหนึ่ง"
+    payload = {"who": {
+        "type": "choice",
+        "criteria": {key: value[:160] for key, value in criteria.items()},
+        "instructions": (
+            "อ่านข้อความล่าสุดของผู้ใช้ใน input แล้วเลือกว่ากำลังเรียก กำลังถาม "
+            "หรือกำลังพูดกับตัวใดตัวหนึ่งเป็นการเฉพาะหรือไม่ "
+            "ชื่ออาจพิมพ์ผิด เพี้ยน หรือเขียนไม่เหมือนเดิม ให้ดูเจตนาเป็นหลัก "
+            "ถ้าไม่ได้เจาะจงใคร (คุยกับทั้งห้อง พูดลอย ๆ หรือเล่าเรื่อง) ให้เลือก none"
+        ),
+    }}
+    started = time.monotonic()
+    estimate = estimate_tokens(shared_input) + sum(
+        estimate_tokens(value) for value in criteria.values())
+    reservation = await decision_token_budget.reserve(estimate, label="addressed")
+    response = await client.aio.decisions.create(
+        model=f"models/{config.decision_model}", input=shared_input, questions=payload)
+    usage = getattr(response, "usage", None)
+    spent = getattr(usage, "total_tokens", None)
+    await decision_token_budget.settle(reservation, int(spent) if spent else estimate)
+    answer = (getattr(response, "answers", None) or {}).get("who")
+    chosen = str(getattr(answer, "choice", "none") or "none")
+    log.info("Gemini addressed decision: pick=%s options=%s ms=%s tokens=%s decision_tpm_left=%s",
+             chosen, list(criteria), int((time.monotonic() - started) * 1000),
+             spent or "unreported", decision_token_budget.available_tokens())
+    return chosen if chosen in candidates else ""
+
+
 async def decide_open_thread(transcript: str, candidates: dict[str, str]) -> str:
     """Let the decision model say which line the room still owes an answer to.
 

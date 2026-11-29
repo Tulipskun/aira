@@ -14,8 +14,8 @@ from .characters import (
 from .config import config
 from . import gemini
 from .gemini import (
-    generate_character_reply, decide_speakers, decide_speaker, SPEAKER_THRESHOLD,
-    thai_timestamp,
+    generate_character_reply, decide_addressed, decide_speakers, decide_speaker,
+    SPEAKER_THRESHOLD, thai_timestamp,
     current_time_block, _image_catalog_prompt,
 )
 from .memory import (
@@ -101,6 +101,13 @@ async def process_message(message: dict, prepared_media=None, input_saved: bool 
 BROADCAST_TEXT = re.compile(
     r"ทุกคน|ทุกตัว|ทุกท่าน|ทั้งห้อง|ทั้งแก๊ง|ทั้งกลุ่ม|everyone|everybody|all of you", re.I)
 
+
+
+def _role_hint(item: Character) -> str:
+    """One line about what this one does, for the addressed decision."""
+    if item.assistant:
+        return "ผู้ช่วย AI ที่ตอบคำถามเรื่องข้อมูล โค้ด เอกสาร หรือการค้นเว็บ"
+    return "ตัวละครในห้องที่คุยเล่นกับทุกคน"
 
 
 def _quote_index(rows: list[dict]) -> dict[str, dict]:
@@ -324,24 +331,30 @@ async def select_characters(message: dict, prepared_media=None, superseded=None)
     # She is a helper, not a member of the cast: she joins when the line calls her by
     # name, or when the decision model judges that it needs real information. Her
     # answer never replaces a character's own reply.
-    # Names are matched inside their own group: an assistant is not part of the cast
-    # roster the selector scores, so her name is looked up separately.
-    called_assistants = find_mentioned_characters(current, assistants)
-    if message.get("assistant_called"):
-        called_assistants = assistants
     assistant_questions = {
         item.id: (f"ข้อความล่าสุดจากผู้ใช้ต้องการคำตอบเชิงข้อมูลหรือความช่วยเหลือจริง "
                   f"(โค้ด เอกสาร ข้อเท็จจริง หรือการค้นในห้อง) จนควรให้ผู้ช่วย {item.name} ตอบหรือไม่ "
                   "ถ้าผู้ใช้กำลังคุยเล่นกับตัวละครอื่นอยู่ ให้ตอบไม่")
         for item in assistants
-        if not message.get("is_bot") and item not in called_assistants
     }
 
-    if not message.get("is_bot") and not broadcast and called_assistants:
-        # The line calls her: she answers it herself, and the cast stays out of it.
-        log.info("Character selector decision: selected=%s assistant_called=True",
-                 [item.id for item in called_assistants])
-        return called_assistants
+    addressed = ""
+    if not message.get("is_bot"):
+        # Whether the line is aimed at somebody is decided from meaning, so a name
+        # typed wrongly still reaches her instead of falling through to the cast.
+        options = {item.id: f"{item.name} — {_role_hint(item)}" for item in everyone}
+        if message.get("assistant_called"):
+            shared_input += "\nข้อความนี้แท็กถึงบอทโดยตรง (เป็นเบาะแส ไม่ใช่คำตอบ)"
+        try:
+            addressed = await decide_addressed(shared_input, options)
+        except Exception:
+            log.exception("Addressed decision failed; treating the line as general")
+            addressed = ""
+        if addressed:
+            target = next((item for item in everyone if item.id == addressed), None)
+            if target is not None and target.id != "none":
+                log.info("Character selector decision: selected=[%s] addressed=True", target.id)
+                return [target]
     if not message.get("is_bot") and not broadcast:
         # Somebody spoke to one of them, so somebody answers: the decision model picks
         # who, and its question has no way to answer "nobody". A call to the whole
@@ -370,8 +383,7 @@ async def select_characters(message: dict, prepared_media=None, superseded=None)
             log.exception("Assistant decision failed; the room answers without her")
             assistant_scores = {}
         joined = [item for item in assistants
-                  if item in called_assistants
-                  or assistant_scores.get(item.id, 0.0) >= SPEAKER_THRESHOLD]
+                  if assistant_scores.get(item.id, 0.0) >= SPEAKER_THRESHOLD]
         log.info("Character selector decision: selected=%s assistant=%s mode=%s",
                  [item.id for item in selected], [item.id for item in joined],
                  "room" if broadcast else "normal")

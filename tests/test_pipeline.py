@@ -178,10 +178,11 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             return {"gemini-chan": 0.02}
 
         with patch.object(pipeline, "load_characters", return_value=chars), \
+             patch.object(pipeline, "decide_addressed", new=AsyncMock(return_value="gemini-chan")), \
              patch.object(pipeline, "decide_speaker", new=AsyncMock(return_value="isla")), \
              patch.object(pipeline, "decide_speakers", new=AsyncMock(side_effect=scores)):
             selected = await pipeline.select_characters({
-                "text": "Gemini-chan ช่วยอธิบาย idle.py หน่อย", "session_key": "group:call",
+                "text": "จีนี่ ช่วยอธิบาย idle.py หน่อย", "session_key": "group:call",
                 "user_id": "1", "user": "Yuuta",
             })
         self.assertEqual([item.id for item in selected], ["gemini-chan"])
@@ -194,12 +195,13 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
                       assistant=True),
         ]
         with patch.object(pipeline, "load_characters", return_value=chars), \
+             patch.object(pipeline, "decide_addressed", new=AsyncMock(return_value="")), \
              patch.object(pipeline, "decide_speaker", new=AsyncMock(return_value="isla")), \
              patch.object(pipeline, "decide_speakers", new=AsyncMock(
                  return_value={"isla": 0.9, "gemini-chan": 0.01})):
             selected = await pipeline.select_characters({
                 "text": "ช่วยดูให้หน่อย", "session_key": "group:call2", "user_id": "1",
-                "user": "Yuuta", "assistant_called": True,
+                "user": "Yuuta",
             })
         self.assertEqual([item.id for item in selected], ["gemini-chan"])
 

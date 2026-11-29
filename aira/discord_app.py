@@ -452,7 +452,7 @@ class AiraBot(commands.Bot):
         if not response_channel or str(message.channel.id) != response_channel:
             self.liveness.note("offChannel")
             return
-        called = self._calls_assistant(message, text)
+        called = self._mentions_bot(message)
         attachments = list(message.attachments)
         for sticker in message.stickers:
             sticker_url = str(sticker.url)
@@ -488,14 +488,9 @@ class AiraBot(commands.Bot):
         log.info("Message received and queued: message=%s channel=%s user=%s chars=%s attachments=%s",
                  message.id, message.channel.id, message.author.id, len(text), len(attachments))
 
-    def _calls_assistant(self, message: discord.Message, text: str) -> bool:
-        """Whether this line asks her by name or by mentioning the bot."""
-        if self.user is not None and self.user in message.mentions:
-            return True
-        value = (text or "").casefold()
-        return any(alias.casefold() in value
-                   for character in load_characters() if character.assistant
-                   for alias in character.aliases)
+    def _mentions_bot(self, message: discord.Message) -> bool:
+        """Whether the line tags the bot. Who it is aimed at is judged later."""
+        return self.user is not None and self.user in message.mentions
 
     async def _character_webhook(self, channel, character):
         parent = channel.parent if isinstance(channel, discord.Thread) else channel
