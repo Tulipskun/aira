@@ -265,3 +265,42 @@ class ToolNarratorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("read_file", edited)
         self.assertIn("bash", edited)
         await bot.close()
+
+
+class OwnLineTests(unittest.IsolatedAsyncioTestCase):
+    """The bot never answers its own work log."""
+
+    def _message(self, author_id: int, bot: bool, text: str):
+        return SimpleNamespace(
+            id=900 + author_id, author=SimpleNamespace(id=author_id, bot=bot),
+            webhook_id=None, clean_content=text, mentions=[], attachments=[], stickers=[],
+            embeds=[], channel=SimpleNamespace(id=1575139598865014854),
+            created_at=None, reference=None,
+        )
+
+    async def test_the_bots_own_message_is_not_queued(self):
+        bot = AiraBot()
+        pushed = MagicMock()
+        with patch.object(AiraBot, "user", new_callable=PropertyMock,
+                          return_value=SimpleNamespace(id=1538596794991382689)), \
+             patch.object(discord_app, "get_response_channel_id",
+                          return_value="1575139598865014854"), \
+             patch.object(bot.scheduler, "push", new=pushed), \
+             patch.object(bot.scheduler, "interrupt_other_sessions"):
+            await bot.on_message(self._message(1538596794991382689, True,
+                                               "🔧 กำลังทำงาน **Isla** ใช้ recent_messages(10)"))
+        pushed.assert_not_called()
+        await bot.close()
+
+    def test_a_batch_from_a_bot_stays_marked_as_a_bot(self):
+        batch = [{"user_id": "1538596794991382689", "user": "Project aira", "text": "log",
+                  "timestamp": "2026-01-01T00:00:00Z", "session_key": "group:1",
+                  "message_id": "12", "is_bot": True}]
+        incoming = discord_app.batch_incoming(batch, "", None)
+        self.assertTrue(incoming["is_bot"])
+
+    def test_a_batch_from_a_person_is_not_a_bot(self):
+        batch = [{"user_id": "1", "user": "Alice", "text": "hi",
+                  "timestamp": "2026-01-01T00:00:00Z", "session_key": "group:1",
+                  "message_id": "13", "is_bot": False}]
+        self.assertFalse(discord_app.batch_incoming(batch, "", None)["is_bot"])

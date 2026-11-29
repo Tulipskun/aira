@@ -108,6 +108,38 @@ class ApiKeyModal(discord.ui.Modal, title="Gemini API Key"):
         await interaction.response.send_message("บันทึก Gemini API Key แล้ว", ephemeral=True)
 
 
+def batch_incoming(messages: list[dict], media_summary: str, channel) -> dict:
+    """What one batch says, as the pipeline reads it.
+
+    Bot-ness travels with the batch: the lines the room's own tooling posts look like
+    text, and answering them turns the bot into its own conversation partner.
+    """
+    speakers = []
+    for message in messages:
+        speaker = {"user_id": message["user_id"], "user": message["user"]}
+        if speaker not in speakers:
+            speakers.append(speaker)
+    # One speaker needs no name prefix: the prompt already names the sender, and
+    # repeating it makes the model read "Yuuta: Yuuta: ..." in its own transcript.
+    def line(item: dict) -> str:
+        body = item["text"] or "(ไม่มีข้อความแนบมา)"
+        return body if len(speakers) == 1 else f"{item['user']}: {body}"
+
+    last = messages[-1]
+    return {
+        "user_id": last["user_id"], "user": last["user"], "text": "\n".join(
+            line(item) for item in messages),
+        "timestamp": messages[0]["timestamp"], "file_name": messages[0].get("file_name"),
+        "session_key": messages[0]["session_key"], "speakers": speakers,
+        "media_summary": media_summary,
+        "discord_message_id": str(last["message_id"]),
+        "reply_to_message_id": last.get("reply_to_message_id"),
+        "assistant_called": bool(last.get("assistant_called")),
+        "is_bot": bool(last.get("is_bot")),
+        "channel": channel,
+    }
+
+
 class ToolNarrator:
     """One message in the room that grows while an assistant works.
 
@@ -370,10 +402,14 @@ class AiraBot(commands.Bot):
 
     async def on_message(self, message: discord.Message):
         self.liveness.note("seen")
+        if message.author.id == (self.user.id if self.user else None):
+            # The bot's own lines, including the work log it posts while running tools,
+            # are not input: reading them back would make it answer itself for ever.
+            self.liveness.note("ownWebhook")
+            return
         if message.author.bot:
-            # Other bots and webhooks are part of the room and get read like anyone
-            # else; only this bot's own character webhooks are skipped, because their
-            # output is already stored when it is sent.
+            # Another bot or webhook is part of the room and its line is read like
+            # anyone else's, but it is never answered (see is_bot below).
             if _is_character_webhook(message):
                 self.liveness.note("ownWebhook")
                 return
@@ -542,32 +578,11 @@ class AiraBot(commands.Bot):
         log.info("Processing batch: last_message=%s channel=%s messages=%s",
                  batch_id, messages[-1].get("channel_id"), len(messages))
         try:
-            speakers = []
-            for message in messages:
-                speaker = {"user_id": message["user_id"], "user": message["user"]}
-                if speaker not in speakers:
-                    speakers.append(speaker)
-            # One speaker needs no name prefix: the prompt already names the sender, and
-            # repeating it makes the model read "Yuuta: Yuuta: ..." in its own transcript.
-            def _line(item: dict) -> str:
-                body = item["text"] or "(ไม่มีข้อความแนบมา)"
-                return body if len(speakers) == 1 else f"{item['user']}: {body}"
-            text = "\n".join(_line(item) for item in messages)
             attachments = [attachment for item in messages for attachment in item.get("attachments", [])]
             raw_content = "\n".join(item.get("raw_content", item.get("text", "")) for item in messages)
             embeds = [embed for item in messages for embed in item.get("embeds", [])]
             prepared = await prepare_attachments(attachments, content=raw_content, embeds=embeds)
-            last = messages[-1]
-            incoming = {
-                "user_id": last["user_id"], "user": last["user"], "text": text,
-                "timestamp": messages[0]["timestamp"], "file_name": messages[0].get("file_name"),
-                "session_key": messages[0]["session_key"], "speakers": speakers,
-                "media_summary": prepared.summary,
-                "discord_message_id": str(last["message_id"]),
-                "reply_to_message_id": last.get("reply_to_message_id"),
-                "assistant_called": bool(last.get("assistant_called")),
-                "channel": channel,
-            }
+            incoming = batch_incoming(messages, prepared.summary, channel)
             # Keep one row per Discord message so the transcript shows who said what and
             # which message each one answers, instead of a single row owned by the last user.
             for index, item in enumerate(messages):
