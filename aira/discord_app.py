@@ -592,6 +592,7 @@ class AiraBot(commands.Bot):
             embeds = [embed for item in messages for embed in item.get("embeds", [])]
             prepared = await prepare_attachments(attachments, content=raw_content, embeds=embeds)
             incoming = batch_incoming(messages, prepared.summary, channel)
+            last = messages[-1]
             # Keep one row per Discord message so the transcript shows who said what and
             # which message each one answers, instead of a single row owned by the last user.
             for index, item in enumerate(messages):
@@ -616,7 +617,7 @@ class AiraBot(commands.Bot):
             for character in selected:
                 try:
                     log.info("Generating character reply: message=%s character=%s", batch_id, character.id)
-                            # One assistant answers the whole thing: the team does not talk to itself.
+                    # One assistant answers the whole thing: the team does not talk to itself.
                     response = await process_character_reply(
                         incoming, character, prepared, input_saved=True, superseded=superseded,
                         on_tool=narrator.note,

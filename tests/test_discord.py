@@ -318,3 +318,42 @@ class OwnLineTests(unittest.IsolatedAsyncioTestCase):
                   "timestamp": "2026-01-01T00:00:00Z", "session_key": "group:1",
                   "message_id": "13", "is_bot": False}]
         self.assertFalse(discord_app.batch_incoming(batch, "", None)["is_bot"])
+
+
+class BatchPipelineTests(unittest.IsolatedAsyncioTestCase):
+    """The whole batch path, so a missing local cannot hide behind a mock."""
+
+    async def test_a_batch_is_answered_and_sent_as_an_embed(self):
+        class FakeChannel:
+            def __init__(self):
+                self.sent = []
+                self.send = AsyncMock()
+
+        bot = AiraBot()
+        channel = FakeChannel()
+        webhook = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=4242)), id=1)
+        character = Character("isla", "Isla", ("Isla",), Path("isla.md"), "UX/UI", True, True)
+        batch = [{"channel_id": "9", "session_key": "group:9", "text": "ช่วยดูหน่อย",
+                  "message_id": "30", "discord_message_id": "30", "timestamp": "2026-01-01T00:00:00Z",
+                  "user_id": "1", "user": "Alice", "is_bot": False, "attachments": []}]
+        with patch.object(discord_app, "get_response_channel_id", return_value="9"), \
+             patch.object(bot, "get_channel", return_value=channel), \
+             patch.object(discord_app.discord, "TextChannel", FakeChannel), \
+             patch.object(discord_app.discord, "Thread", type(None)), \
+             patch.object(discord_app, "prepare_attachments",
+                          new=AsyncMock(return_value=SimpleNamespace(summary=""))), \
+             patch.object(discord_app, "_save_incoming_message"), \
+             patch.object(discord_app, "select_characters",
+                          new=AsyncMock(return_value=[character])), \
+             patch.object(discord_app, "process_character_reply",
+                          new=AsyncMock(return_value={"character": character, "text": "ได้เลย",
+                                                      "message_row_id": None})), \
+             patch.object(bot, "_character_webhook", new=AsyncMock(return_value=webhook)), \
+             patch.object(bot, "_mark_batch", new=AsyncMock()):
+            await bot._process_batch(batch)
+        webhook.send.assert_awaited_once()
+        embed = webhook.send.await_args.kwargs["embed"]
+        self.assertEqual(embed.description, "ได้เลย")
+        self.assertEqual(embed.colour.value, discord_app.EMBED_COLOR)
+        channel.send.assert_not_awaited()
+        await bot.close()
