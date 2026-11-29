@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -510,10 +511,15 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_character_history_carries_the_reply_arrow(self):
         session = "group:9"
-        card = self.store.save_message("model", "ชาอุ่น ๆ ค่ะ", utc_now(), session, None, "Rem",
+        # The earlier messages carry a distinct stamp: the room history drops rows that
+        # share the incoming message's timestamp, and two calls can land in one
+        # millisecond.
+        earlier = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat(
+            timespec="milliseconds").replace("+00:00", "Z")
+        card = self.store.save_message("model", "ชาอุ่น ๆ ค่ะ", earlier, session, None, "Rem",
                                        None, None, "rem", discord_message_id="card-1")
         self.assertIsNotNone(card)
-        self.store.save_message("user", "ขอบใจนะ", utc_now(), session, "1", "Yuuta", None, None,
+        self.store.save_message("user", "ขอบใจนะ", earlier, session, "1", "Yuuta", None, None,
                                 reply_to_message_id="card-1", media_summary="ภาพถ้วยชา")
         message = {"user_id": "1", "user": "Yuuta", "text": "ขอบใจนะ", "session_key": session,
                    "timestamp": utc_now()}
