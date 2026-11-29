@@ -59,6 +59,16 @@ CHARACTER_WEBHOOKS: dict[tuple[int, str], discord.Webhook] = {}
 # A person sees where their message stands: waiting its turn, then being worked on.
 QUEUE_WAITING = "⏳"
 QUEUE_WORKING = "✅"
+# One colour for everything the bot posts, so a reply, a work log and a notice read
+# as the same product. It says nothing about mood.
+EMBED_COLOR = 0x7C6EE6
+
+
+def make_embed(description: str, title: str | None = None) -> discord.Embed:
+    """The one shape every message from Aira takes."""
+    embed = discord.Embed(title=title, description=description, color=EMBED_COLOR)
+    embed.timestamp = discord.utils.utcnow()
+    return embed
 
 
 def _load_discord_config() -> dict:
@@ -161,12 +171,12 @@ class ToolNarrator:
             await self._render()
 
     async def _render(self) -> None:
-        text = "🔧 กำลังทำงาน\n" + "\n".join(self.lines[-self.LIMIT:])
+        embed = make_embed("\n".join(self.lines[-self.LIMIT:]), title="🔧 กำลังทำงาน")
         try:
             if self.message is None:
-                self.message = await self.channel.send(text)
+                self.message = await self.channel.send(embed=embed)
             else:
-                await self.message.edit(content=text)
+                await self.message.edit(embed=embed)
         except discord.HTTPException:
             log.debug("Could not show a tool call in the room", exc_info=True)
 
@@ -546,8 +556,7 @@ class AiraBot(commands.Bot):
     async def _send_character_output(self, channel, output: dict, last: dict, batch_id: str,
                                      private: bool = False):
         character = output["character"]
-        embed = discord.Embed(description=output["text"])
-        embed.timestamp = discord.utils.utcnow()
+        embed = make_embed(output["text"])
         webhook = await self._character_webhook(channel, character)
         send_kwargs = {"username": character.name, "wait": True, "embed": embed}
         if isinstance(channel, discord.Thread):
@@ -635,9 +644,11 @@ class AiraBot(commands.Bot):
             log.exception("Message pipeline failed")
             try:
                 if isinstance(exc, PermissionError):
-                    await channel.send("Aira ต้องได้รับสิทธิ์ Manage Webhooks ในห้องนี้ก่อน จึงจะแสดงชื่อและรูปประจำตัวของแต่ละตัวละครได้")
+                    await channel.send(embed=make_embed(
+                        "ต้องมีสิทธิ์ **Manage Webhooks** ในห้องนี้ก่อน บอทจึงจะตอบในชื่อผู้ช่วยแต่ละคนได้"))
                 else:
-                    await channel.send("ขออภัยค่ะ... ไอลาประมวลผลข้อความนี้ไม่สำเร็จ กรุณาลองใหม่อีกครั้งนะคะ")
+                    await channel.send(embed=make_embed(
+                        "ประมวลผลข้อความนี้ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง"))
             except discord.HTTPException:
                 log.exception("Could not send failure notice")
         finally:

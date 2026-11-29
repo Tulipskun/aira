@@ -256,15 +256,29 @@ class ToolNarratorTests(unittest.IsolatedAsyncioTestCase):
         isla = Character("isla", "Isla", ("Isla",), Path("isla.md"), "UX/UI", True, True)
         bot = AiraBot()
         await narrator.note(isla, 'bash("ls -A")')
-        sent = channel.send.await_args.args[0]
-        self.assertIn("**Isla**", sent)
-        self.assertIn('`bash("ls -A")`', sent)
+        first = channel.send.await_args.kwargs["embed"]
+        self.assertEqual(first.title, "🔧 กำลังทำงาน")
+        self.assertIn("**Isla**", first.description)
+        self.assertIn('`bash("ls -A")`', first.description)
         await narrator.note(isla, 'read_file("aira/pipeline.py")')
         channel.send.return_value.edit.assert_awaited()
-        edited = channel.send.return_value.edit.await_args.kwargs["content"]
-        self.assertIn("read_file", edited)
-        self.assertIn("bash", edited)
+        edited = channel.send.return_value.edit.await_args.kwargs["embed"]
+        self.assertIn("read_file", edited.description)
+        self.assertIn("bash", edited.description)
         await bot.close()
+
+
+class EmbedStyleTests(unittest.TestCase):
+    def test_every_message_uses_the_same_embed(self):
+        embed = discord_app.make_embed("ตอบแล้ว")
+        self.assertEqual(embed.colour.value, discord_app.EMBED_COLOR)
+        self.assertEqual(embed.description, "ตอบแล้ว")
+        self.assertIsNotNone(embed.timestamp)
+
+    def test_a_work_log_is_an_embed_with_a_title(self):
+        embed = discord_app.make_embed("**Isla** ใช้ `bash(\"ls -A\")`", title="🔧 กำลังทำงาน")
+        self.assertEqual(embed.title, "🔧 กำลังทำงาน")
+        self.assertEqual(embed.colour.value, discord_app.EMBED_COLOR)
 
 
 class OwnLineTests(unittest.IsolatedAsyncioTestCase):
