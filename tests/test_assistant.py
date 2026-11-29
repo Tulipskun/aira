@@ -8,6 +8,52 @@ from aira import assistant
 from aira.store import Store, utc_now
 
 
+class AssistantToolTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.temp.name) / "tools.db")
+        self.patches = [
+            patch.object(assistant, "store", self.store),
+            patch.object(assistant, "ROOT", Path(self.temp.name)),
+        ]
+        for item in self.patches:
+            item.start()
+        (Path(self.temp.name) / "sample.txt").write_text("hello project", "utf-8")
+
+    async def asyncTearDown(self):
+        for item in reversed(self.patches):
+            item.stop()
+        self.store.close()
+        self.temp.cleanup()
+
+    async def test_bash_runs_in_the_project_and_returns_output(self):
+        result = await assistant.run_tool("bash", {"command": "cat sample.txt"}, "group:1")
+        self.assertEqual(result["exit_code"], 0)
+        self.assertIn("hello project", result["output"])
+
+    async def test_bash_output_never_carries_a_secret(self):
+        with patch.object(assistant, "config") as fake:
+            fake.discord_token = "SECRET-TOKEN-1234"
+            fake.owner_id = "999"
+            fake.gemini1_keys = []
+            fake.gemini2_keys = []
+            fake.embedding_keys = []
+            redacted = assistant._redact("token SECRET-TOKEN-1234 here")
+        self.assertNotIn("SECRET-TOKEN-1234", redacted)
+
+    async def test_a_note_can_be_remembered_and_found_again(self):
+        with patch.object(assistant, "_remember", wraps=assistant._remember):
+            stored = await assistant.run_tool("remember", {"note": "ห้องนี้ใช้ extended-thinking"}, "group:1")
+        self.assertIn("remembered", stored)
+        self.assertTrue(self.store.db.execute("SELECT 1 FROM semantic_memories LIMIT 1").fetchone())
+
+    async def test_only_image_files_can_be_opened(self):
+        self.assertIsNone(assistant._image_path("sample.txt"))
+        self.assertIsNone(assistant._image_path("../../etc/passwd"))
+        (Path(self.temp.name) / "picture.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        self.assertIsNotNone(assistant._image_path("picture.png"))
+
+
 class AssistantHistoryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory()
