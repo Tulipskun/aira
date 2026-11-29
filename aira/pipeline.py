@@ -324,7 +324,9 @@ async def select_characters(message: dict, prepared_media=None, superseded=None)
     # She is a helper, not a member of the cast: she joins when the line calls her by
     # name, or when the decision model judges that it needs real information. Her
     # answer never replaces a character's own reply.
-    called_assistants = [item for item in assistants if item in mentioned]
+    # Names are matched inside their own group: an assistant is not part of the cast
+    # roster the selector scores, so her name is looked up separately.
+    called_assistants = find_mentioned_characters(current, assistants)
     if message.get("assistant_called"):
         called_assistants = assistants
     assistant_questions = {
