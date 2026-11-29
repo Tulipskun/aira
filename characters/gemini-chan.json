@@ -9,8 +9,7 @@
     "จีนี่",
     "เจมินี่จัง",
     "เจมินิจัง",
-    "gemini chan",
-    "gemini-chan"
+    "gemini chan"
   ],
   "promptFile": "prompts/gemini-chan.md",
   "enabled": true,
