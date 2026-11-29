@@ -175,72 +175,6 @@ def _conversation_focus(rows: list[dict], names: dict[str, str]) -> str:
     return "ลำดับการคุยล่าสุด: " + " | ".join(exchanges[-4:]) if exchanges else ""
 
 
-async def open_thread(session_key: str) -> str:
-    """What the room left hanging, decided by the model, not by punctuation.
-
-    Which line still owes an answer is a judgement about meaning, so the decision
-    model makes it: the recent lines are offered as options with ``none``, and the
-    chosen line comes back. A character asking another character something is
-    ordinary conversation and comes back as ``none``.
-    """
-    rows = store.get_history(12, session_key)
-    if not rows:
-        return ""
-    marker = int(rows[-1]["id"])
-    cached = _OPEN_THREAD_CACHE.get(session_key)
-    if cached and cached[0] == marker:
-        return cached[1]
-    spoken = [(str(row.get("character_id") or row.get("user_name") or row.get("role")), 
-               " ".join(str(row.get("text") or "").split())[:200])
-              for row in rows[-6:] if str(row.get("text") or "").strip()]
-    if not spoken:
-        return ""
-    transcript = "\n".join(f"{speaker}: {text}" for speaker, text in spoken)
-    try:
-        chosen = await gemini.decide_open_thread(transcript, dict(enumerate(spoken)))
-    except Exception:
-        log.exception("Open-thread decision failed; treating the room as settled")
-        return ""
-    text = ""
-    if chosen.startswith("m") and chosen[1:].isdigit():
-        index = int(chosen[1:]) - 1
-        if 0 <= index < len(spoken):
-            text = spoken[index][1]
-    _OPEN_THREAD_CACHE[session_key] = (marker, text)
-    return text
-
-
-_OPEN_THREAD_CACHE: dict[str, tuple[int, str]] = {}
-
-
-def sample_memory(character_session: str, avoid: str = "") -> str:
-    """One of this character's own memories, at random, as material for a new topic.
-
-    Chosen to be unlike what the room is already talking about: a memory that
-    echoes the last lines just continues the old subject under a new label.
-    """
-    for table in ("semantic_memories", "episodic_memories"):
-        rows = store.db.execute(
-            f"SELECT text FROM {table} WHERE session_key=? ORDER BY RANDOM() LIMIT 12",
-            (character_session,),
-        ).fetchall()
-        texts = [row["text"] for row in rows if row["text"] and not is_boilerplate(row["text"])]
-        if texts:
-            texts.sort(key=lambda text: overlap_ratio(text, avoid) if avoid else 0.0)
-            return texts[0]
-    return ""
-
-
-def idle_candidate_order(session_key: str) -> list[Character]:
-    """Who has been quiet the longest starts the conversation when the room wakes."""
-    characters = [item for item in load_characters() if not item.assistant]
-    last_seen: dict[str, int] = {}
-    for index, row in enumerate(store.get_history(200, session_key)):
-        if row.get("role") == "model" and row.get("character_id"):
-            last_seen[str(row["character_id"])] = index
-    return sorted(characters, key=lambda item: last_seen.get(item.id, -1))
-
-
 async def select_characters(message: dict, prepared_media=None, superseded=None) -> list[Character]:
     """Decide which one of the assistants answers this message.
 
@@ -310,40 +244,6 @@ async def select_characters(message: dict, prepared_media=None, superseded=None)
         picked = everyone[0].id
     log.info("Character selector decision: selected=[%s] mode=role", picked)
     return resolve_character_speakers(everyone, [], [picked])
-
-
-async def decide_next_speaker(speaker: Character, spoken: str, session_key: str) -> Character | None:
-    """Ask the decision model whether the work should pass to another role."""
-    everyone = load_characters()
-    candidates = [item for item in everyone if item.id != speaker.id]
-    if not candidates or not spoken.strip():
-        return None
-    names = {item.id: item.name for item in everyone}
-    history = room_history(session_key)
-    lines, _, _ = _transcript_with_replies(history, names)
-    shared_input = "\n".join([
-        "ทีมผู้ช่วย AI: " + ", ".join(f"{item.id} ({item.role or 'ผู้ช่วย'})" for item in candidates),
-        f"บทสนทนาล่าสุด (ล่าสุดอยู่ท้าย):\n" + ("\n".join(lines) or "(ยังไม่มี)"),
-        f"ข้อความล่าสุดของ {speaker.name} ({speaker.role or 'ผู้ช่วย'}): {spoken}",
-        "หลักการ: ให้คนอื่นตอบต่อก็ต่อเมื่องานควรถูกส่งต่อให้หน้าที่ของเขา "
-        "(เช่น เขียนโค้ดเสร็จแล้วควรมีคนรีวิว หรือมีคำถามเชิงหน้าจอที่ควรยกให้คนดูแล UX) "
-        "ถ้างานจบแล้วหรือไม่มีอะไรต้องส่งต่อ ไม่ต้องมีใครตอบ",
-    ])
-    questions = {
-        item.id: f"ควรให้ {item.name} ({item.role or 'ผู้ช่วย'}) ตอบต่อทันทีหรือไม่"
-        for item in candidates
-    }
-    try:
-        scores = await decide_speakers(shared_input, questions)
-    except Exception:
-        log.exception("Continuation decision failed; ending the exchange")
-        return None
-    best = max(candidates, key=lambda item: scores.get(item.id, 0.0))
-    score = scores.get(best.id, 0.0)
-    log.info("Continuation decision: from=%s scores=%s pick=%s score=%.2f",
-             speaker.id, {item.id: round(scores.get(item.id, 0.0), 2) for item in candidates},
-             best.id, score)
-    return best if score >= SPEAKER_THRESHOLD else None
 
 
 async def process_assistant_turn(message: dict, character: Character) -> dict:

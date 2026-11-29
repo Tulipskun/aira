@@ -100,7 +100,9 @@ DECLARATIONS = [
                     "required": ["path"]}),
 ]
 
-NOTE_SESSION = "assistant:notes"
+def note_session(character) -> str:
+    """Each assistant keeps its own notes; one's memory is not another's."""
+    return f"assistant:{character.id}:notes"
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 BASH_TIMEOUT_SECONDS = 20
 BASH_OUTPUT_CHARS = 4000
@@ -293,25 +295,25 @@ async def _web_search(query: str) -> dict:
     return {"answer": text[:2000], "links": []}
 
 
-async def _remember(note: str, session_key: str) -> dict:
+async def _remember(note: str, session_key: str, character) -> dict:
     text = " ".join(str(note or "").split())[:500]
     if not text:
         return {"error": "ไม่มีอะไรจะจำ"}
     from .memory import embed
     vector = await embed(text, "document")
     note_id = uuid.uuid4().hex
-    store.save_note(note_id, text, vector, utc_now(), NOTE_SESSION,
+    store.save_note(note_id, text, vector, utc_now(), note_session(character),
                     metadata=json.dumps({"from": session_key}, ensure_ascii=False))
     return {"remembered": text}
 
 
-async def _recall(query: str) -> dict:
+async def _recall(query: str, character) -> dict:
     from .memory import embed, search_memories_by_vector
     text = str(query or "").strip()
     if not text:
         return {"error": "ไม่มีคำค้น"}
     vector = await embed(text, "query")
-    found = search_memories_by_vector(vector, NOTE_SESSION, 5, 0.4)
+    found = search_memories_by_vector(vector, note_session(character), 5, 0.4)
     return {"notes": [item["text"] for item in found] or ["ยังไม่มีความทรงจำเรื่องนี้"]}
 
 
@@ -330,7 +332,7 @@ def _image_path(raw: str) -> Path | None:
     return target
 
 
-async def run_tool(name: str, arguments: dict, session_key: str, channel=None) -> dict:
+async def run_tool(name: str, arguments: dict, session_key: str, character, channel=None) -> dict:
     if name == "recent_messages":
         return await _recent_messages(arguments.get("limit", 10), session_key, channel)
     if name == "read_file":
@@ -342,9 +344,9 @@ async def run_tool(name: str, arguments: dict, session_key: str, channel=None) -
     if name == "web_search":
         return await _web_search(arguments.get("query", ""))
     if name == "remember":
-        return await _remember(arguments.get("note", ""), session_key)
+        return await _remember(arguments.get("note", ""), session_key, character)
     if name == "recall":
-        return await _recall(arguments.get("query", ""))
+        return await _recall(arguments.get("query", ""), character)
     if name == "read_image":
         target = _image_path(arguments.get("path", ""))
         if target is None:
@@ -371,11 +373,12 @@ def _live_config(persona: str) -> types.LiveConnectConfig:
     )
 
 
-async def _tool_responses(call, session_key: str, channel=None) -> list[types.FunctionResponse]:
+async def _tool_responses(call, session_key: str, character,
+                          channel=None) -> list[types.FunctionResponse]:
     responses = []
     for item in call.function_calls:
         arguments = dict(getattr(item, "args", None) or {})
-        result = await run_tool(str(item.name), arguments, session_key, channel)
+        result = await run_tool(str(item.name), arguments, session_key, character, channel)
         log.info("Assistant tool call: tool=%s args=%s result_chars=%s",
                  item.name, arguments, len(str(result)))
         responses.append(types.FunctionResponse(id=item.id, name=str(item.name), response=result))
@@ -414,7 +417,8 @@ async def respond(question: str, session_key: str, character, channel=None) -> s
                     # What she said before looking things up is not the answer.
                     text.clear()
                     await session.send_tool_response(
-                        function_responses=await _tool_responses(call, session_key))
+                        function_responses=await _tool_responses(call, session_key, character,
+                                                                 channel))
                     continue
                 content = getattr(message, "server_content", None)
                 if content and content.output_transcription:

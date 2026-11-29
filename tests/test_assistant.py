@@ -5,7 +5,12 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from aira import assistant
+from aira.characters import load_characters
 from aira.store import Store, utc_now
+
+
+def writer():
+    return next(item for item in load_characters() if item.id == "gemini-chan")
 
 
 class AssistantToolTests(unittest.IsolatedAsyncioTestCase):
@@ -27,7 +32,7 @@ class AssistantToolTests(unittest.IsolatedAsyncioTestCase):
         self.temp.cleanup()
 
     async def test_bash_runs_in_the_project_and_returns_output(self):
-        result = await assistant.run_tool("bash", {"command": "cat sample.txt"}, "group:1")
+        result = await assistant.run_tool("bash", {"command": "cat sample.txt"}, "group:1", writer())
         self.assertEqual(result["exit_code"], 0)
         self.assertIn("hello project", result["output"])
 
@@ -43,7 +48,8 @@ class AssistantToolTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_note_can_be_remembered_and_found_again(self):
         with patch.object(assistant, "_remember", wraps=assistant._remember):
-            stored = await assistant.run_tool("remember", {"note": "ห้องนี้ใช้ extended-thinking"}, "group:1")
+            stored = await assistant.run_tool(
+                "remember", {"note": "ห้องนี้ใช้ extended-thinking"}, "group:1", writer())
         self.assertIn("remembered", stored)
         self.assertTrue(self.store.db.execute("SELECT 1 FROM semantic_memories LIMIT 1").fetchone())
 
@@ -110,7 +116,7 @@ class AssistantHistoryTests(unittest.IsolatedAsyncioTestCase):
             self.make_message("4", "ข้อความของบอทเอง", author_id="999", name="Aira"),
         ], calls)
 
-        result = await assistant.run_tool("recent_messages", {"limit": 10}, session, channel)
+        result = await assistant.run_tool("recent_messages", {"limit": 10}, session, writer(), channel)
 
         self.assertEqual(len(calls), 1)
         self.assertIn("after", calls[0], "only what storage is missing should be fetched")
@@ -120,14 +126,14 @@ class AssistantHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.store.has_message(session, "4"),
                          "the bot's own line is not stored again")
 
-        await assistant.run_tool("recent_messages", {"limit": 10}, session, channel)
+        await assistant.run_tool("recent_messages", {"limit": 10}, session, writer(), channel)
         self.assertEqual(self.store.get_history(20, session)[-1]["text"], "ตอบกลับจากตัวละคร")
         self.assertEqual(len(calls), 2, "the second read asks Discord again, storage is unchanged")
 
     async def test_without_a_channel_she_reads_only_storage(self):
         session = "group:stored"
         self.store.save_message("user", "อยู่ในฐานแล้ว", utc_now(), session, "1", "Yuuta")
-        result = await assistant.run_tool("recent_messages", {"limit": 5}, session)
+        result = await assistant.run_tool("recent_messages", {"limit": 5}, session, writer())
         self.assertEqual(result["messages"], ["Yuuta: อยู่ในฐานแล้ว"])
 
     async def test_a_channel_that_cannot_be_read_falls_back_to_storage(self):
@@ -144,7 +150,7 @@ class AssistantHistoryTests(unittest.IsolatedAsyncioTestCase):
             def history(self, **kwargs):
                 raise Forbidden("missing permission")
 
-        result = await assistant.run_tool("recent_messages", {"limit": 5}, session, FakeChannel())
+        result = await assistant.run_tool("recent_messages", {"limit": 5}, session, writer(), FakeChannel())
         self.assertEqual(result["messages"], ["Yuuta: ข้อความในฐาน"])
 
 

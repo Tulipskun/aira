@@ -6,7 +6,7 @@ import logging
 import mimetypes
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,13 +21,9 @@ from .characters import character_session_key, load_characters, save_character
 from .config import ROOT, config, load_settings, save_settings
 from .media import prepare_attachments
 from .liveness import Liveness
-from .idle import (
-    ANCHOR_MIN_QUIET_MINUTES, day_anchor, idle_target_minutes, part_of_day, quiet_hours,
-    should_start,
-)
 from .pipeline import (
-    _save_incoming_message, decide_next_speaker, idle_candidate_order, open_thread,
-    process_character_reply, room_history, select_characters, shutdown_pipeline,
+    _save_incoming_message, process_character_reply, room_history, select_characters,
+    shutdown_pipeline,
 )
 from .scheduler import MessageScheduler
 from .store import group_session_key, store, utc_now
@@ -47,19 +43,6 @@ def _is_character_webhook(message: discord.Message) -> bool:
     author = getattr(message, "author", None)
     name = str(getattr(author, "name", "") or "")
     return bool(getattr(message, "webhook_id", None)) and name.startswith(CHARACTER_WEBHOOK_PREFIX)
-
-
-def _message_time(timestamp: str) -> datetime | None:
-    """The moment a message was sent, in the bot's own timezone."""
-    if not timestamp:
-        return None
-    try:
-        moment = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
-    return moment.astimezone(ZoneInfo(config.timezone))
 
 
 def _quiet_minutes(timestamp: str) -> float | None:
@@ -127,8 +110,6 @@ class ModelModal(discord.ui.Modal, title="Gemini Model Settings"):
     gemini2 = discord.ui.TextInput(label="Gemini 2 Live model", max_length=100)
     decision = discord.ui.TextInput(label="Speaker decision model", max_length=100)
     embedding = discord.ui.TextInput(label="Embedding model", max_length=100)
-    idle_chat = discord.ui.TextInput(label="ให้ AI เริ่มคุยเองตอนห้องเงียบ (true/false)",
-                                     required=False, max_length=5)
 
     def __init__(self):
         super().__init__()
@@ -137,28 +118,18 @@ class ModelModal(discord.ui.Modal, title="Gemini Model Settings"):
         self.gemini2.default = config.gemini2_model
         self.decision.default = config.decision_model
         self.embedding.default = settings.get("embeddingModel", config.embedding_model)
-        self.idle_chat.default = "true" if config.idle_chat else "false"
 
     async def on_submit(self, interaction: discord.Interaction):
         settings = load_settings()
-        idle_value = str(self.idle_chat.value or "").strip().lower()
-        if idle_value not in {"", "true", "false"}:
-            await interaction.response.send_message("ค่า idle chat ต้องเป็น true หรือ false",
-                                                    ephemeral=True)
-            return
         settings.update({"gemini1Model": str(self.gemini1.value).strip(),
                          "gemini2Model": str(self.gemini2.value).strip(),
                          "decisionModel": str(self.decision.value).strip(),
                          "embeddingModel": str(self.embedding.value).strip()})
-        if idle_value:
-            settings["idleChat"] = idle_value == "true"
         save_settings(settings)
         config.gemini1_model = settings["gemini1Model"]
         config.gemini2_model = settings["gemini2Model"]
         config.decision_model = settings["decisionModel"]
         config.embedding_model = settings["embeddingModel"]
-        if idle_value:
-            config.idle_chat = settings["idleChat"]
         await interaction.response.send_message("บันทึก Model แล้ว มีผลกับคำขอถัดไป", ephemeral=True)
 
 
@@ -266,10 +237,6 @@ class AiraBot(commands.Bot):
         self.scheduler = MessageScheduler(self._flush, debounce_ms=320, max_wait_ms=1500)
         self.tree.add_command(app_commands.Command(name="aira", description="เปิดแผงควบคุมผู้ดูแล Aira", callback=self.open_admin_panel))
         self.in_flight = 0
-        # Automated turns keep a human beat; user turns are answered straight away.
-        self.last_ai_turn_at: dict[str, float] = {}
-        self.idle_task: asyncio.Task | None = None
-        self.autonomous_tasks: dict[str, asyncio.Task] = {}
         self.started_at = time.time()
         self.health_server = None
         self._closed = False
@@ -333,14 +300,6 @@ class AiraBot(commands.Bot):
         if self.health_server is None:
             self.health_server = await self.start_health_server()
         self.liveness.start()
-        for session_key, _channel_id, _payload in store.list_autonomous_continuations():
-            self._schedule_autonomous_continuation(session_key)
-        channel_id = get_response_channel_id()
-        if config.idle_chat and channel_id and self.idle_task is None:
-            self.idle_task = asyncio.create_task(
-                self._run_idle_loop(channel_id), name="aira-idle-chat",
-            )
-            log.info("Idle chat loop started: channel=%s", channel_id)
 
     async def start_health_server(self):
         from aiohttp import web
@@ -350,7 +309,6 @@ class AiraBot(commands.Bot):
             state.update({
                 "pending": self.scheduler.pending_count(),
                 "inFlight": self.in_flight,
-                "autonomousContinuations": store.autonomous_continuation_count(),
                 "historyCache": store.history_cache_stats(),
                 "geminiTPM": live_token_budget.snapshot(),
                 "decisionTPM": decision_token_budget.snapshot(),
@@ -420,7 +378,6 @@ class AiraBot(commands.Bot):
             "is_bot": bool(message.author.bot),
             "assistant_called": called,
         }
-        self._cancel_autonomous_continuation(session_key)
         self.scheduler.interrupt_other_sessions(session_key)
         self.scheduler.push(scheduled)
         self.liveness.note("queued")
@@ -472,362 +429,6 @@ class AiraBot(commands.Bot):
                 lines.append(f"{who}: {text}")
         return "\n".join(lines)
 
-    def _may_open(self, session_key: str, now: datetime) -> bool:
-        """Whether the cast may start a conversation at this moment.
-
-        Answering a person never asks this question: the check lives here and is
-        used only by the idle loop.
-        """
-        if not config.idle_chat or self.in_flight:
-            return False
-        if quiet_hours(now):
-            return False
-        return not self.scheduler.has_pending_session(session_key)
-
-    def _idle_deadline(self, session_key: str, now: datetime, last: dict) -> datetime:
-        """When the room may speak again: the last message plus a random 15-45 minutes.
-
-        The answer is remembered with the message it was measured from, so a restart
-        keeps the same silence instead of giving the room a fresh wait.
-        """
-        marker = int(last.get("id") or 0)
-        saved = store.idle_wait(session_key)
-        if saved and saved["marker"] == marker:
-            try:
-                return datetime.fromisoformat(saved["deadline"])
-            except ValueError:
-                log.warning("Ignoring unreadable idle deadline: %s", saved["deadline"])
-        sent_at = _message_time(str(last.get("timestamp") or ""))
-        wait = idle_target_minutes(now)
-        deadline = (sent_at or now) + timedelta(minutes=wait)
-        store.set_idle_wait(session_key, marker, deadline.isoformat())
-        return deadline
-
-    async def _run_idle_loop(self, channel_id: str) -> None:
-        """Let the cast restart a quiet room the way a group of friends would."""
-        session_key = group_session_key(channel_id)
-        last_seen = 0
-        while not self._closed:
-            await asyncio.sleep(IDLE_POLL_SECONDS)
-            try:
-                now = datetime.now(ZoneInfo(config.timezone))
-                if not self._may_open(session_key, now):
-                    continue
-                rows = store.get_history(1, session_key)
-                if not rows:
-                    continue
-                last = rows[-1]
-                quiet = _quiet_minutes(str(last.get("timestamp") or ""))
-                deadline = self._idle_deadline(session_key, now, last)
-                marker = int(last["id"])
-                if marker != last_seen:
-                    # A new line arrived, so this is the only moment the model has to
-                    # judge whether the room is waiting on somebody.
-                    last_seen = marker
-                    if await open_thread(session_key):
-                        # Something is hanging, so the room answers it now: no wait at all.
-                        deadline = now
-                        store.set_idle_wait(session_key, marker, deadline.isoformat())
-                if now < deadline:
-                    continue
-                thread = await open_thread(session_key)
-                reason = "resume" if thread else ""
-                anchor = day_anchor(now)
-                day = now.date().isoformat()
-                if (not reason and anchor and quiet and quiet >= ANCHOR_MIN_QUIET_MINUTES
-                        and not store.idle_anchor_done(session_key, anchor, day)):
-                    reason = "day_greeting"
-                if not reason and should_start(now, quiet or 0.0, 0.0):
-                    reason = "spontaneous"
-                if not reason:
-                    wait = idle_target_minutes(now)
-                    deadline = now + timedelta(minutes=wait)
-                    store.set_idle_wait(session_key, marker, deadline.isoformat())
-                    log.info("Idle chat deferred: quiet=%.0fmin part=%s next_try_in=%.0fmin",
-                             quiet or 0.0, part_of_day(now), wait)
-                    continue
-                if live_token_budget.remaining_turns() < 1:
-                    log.info("Idle chat skipped: no TPM room left for another turn")
-                    deadline = now + timedelta(minutes=idle_target_minutes(now))
-                    store.set_idle_wait(session_key, marker, deadline.isoformat())
-                    continue
-                log.info("Idle chat attempt: quiet=%.0fmin reason=%s thread=%s part=%s",
-                         quiet or 0.0, reason, bool(thread), part_of_day(now))
-                started = await self._start_idle_turn(channel_id, session_key, quiet or 0.0,
-                                                      thread, reason)
-                if started:
-                    deadline = now + timedelta(minutes=idle_target_minutes(now))
-                    store.set_idle_wait(session_key, marker, deadline.isoformat())
-                # A silent opening is not a start: the moment stays open and the next
-                # poll hands it to someone else instead of resting for another hour.
-                log.info("Idle chat round finished: channel=%s started=%s quiet=%.0fmin",
-                         channel_id, started, quiet or 0.0)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                log.exception("Idle chat loop failed; continuing")
-
-    async def _start_idle_turn(self, channel_id: str, session_key: str, quiet_minutes: float,
-                               thread: str = "", reason: str = "") -> bool:
-        channel = self.get_channel(int(channel_id)) if channel_id.isdigit() else None
-        if not isinstance(channel, (discord.TextChannel, discord.Thread)):
-            return False
-        # The longest-quiet character tries first; if her own reply comes back empty
-        # (she has nothing to say) the next quiet one gets a turn.
-        rows = store.get_history(1, session_key)
-        last = rows[-1] if rows else {}
-        user_id = str(last.get("user_id") or config.owner_id or "")
-        message = {
-            "user_id": user_id,
-            "user": str(last.get("user_name") or ""),
-            "text": str(last.get("text") or ""),
-            "timestamp": utc_now(),
-            "session_key": session_key,
-            "speakers": [],
-            "ambient": True,
-            "idle_minutes": quiet_minutes,
-            "open_thread": thread,
-            "idle_reason": reason,
-            "part_of_day": part_of_day(datetime.now(ZoneInfo(config.timezone))),
-        }
-        response = None
-        character = None
-        for candidate in idle_candidate_order(session_key)[:2]:
-            payload = {**message, "idle_minutes": quiet_minutes}
-            if reason == "spontaneous":
-                # The material is invented, not harvested: one request invents a seed
-                # that owes nothing to the room, the next turns it into a topic.
-                try:
-                    style, material = await gemini.generate_material(
-                        store.recent_materials(session_key),
-                        store.recent_styles(session_key))
-                    payload["idle_event"] = await gemini.generate_event(material)
-                    store.mark_material(session_key, "ai", material)
-                    store.mark_material(session_key, "style", style)
-                except Exception:
-                    log.exception("Could not invent a topic; opening without one")
-            attempt = await process_character_reply(
-                payload, candidate, None, input_saved=True,
-            )
-            if attempt.get("text"):
-                response, character = attempt, candidate
-                break
-            log.info("Idle opening stayed silent: character=%s", candidate.id)
-        if response is None or character is None:
-            return False
-        if reason == "day_greeting":
-            store.mark_idle_anchor(session_key, day_anchor(datetime.now(
-                ZoneInfo(config.timezone))) or "day", datetime.now(
-                ZoneInfo(config.timezone)).date().isoformat())
-        sent = await self._send_character_output(
-            channel, response,
-            {"user_id": user_id, "user": message["user"], "channel_id": channel_id,
-             "message_id": str(last.get("discord_message_id") or ""), "session_key": session_key},
-            "idle",
-        )
-        spoken = {**response, "discord_message_id": str(sent.id)}
-        next_character = await self._resolve_next_speaker(spoken, session_key)
-        if next_character is None:
-            # Nobody is there to answer a line addressed to the room, so one other
-            # character picks it up; after that the normal decision takes over.
-            others = [item for item in idle_candidate_order(session_key) if item.id != character.id]
-            next_character = others[0] if others else None
-            if next_character is not None:
-                log.info("Idle opening handed to %s so the room answers itself",
-                         next_character.id)
-        if next_character is not None:
-            store.save_autonomous_continuation(session_key, channel_id, {
-                "created_at": time.time(), "batch_id": "idle", "hops": 1,
-                "incoming": {"user_id": user_id, "user": message["user"], "text": message["text"],
-                             "timestamp": message["timestamp"], "session_key": session_key,
-                             "speakers": []},
-                "last": {"user_id": user_id, "user": message["user"], "channel_id": channel_id,
-                         "message_id": str(last.get("discord_message_id") or ""),
-                         "session_key": session_key},
-                "previous": {"character_id": character.id, "character_name": character.name,
-                             "text": response["text"], "next_speaker_id": next_character.id,
-                             "discord_message_id": spoken["discord_message_id"]},
-                "pending_send": None,
-            })
-            self._schedule_autonomous_continuation(session_key)
-        return True
-
-    async def _resolve_next_speaker(self, output: dict, session_key: str):
-        """Follow the character's own choice first, then let the decision model decide."""
-        character = output["character"]
-        next_id = str(output.get("next_speaker_id") or "").strip()
-        if next_id and next_id != character.id:
-            chosen = next((item for item in load_characters() if item.id == next_id), None)
-            if chosen is not None:
-                log.info("Continuation requested by the character: from=%s to=%s",
-                         character.id, chosen.id)
-                return chosen
-        return await decide_next_speaker(character, str(output.get("text") or ""), session_key)
-
-    def _cancel_autonomous_continuation(self, session_key: str) -> None:
-        store.delete_autonomous_continuation(session_key)
-        task = self.autonomous_tasks.pop(session_key, None)
-        if task and not task.done():
-            task.cancel()
-
-    def _schedule_autonomous_continuation(self, session_key: str) -> None:
-        current = self.autonomous_tasks.get(session_key)
-        if current and not current.done():
-            return
-        self.autonomous_tasks[session_key] = asyncio.create_task(
-            self._run_autonomous_continuation(session_key),
-            name=f"aira-autonomous-{session_key}",
-        )
-
-    @staticmethod
-    def _continuation_output(state: dict) -> dict:
-        from .characters import load_characters
-        character_id = str(state.get("character_id") or "")
-        character = next((item for item in load_characters() if item.id == character_id), None)
-        if character is None:
-            raise RuntimeError(f"Unknown character in autonomous continuation: {character_id}")
-        return {"character": character, "text": str(state.get("text") or ""),
-                "character_turn": bool(state.get("character_turn", True)),
-                "next_speaker_id": str(state.get("next_speaker_id") or ""),
-                "message_row_id": state.get("message_row_id")}
-
-    async def _run_autonomous_continuation(self, session_key: str) -> None:
-        try:
-            while True:
-                state = store.get_autonomous_continuation(session_key)
-                if not state:
-                    return
-                if self.scheduler.has_pending_session(session_key):
-                    log.info("Autonomous exchange interrupted by a new user message: session=%s", session_key)
-                    store.delete_autonomous_continuation(session_key)
-                    return
-                if time.time() - float(state.get("created_at", time.time())) > 86400:
-                    log.info("Discarding stale autonomous continuation: session=%s", session_key)
-                    store.delete_autonomous_continuation(session_key)
-                    return
-                channel_id = str(state.get("channel_id") or "")
-                channel = self.get_channel(int(channel_id)) if channel_id.isdigit() else None
-                if not isinstance(channel, (discord.TextChannel, discord.Thread)):
-                    try:
-                        channel = await self.fetch_channel(int(channel_id))
-                    except (discord.HTTPException, ValueError, TypeError):
-                        log.exception("Could not restore channel for autonomous continuation: %s; retrying", channel_id)
-                        await asyncio.sleep(30.0)
-                        continue
-                last = state["last"]
-                batch_id = str(state.get("batch_id") or "autonomous")
-
-                # A generated response is persisted before sending. If Discord briefly fails,
-                # retry the same response instead of asking the model to generate it again.
-                pending_send = state.get("pending_send")
-                if pending_send:
-                    try:
-                        sent = await self._send_character_output(
-                            channel, self._continuation_output(pending_send), last, batch_id, False,
-                        )
-                    except Exception:
-                        log.exception("Could not send a persisted autonomous character reply; retrying")
-                        await asyncio.sleep(10.0)
-                        continue
-                    state["pending_send"] = None
-                    state["previous"]["discord_message_id"] = str(sent.id)
-                    store.save_autonomous_continuation(session_key, channel_id, state)
-                    continue
-
-                previous = state.get("previous") or {}
-                previous_id = str(previous.get("character_id") or "")
-                next_id = str(previous.get("next_speaker_id") or "").strip()
-                hops = int(state.get("hops") or 0)
-                interval = live_token_budget.turn_interval_seconds()
-                last_spoken = self.last_ai_turn_at.get(channel_id, 0.0)
-                pace = max(0.0, last_spoken + interval - time.time())
-                if pace > 0:
-                    log.info("AI exchange paced: session=%s wait=%.1fs interval=%.1fs",
-                             session_key, pace, interval)
-                    await asyncio.sleep(min(pace, 20.0))
-                    continue
-                if live_token_budget.remaining_turns() < 1:
-                    waited = float(state.get("waited") or 0.0)
-                    if waited >= MAX_CHAIN_WAIT_SECONDS:
-                        log.info("Autonomous exchange gave up waiting for TPM room: session=%s "
-                                 "hops=%s waited=%.0fs available=%s avgTurnTokens=%s",
-                                 session_key, hops, waited, live_token_budget.available_tokens(),
-                                 live_token_budget.average_request_tokens())
-                        store.delete_autonomous_continuation(session_key)
-                        return
-                    state["waited"] = waited + 5.0
-                    store.save_autonomous_continuation(session_key, channel_id, state)
-                    log.info("Autonomous exchange waits for TPM room: session=%s hops=%s "
-                             "available=%s avgTurnTokens=%s",
-                             session_key, hops, live_token_budget.available_tokens(),
-                             live_token_budget.average_request_tokens())
-                    await asyncio.sleep(5.0)
-                    continue
-                characters = load_characters()
-                next_character = next((item for item in characters
-                                        if item.id == next_id and item.id != previous_id), None)
-                if next_character is None:
-                    log.info("Autonomous exchange ended naturally: session=%s previous=%s next=%s",
-                             session_key, previous_id, next_id or "(none)")
-                    store.delete_autonomous_continuation(session_key)
-                    return
-
-
-                turn_message = {
-                    **state["incoming"],
-                    "text": str(previous.get("text") or ""),
-                    "timestamp": utc_now(),
-                    "trigger_character": str(previous.get("character_name") or previous_id),
-                    "trigger_character_id": previous_id,
-                    "discord_message_id": previous.get("discord_message_id"),
-                    "character_turn": True,
-                }
-                log.info("Autonomous character turn: channel=%s speaker=%s replying_to=%s",
-                         channel_id, next_character.id, previous_id)
-                try:
-                    response = await process_character_reply(
-                        turn_message, next_character, prepared_media=None, input_saved=True,
-                        superseded=lambda: self.scheduler.has_pending_session(session_key),
-                    )
-                except Exception:
-                    log.exception("Autonomous generation failed for %s; preserving continuation and retrying",
-                                  next_character.id)
-                    await asyncio.sleep(15.0)
-                    continue
-                if not response.get("text"):
-                    log.info("Autonomous character chose silence: speaker=%s", next_character.id)
-                    store.delete_autonomous_continuation(session_key)
-                    return
-                response["character_turn"] = True
-                resolved = await self._resolve_next_speaker(
-                    {"character": next_character, "text": response["text"],
-                     "next_speaker_id": response.get("next_speaker_id", "")}, session_key)
-                saved_output = {
-                    "character_id": next_character.id, "text": response["text"],
-                    "message_row_id": response.get("message_row_id"),
-                    "character_turn": True,
-                    "next_speaker_id": resolved.id if resolved else "",
-                }
-                state["hops"] = hops + 1
-                state["previous"] = {
-                    **saved_output, "character_name": next_character.name,
-                }
-                state["pending_send"] = saved_output
-                store.save_autonomous_continuation(session_key, channel_id, state)
-                # The next loop iteration sends the persisted output, then follows its next_speaker_id.
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.exception("Autonomous continuation worker failed: session=%s; retrying", session_key)
-            if not self._closed:
-                await asyncio.sleep(15.0)
-                self.autonomous_tasks.pop(session_key, None)
-                self._schedule_autonomous_continuation(session_key)
-        finally:
-            current = self.autonomous_tasks.get(session_key)
-            if current is asyncio.current_task():
-                self.autonomous_tasks.pop(session_key, None)
-
     async def _send_character_output(self, channel, output: dict, last: dict, batch_id: str,
                                      private: bool = False):
         character = output["character"]
@@ -842,7 +443,6 @@ class AiraBot(commands.Bot):
             raise RuntimeError(f"Discord did not return the sent message for {character.id}")
         if output.get("message_row_id"):
             store.set_discord_message_id(int(output["message_row_id"]), str(sent.id))
-        self.last_ai_turn_at[str(last.get("channel_id") or "")] = time.time()
         log.info("Discord webhook send succeeded: message=%s channel=%s character=%s sent_message=%s "
                  "webhook_id=%s",
                  batch_id, last["channel_id"], character.id, sent.id,
@@ -909,24 +509,12 @@ class AiraBot(commands.Bot):
 
             outputs = []
             failed = []
-            previous_spoken = None
             for character in selected:
                 try:
                     log.info("Generating character reply: message=%s character=%s", batch_id, character.id)
-                    # The first speaker answers the user; everyone after that answers the card
-                    # just posted, exactly like the autonomous turn worker does. Otherwise the
-                    # whole cast re-answers the same message and paraphrases the same answer.
-                    turn = incoming if previous_spoken is None else {
-                        **incoming,
-                        "text": previous_spoken["text"],
-                        "timestamp": utc_now(),
-                        "character_turn": True,
-                        "trigger_character": previous_spoken["character"].name,
-                        "trigger_character_id": previous_spoken["character"].id,
-                        "discord_message_id": previous_spoken.get("discord_message_id"),
-                    }
+                            # One assistant answers the whole thing: the team does not talk to itself.
                     response = await process_character_reply(
-                        turn, character, prepared, input_saved=True, superseded=superseded,
+                        incoming, character, prepared, input_saved=True, superseded=superseded,
                     )
                     if not response["text"]:
                         log.info("Character chose silence: message=%s character=%s", batch_id, character.id)
@@ -935,44 +523,12 @@ class AiraBot(commands.Bot):
                         channel, response, last, batch_id,
                         messages[0]["session_key"].startswith("user:"),
                     )
-                    previous_spoken = {**response, "discord_message_id": str(sent.id)}
-                    outputs.append(previous_spoken)
+                    outputs.append({**response, "discord_message_id": str(sent.id)})
                     log.info("Character reply generated: message=%s character=%s chars=%s",
                              batch_id, character.id, len(response["text"]))
                 except Exception:
                     failed.append(character.name)
                     log.exception("Character %s failed for %s", character.id, last["user_id"])
-
-            # Hand the last card to the continuation worker: it answers with whichever
-            # character the reply points at, so a two-way exchange can keep going.
-            if previous_spoken is not None:
-                next_character = await self._resolve_next_speaker(previous_spoken, incoming["session_key"])
-                if next_character is not None:
-                    payload = {
-                        "created_at": time.time(), "batch_id": batch_id, "hops": 1,
-                        "incoming": {
-                            "user_id": incoming["user_id"], "user": incoming["user"],
-                            "text": incoming["text"], "timestamp": incoming["timestamp"],
-                            "session_key": incoming["session_key"],
-                            "speakers": incoming.get("speakers", []),
-                        },
-                        "last": {
-                            "user_id": last["user_id"], "user": last["user"],
-                            "channel_id": str(last["channel_id"]),
-                            "message_id": str(last["message_id"]),
-                            "session_key": last["session_key"],
-                        },
-                        "previous": {
-                            "character_id": previous_spoken["character"].id,
-                            "character_name": previous_spoken["character"].name,
-                            "text": previous_spoken["text"],
-                            "next_speaker_id": next_character.id,
-                            "discord_message_id": previous_spoken.get("discord_message_id"),
-                        },
-                        "pending_send": None,
-                    }
-                    store.save_autonomous_continuation(incoming["session_key"], str(last["channel_id"]), payload)
-                    self._schedule_autonomous_continuation(incoming["session_key"])
 
             if failed and not outputs and len(failed) == len(selected):
                 raise RuntimeError("All selected characters failed: " + ", ".join(failed))
@@ -996,16 +552,6 @@ class AiraBot(commands.Bot):
             return
         self._closed = True
         await self.scheduler.close()
-        if self.idle_task is not None and not self.idle_task.done():
-            self.idle_task.cancel()
-            await asyncio.gather(self.idle_task, return_exceptions=True)
-            self.idle_task = None
-        tasks = list(self.autonomous_tasks.values())
-        for task in tasks:
-            task.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
-        self.autonomous_tasks.clear()
         await shutdown_pipeline()
         await self.liveness.close()
         if self.health_server:

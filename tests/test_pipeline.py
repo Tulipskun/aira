@@ -90,44 +90,6 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item.id for item in selected], ["gemini-chan"])
 
 
-class HandoffTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
-        self.patches = [
-            patch.object(pipeline, "load_characters", return_value=team()),
-            patch.object(pipeline, "room_history", return_value=[]),
-        ]
-        for item in self.patches:
-            item.start()
-
-    async def asyncTearDown(self):
-        for item in reversed(self.patches):
-            item.stop()
-
-    async def test_work_passes_to_another_role_when_the_model_says_so(self):
-        scores = {"isla": 0.1, "origami": 0.9}
-        with patch.object(pipeline, "decide_speakers", new=AsyncMock(return_value=scores)):
-            nxt = await pipeline.decide_next_speaker(team()[0], "เขียนเสร็จแล้ว", "group:1")
-        self.assertEqual(nxt.id, "origami")
-
-    async def test_the_exchange_ends_when_no_role_is_wanted(self):
-        with patch.object(pipeline, "decide_speakers", new=AsyncMock(return_value={"isla": 0.1, "origami": 0.2})):
-            nxt = await pipeline.decide_next_speaker(team()[0], "เสร็จแล้ว", "group:1")
-        self.assertIsNone(nxt)
-
-    async def test_a_turn_from_another_assistant_is_not_answered(self):
-        character = team()[0]
-        response = await pipeline.process_assistant_turn(
-            {"text": "ต่อเลย", "session_key": "group:1", "user_id": "1",
-             "character_turn": True}, character)
-        self.assertEqual(response["text"], "")
-
-    async def test_an_idle_opener_is_not_answered(self):
-        response = await pipeline.process_assistant_turn(
-            {"text": "ห้องเงียบจัง", "session_key": "group:1", "user_id": "1",
-             "ambient": True}, team()[1])
-        self.assertEqual(response["text"], "")
-
-
 class AssistantTurnTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -205,13 +167,6 @@ class RoomWindowTests(unittest.TestCase):
             self.store.get_history(10, "group:9"), {"isla": "Isla"})
         self.assertTrue(any("ตอบกลับ Alice" in line for line in lines), lines)
         self.assertTrue(row > 0)
-
-    def test_an_assistant_never_starts_a_room_alone(self):
-        for index in range(3):
-            self.store.save_message("model", f"line {index}", utc_now(), "group:9", None,
-                                    "Isla", "isla")
-        with patch.object(pipeline, "load_characters", return_value=team()):
-            self.assertEqual(pipeline.idle_candidate_order("group:9"), [])
 
 
 if __name__ == "__main__":
