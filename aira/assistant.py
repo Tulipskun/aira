@@ -95,7 +95,8 @@ async def _fill_from_discord(channel, session_key: str, count: int) -> int:
                     getattr(channel, "id", None), type(exc).__name__)
         return 0
     added = 0
-    for message in reversed(fetched):
+    # Discord answers newest first; storage wants the lines in the order they happened.
+    for message in sorted(fetched, key=lambda item: item.created_at):
         text = (message.clean_content or "").strip()
         if not text or message.author.id == getattr(channel.guild.me, "id", None):
             continue
