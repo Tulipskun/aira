@@ -60,7 +60,8 @@ class AssistantHistoryTests(unittest.IsolatedAsyncioTestCase):
         calls = []
         channel = self.make_channel([
             self.make_message("2", "ข้อความใหม่จาก Discord"),
-            self.make_message("3", "ตอบกลับจากตัวละคร", author_id="999", name="Aira"),
+            self.make_message("3", "ตอบกลับจากตัวละคร", author_id="555", name="Rem"),
+            self.make_message("4", "ข้อความของบอทเอง", author_id="999", name="Aira"),
         ], calls)
 
         result = await assistant.run_tool("recent_messages", {"limit": 10}, session, channel)
@@ -70,9 +71,12 @@ class AssistantHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ข้อความใหม่จาก Discord", " ".join(result["messages"]))
         self.assertTrue(self.store.has_message(session, "3"),
                         "a character line from a webhook is kept as context")
+        self.assertFalse(self.store.has_message(session, "4"),
+                         "the bot's own line is not stored again")
 
         await assistant.run_tool("recent_messages", {"limit": 10}, session, channel)
         self.assertEqual(self.store.get_history(20, session)[-1]["text"], "ตอบกลับจากตัวละคร")
+        self.assertEqual(len(calls), 2, "the second read asks Discord again, storage is unchanged")
 
     async def test_without_a_channel_she_reads_only_storage(self):
         session = "group:stored"
