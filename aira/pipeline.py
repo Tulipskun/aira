@@ -445,7 +445,7 @@ async def process_assistant_turn(message: dict, character: Character) -> dict:
         "ถ้าต้องรู้ว่าตัวละครในห้องพูดอะไรไว้ ให้เรียก recent_messages ก่อนตอบ",
     ])
     try:
-        reply = await respond(question, base_session)
+        reply = await respond(question, base_session, message.get("channel"))
     except Exception:
         log.exception("Assistant turn failed; she stays quiet: character=%s", character.id)
         return empty

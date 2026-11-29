@@ -1014,6 +1014,7 @@ class AiraBot(commands.Bot):
                 "discord_message_id": str(last["message_id"]),
                 "reply_to_message_id": last.get("reply_to_message_id"),
                 "channel_id": str(last["channel_id"]),
+                "channel": channel,
             }
             # Her tools read the room from storage, so every line is kept first.
             for item in messages:
@@ -1079,6 +1080,7 @@ class AiraBot(commands.Bot):
                 "media_summary": prepared.summary,
                 "discord_message_id": str(last["message_id"]),
                 "reply_to_message_id": last.get("reply_to_message_id"),
+                "channel": channel,
             }
             # Keep one row per Discord message so the transcript shows who said what and
             # which message each one answers, instead of a single row owned by the last user.

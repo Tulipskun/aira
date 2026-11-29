@@ -532,6 +532,20 @@ class Store:
                     row["discord_message_id"] = str(discord_message_id)
                     return
 
+    def newest_message_time(self, session_key: str) -> str:
+        row = self.db.execute(
+            "SELECT timestamp FROM messages WHERE session_key=? ORDER BY id DESC LIMIT 1",
+            (session_key,)).fetchone()
+        return str(row["timestamp"]) if row else ""
+
+    def has_message(self, session_key: str, discord_message_id: str) -> bool:
+        if not discord_message_id:
+            return False
+        row = self.db.execute(
+            "SELECT 1 FROM messages WHERE session_key=? AND discord_message_id=? LIMIT 1",
+            (session_key, str(discord_message_id))).fetchone()
+        return row is not None
+
     def get_history(self, limit: int, session_key: str) -> list[dict]:
         cached = self._history_cache.get(session_key)
         if cached is None:

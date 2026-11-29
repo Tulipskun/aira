@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from datetime import datetime
 from pathlib import Path
 
 from google.genai import types
@@ -74,8 +75,47 @@ def _safe_path(raw: str) -> Path | None:
     return candidate
 
 
-def _recent_messages(limit: int, session_key: str) -> dict:
+async def _fill_from_discord(channel, session_key: str, count: int) -> int:
+    """Read the channel itself for what storage does not have yet.
+
+    Only the messages newer than the newest stored line are fetched, so a channel
+    that has already been read costs nothing.
+    """
+    newest = store.newest_message_time(session_key)
+    kwargs = {"limit": count, "oldest_first": False}
+    if newest:
+        try:
+            kwargs["after"] = datetime.fromisoformat(newest.replace("Z", "+00:00"))
+        except ValueError:
+            pass
+    try:
+        fetched = [message async for message in channel.history(**kwargs)]
+    except Exception as exc:
+        log.warning("Could not read channel history: channel=%s error=%s",
+                    getattr(channel, "id", None), type(exc).__name__)
+        return 0
+    added = 0
+    for message in reversed(fetched):
+        text = (message.clean_content or "").strip()
+        if not text or message.author.id == getattr(channel.guild.me, "id", None):
+            continue
+        if store.has_message(session_key, str(message.id)):
+            continue
+        store.save_message(
+            "user", text, message.created_at.isoformat(), session_key,
+            str(message.author.id), message.author.display_name, None, None, None,
+            discord_message_id=str(message.id),
+        )
+        added += 1
+    if added:
+        log.info("Assistant read channel history: channel=%s added=%s", channel.id, added)
+    return added
+
+
+async def _recent_messages(limit: int, session_key: str, channel=None) -> dict:
     count = max(1, min(50, int(limit or 10)))
+    if channel is not None:
+        await _fill_from_discord(channel, session_key, count)
     names = {item.id: item.name for item in load_characters()}
     lines = []
     for row in store.get_history(count, session_key):
@@ -124,9 +164,9 @@ def _search_text(text: str) -> dict:
     return {"matches": matches or ["ไม่พบข้อความนี้"]}
 
 
-def run_tool(name: str, arguments: dict, session_key: str) -> dict:
+async def run_tool(name: str, arguments: dict, session_key: str, channel=None) -> dict:
     if name == "recent_messages":
-        return _recent_messages(arguments.get("limit", 10), session_key)
+        return await _recent_messages(arguments.get("limit", 10), session_key, channel)
     if name == "read_file":
         return _read_file(arguments.get("path", ""))
     if name == "search_text":
@@ -152,18 +192,18 @@ def _live_config() -> types.LiveConnectConfig:
     )
 
 
-def _tool_responses(call, session_key: str) -> list[types.FunctionResponse]:
+async def _tool_responses(call, session_key: str, channel=None) -> list[types.FunctionResponse]:
     responses = []
     for item in call.function_calls:
         arguments = dict(getattr(item, "args", None) or {})
-        result = run_tool(str(item.name), arguments, session_key)
+        result = await run_tool(str(item.name), arguments, session_key, channel)
         log.info("Assistant tool call: tool=%s args=%s result_chars=%s",
                  item.name, arguments, len(str(result)))
         responses.append(types.FunctionResponse(id=item.id, name=str(item.name), response=result))
     return responses
 
 
-async def respond(question: str, session_key: str) -> str:
+async def respond(question: str, session_key: str, channel=None) -> str:
     """One open Live session: she reads what she needs, then answers."""
     client = gemini.live_client("gemini1")
     estimate = estimate_tokens(question) + 2000
