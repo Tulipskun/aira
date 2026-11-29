@@ -14,7 +14,9 @@ APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOG="${AIRA_LOG:-/root/aira-live.log}"
 BRANCH="${AIRA_BRANCH:-main}"
 HEALTH_URL="http://127.0.0.1:8091/health"
-PATTERN='^\.venv/bin/python -u main\.py$'
+PATTERN='^\.venv/bin/python( -u)? main\.py$'
+# Anything else that is still running main.py is a stray from an older start.
+STRAY='main\.py$'
 OFFSET_FILE="${AIRA_LOG:-/root/aira-live.log}.offset"
 DRAIN_SECONDS="${AIRA_DRAIN_SECONDS:-60}"
 
@@ -24,8 +26,39 @@ app_pid() { pgrep -f "$PATTERN" | head -1 || true; }
 
 running() { [ -n "$(app_pid)" ]; }
 
+stray_pids() {
+  local keep
+  keep="$(app_pid)"
+  pgrep -f "$STRAY" | while read -r pid; do
+    [ "$pid" = "$keep" ] && continue
+    echo "$pid"
+  done
+}
+
+kill_strays() {
+  local pids
+  pids="$(stray_pids)"
+  [ -z "$pids" ] && return 0
+  echo "stopping stray bot processes: $(echo $pids)"
+  # shellcheck disable=SC2086
+  kill -TERM $pids 2>/dev/null || true
+  sleep 3
+  pids="$(stray_pids)"
+  if [ -n "$pids" ]; then
+    # shellcheck disable=SC2086
+    kill -9 $pids 2>/dev/null || true
+    sleep 1
+  fi
+  pids="$(stray_pids)"
+  if [ -n "$pids" ]; then
+    echo "REFUSING to start while stray processes remain: $(echo $pids)" >&2
+    return 1
+  fi
+}
+
 start() {
   local pid
+  kill_strays || return 1
   pid="$(app_pid)"
   if [ -n "$pid" ]; then
     echo "already running (pid $pid)"
