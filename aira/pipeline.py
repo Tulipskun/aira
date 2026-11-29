@@ -321,14 +321,18 @@ async def select_characters(message: dict, prepared_media=None, superseded=None)
                   "ตอบใช่เมื่อมีเหตุผลชัดเจนว่าเขาควรพูดในจังหวะนี้")
         for item in characters
     }
-    # She is a helper, not a member of the cast: she may join only when the message is
-    # from a person and she has something to add, and her answer never replaces the
-    # character's own reply.
+    # She is a helper, not a member of the cast: she joins when the line calls her by
+    # name, or when the decision model judges that it needs real information. Her
+    # answer never replaces a character's own reply.
+    called_assistants = [item for item in assistants if item in mentioned]
+    if message.get("assistant_called"):
+        called_assistants = assistants
     assistant_questions = {
         item.id: (f"ข้อความล่าสุดจากผู้ใช้ต้องการคำตอบเชิงข้อมูลหรือความช่วยเหลือจริง "
                   f"(โค้ด เอกสาร ข้อเท็จจริง หรือการค้นในห้อง) จนควรให้ผู้ช่วย {item.name} ตอบหรือไม่ "
                   "ถ้าผู้ใช้กำลังคุยเล่นกับตัวละครอื่นอยู่ ให้ตอบไม่")
-        for item in assistants if not message.get("is_bot")
+        for item in assistants
+        if not message.get("is_bot") and item not in called_assistants
     }
 
     if not message.get("is_bot") and not broadcast:
@@ -353,12 +357,14 @@ async def select_characters(message: dict, prepared_media=None, superseded=None)
             picked = characters[0].id
         selected = resolve_character_speakers(characters, [], [picked])
         try:
-            assistant_scores = await decide_speakers(shared_input, assistant_questions)
+            assistant_scores = (await decide_speakers(shared_input, assistant_questions)
+                                if assistant_questions else {})
         except Exception:
             log.exception("Assistant decision failed; the room answers without her")
             assistant_scores = {}
         joined = [item for item in assistants
-                  if assistant_scores.get(item.id, 0.0) >= SPEAKER_THRESHOLD]
+                  if item in called_assistants
+                  or assistant_scores.get(item.id, 0.0) >= SPEAKER_THRESHOLD]
         log.info("Character selector decision: selected=%s assistant=%s mode=%s",
                  [item.id for item in selected], [item.id for item in joined],
                  "room" if broadcast else "normal")
