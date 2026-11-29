@@ -22,8 +22,8 @@ from .config import ROOT, config, load_settings, save_settings
 from .media import prepare_attachments
 from .liveness import Liveness
 from .pipeline import (
-    _save_incoming_message, process_character_reply, room_history, select_characters,
-    shutdown_pipeline,
+    _save_incoming_message, decide_handoff, process_character_reply, room_history,
+    select_characters, shutdown_pipeline,
 )
 from .scheduler import MessageScheduler
 from .store import group_session_key, store, utc_now
@@ -62,6 +62,8 @@ QUEUE_WORKING = "✅"
 # One colour for everything the bot posts, so a reply, a work log and a notice read
 # as the same product. It says nothing about mood.
 EMBED_COLOR = 0x7C6EE6
+# A chain of handoffs stops here; who answers next is the model's call, not a rule.
+MAX_HANDOFF_HOPS = 4
 
 
 def make_embed(description: str, title: str | None = None,
@@ -644,6 +646,48 @@ class AiraBot(commands.Bot):
                 except Exception:
                     failed.append(character.name)
                     log.exception("Character %s failed for %s", character.id, last["user_id"])
+
+            # The team passes the work on by itself: each answer may open a turn for
+            # another assistant, and the chain ends when the decision model says so.
+            if outputs:
+                spoken = [{"character": item["character"], "text": item["text"]}
+                          for item in outputs]
+                for _hop in range(MAX_HANDOFF_HOPS):
+                    previous = spoken[-1]
+                    team = load_characters()
+                    nxt = await decide_handoff(incoming["text"], spoken, team,
+                                               incoming["session_key"])
+                    if nxt is None:
+                        break
+                    log.info("Handoff: from=%s to=%s hop=%s", previous["character"].id, nxt.id,
+                             _hop + 1)
+                    handoff_turn = {
+                        **incoming,
+                        "text": previous["text"],
+                        "request": incoming["text"],
+                        "speaker": previous["character"].name,
+                        "role": nxt.role,
+                        "handoff": True,
+                        "character_turn": True,
+                        "timestamp": utc_now(),
+                        "discord_message_id": previous.get("discord_message_id"),
+                    }
+                    card = CharacterTurn(channel, nxt, self._character_webhook)
+                    try:
+                        response = await process_character_reply(
+                            handoff_turn, nxt, prepared, input_saved=True, superseded=superseded,
+                            on_tool=card.note,
+                        )
+                    except Exception:
+                        log.exception("Handoff turn failed: character=%s", nxt.id)
+                        break
+                    if not response["text"]:
+                        log.info("Handoff stayed silent: character=%s", nxt.id)
+                        break
+                    response["character"] = nxt
+                    sent = await self._deliver_turn(channel, nxt, card, response, last, batch_id)
+                    spoken.append({"character": nxt, "text": response["text"],
+                                   "discord_message_id": str(sent.id)})
 
             if failed and not outputs and len(failed) == len(selected):
                 raise RuntimeError("All selected characters failed: " + ", ".join(failed))

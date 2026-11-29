@@ -214,3 +214,75 @@ class RoomWindowTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HandoffTests(unittest.IsolatedAsyncioTestCase):
+    """The team decides by itself whether the work continues."""
+
+    async def asyncSetUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.temp.name) / "handoff.db")
+        self.patches = [
+            patch.object(pipeline, "store", self.store),
+            patch.object(pipeline, "room_history", return_value=[]),
+        ]
+        for item in self.patches:
+            item.start()
+
+    async def asyncTearDown(self):
+        for item in reversed(self.patches):
+            item.stop()
+        self.store.close()
+        self.temp.cleanup()
+
+    async def test_a_teammate_gets_the_work_when_the_model_says_so(self):
+        spoken = [{"character": team()[0], "text": "เขียนเสร็จแล้ว"}]
+        with patch.object(pipeline, "decide_speakers",
+                          new=AsyncMock(return_value={"isla": 0.1, "origami": 0.9})):
+            nxt = await pipeline.decide_handoff("ทำฟีเจอร์นี้", spoken, team(), "group:1")
+        self.assertEqual(nxt.id, "origami")
+
+    async def test_the_chain_ends_when_nobody_is_wanted(self):
+        spoken = [{"character": team()[0], "text": "จบแล้ว"}]
+        with patch.object(pipeline, "decide_speakers",
+                          new=AsyncMock(return_value={"isla": 0.1, "origami": 0.2})):
+            self.assertIsNone(await pipeline.decide_handoff("ทำฟีเจอร์นี้", spoken, team(), "group:1"))
+
+    async def test_the_one_who_just_spoke_is_not_asked_again(self):
+        spoken = [{"character": team()[1], "text": "ตอบแล้ว"}]
+        captured = {}
+
+        async def fake(shared, questions):
+            captured.update(questions)
+            return {"gemini-chan": 0.0, "origami": 0.0}
+
+        with patch.object(pipeline, "decide_speakers", new=fake):
+            await pipeline.decide_handoff("ขอ", spoken, team(), "group:1")
+        self.assertNotIn("isla", captured)
+
+    async def test_a_failing_decision_ends_the_chain(self):
+        spoken = [{"character": team()[0], "text": "ตอบแล้ว"}]
+        with patch.object(pipeline, "decide_speakers", new=AsyncMock(side_effect=RuntimeError("x"))):
+            self.assertIsNone(await pipeline.decide_handoff("ขอ", spoken, team(), "group:1"))
+
+    def test_a_handoff_question_carries_the_request_and_the_answer(self):
+        question = pipeline.build_handoff_question({
+            "text": "เขียนฟังก์ชันแล้ว", "request": "เพิ่มฟังก์ชัน", "speaker": "Gemini-chan",
+            "role": "รีวิวโค้ด",
+        })
+        self.assertIn("เพิ่มฟังก์ชัน", question)
+        self.assertIn("เขียนฟังก์ชันแล้ว", question)
+        self.assertIn("รีวิวโค้ด", question)
+
+    async def test_a_handoff_turn_is_answered_but_a_plain_character_turn_is_not(self):
+        with patch("aira.assistant.respond", new=AsyncMock(return_value="รีวิวแล้ว")) as responder:
+            answered = await pipeline.process_assistant_turn(
+                {"text": "เขียนฟังก์ชันแล้ว", "request": "เพิ่มฟังก์ชัน", "speaker": "Gemini-chan",
+                 "role": "รีวิวโค้ด", "handoff": True, "character_turn": True,
+                 "session_key": "group:1", "user_id": "1", "user": "Alice"}, team()[2])
+            refused = await pipeline.process_assistant_turn(
+                {"text": "ต่อเลย", "character_turn": True,
+                 "session_key": "group:1", "user_id": "1", "user": "Alice"}, team()[2])
+        self.assertEqual(answered["text"], "รีวิวแล้ว")
+        self.assertIn("เพิ่มฟังก์ชัน", responder.await_args.args[0])
+        self.assertEqual(refused["text"], "")

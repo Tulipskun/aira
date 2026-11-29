@@ -246,6 +246,22 @@ async def select_characters(message: dict, prepared_media=None, superseded=None)
     return resolve_character_speakers(everyone, [], [picked])
 
 
+def build_handoff_question(message: dict) -> str:
+    """What a teammate is asked when the work is passed on to them."""
+    answer = " ".join(str(message.get("text") or "").split())
+    request = " ".join(str(message.get("request") or "").split())
+    speaker = str(message.get("speaker") or "เพื่อนร่วมทีม")
+    return "\n".join([
+        f"คำขอเดิมจากผู้ใช้:\n{request or '(ไม่ระบุ)'}",
+        "",
+        f"{speaker} ตอบไว้ในห้องว่า:\n{answer}",
+        "",
+        f"ในฐานะ{message.get('role') or 'ผู้ช่วย'} จงทำงานส่วนที่เหลือของคุณต่อจากคำตอบนี้ "
+        "หรือแสดงความเห็นถ้าคำตอบนั้นยังไม่ถูกต้อง แล้วตอบเป็นภาษาไทย กระชับ "
+        "ถ้าคุณเห็นว่าไม่ต้องมีใครทำงานต่อ ให้บอกตรง ๆ ว่าจบงานแล้ว",
+    ])
+
+
 def _reply_target(message: dict, session_key: str) -> dict | None:
     """The line the request answers, when it answers one."""
     target_id = str(message.get("reply_to_message_id") or "")
@@ -289,6 +305,54 @@ def build_question(message: dict) -> str:
     return "\n".join(lines)
 
 
+async def decide_handoff(request: str, spoken: list[dict], characters: list[Character],
+                         session_key: str) -> Character | None:
+    """Whether the work should now pass to another assistant, and to whom.
+
+    Nothing here maps a request to a role: the decision model reads what was asked and
+    what has been said so far and reports who, if anyone, still has work to do.
+    """
+    if not spoken:
+        return None
+    said = [item for item in spoken if item.get("text")]
+    if not said:
+        return None
+    history = room_history(session_key)
+    names = {item.id: item.name for item in characters}
+    lines, _, _ = _transcript_with_replies(history, names)
+    roster = ", ".join(f"{item.id} ({item.name} — {item.role or 'ผู้ช่วย'})" for item in characters)
+    shared_input = "\n".join([
+        f"ทีมผู้ช่วย AI: {roster}",
+        f"คำขอของผู้ใช้: {' '.join(request.split())[:600] or '(ไม่ระบุ)'}",
+        "ที่คุยกันในเทิร์นนี้ (ล่าสุดอยู่ท้าย):",
+        "\n".join(f"{item['character'].name}: {' '.join(item['text'].split())[:400]}"
+                   for item in said),
+        "ห้องคุยกันล่าสุด:",
+        "\n".join(lines[-12:]) or "(ไม่มี)",
+        "หลักการ: ให้คนต่อไปทำงานต่อก็ต่อเมื่อยังมีงานค้างที่ตรงกับหน้าที่ของเขา หรือเมื่อคำตอบก่อนหน้า"
+        "ยังผิด/ไม่ครบและเขาต้องตอบโต้ ถ้างานจบแล้วหรือไม่มีใครได้ประโยชน์ ให้ไม่มีใครตอบ",
+    ])
+    done = {item["character"].id for item in said}
+    candidates = [item for item in characters if item.id not in done]
+    if not candidates:
+        return None
+    questions = {
+        item.id: f"ตอนนี้ควรให้ {item.name} ({item.role or 'ผู้ช่วย'}) ทำงานต่อหรือตอบโต้หรือไม่"
+        for item in candidates
+    }
+    try:
+        scores = await decide_speakers(shared_input, questions)
+    except Exception:
+        log.exception("Handoff decision failed; the turn ends here")
+        return None
+    best = max(candidates, key=lambda item: scores.get(item.id, 0.0))
+    chosen = best if scores.get(best.id, 0.0) >= SPEAKER_THRESHOLD else None
+    log.info("Handoff decision: scores=%s chosen=%s",
+             {item.id: round(scores.get(item.id, 0.0), 2) for item in candidates},
+             chosen.id if chosen else "none")
+    return chosen
+
+
 async def process_assistant_turn(message: dict, character: Character,
                                  on_tool=None) -> dict:
     """One assistant answers, with its tools, and nobody starts a conversation alone.
@@ -301,11 +365,12 @@ async def process_assistant_turn(message: dict, character: Character,
     base_session = str(message["session_key"])
     empty = {"character": character, "text": "", "message_row_id": None,
              "character_turn": False, "next_speaker_id": ""}
-    if message.get("character_turn") or message.get("ambient"):
+    if message.get("ambient") or (message.get("character_turn") and not message.get("handoff")):
         log.info("Assistant stays out of this turn: character=%s source=%s", character.id,
-                 "character" if message.get("character_turn") else "idle opener")
+                 "handoff" if message.get("handoff") else "not a person")
         return empty
-    question = build_question({**message, "reply_target": _reply_target(message, base_session)})
+    question = (build_handoff_question(message) if message.get("handoff")
+                else build_question({**message, "reply_target": _reply_target(message, base_session)}))
     try:
         reply = await respond(question, base_session, character, message.get("channel"),
                               on_tool)

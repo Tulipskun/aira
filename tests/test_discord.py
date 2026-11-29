@@ -335,3 +335,54 @@ class BatchPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(embed.colour.value, character.color)
         channel.send.assert_not_awaited()
         await bot.close()
+
+
+class HandoffChainTests(unittest.IsolatedAsyncioTestCase):
+    """A batch may continue through the team, and stops when the model says so."""
+
+    async def test_the_work_passes_on_until_the_model_ends_it(self):
+        class FakeChannel:
+            pass
+
+        bot = AiraBot()
+        channel = FakeChannel()
+        sent_ids = [100, 101]
+        webhook = SimpleNamespace(
+            send=AsyncMock(side_effect=[SimpleNamespace(id=pid) for pid in sent_ids]),
+            edit_message=AsyncMock(), id=1,
+        )
+        writer = Character("gemini-chan", "Gemini-chan", ("Gemini-chan",), Path("gemini-chan.md"),
+                           "เขียนโค้ด", 0x9B7BE8, True, True)
+        reviewer = Character("origami", "Origami", ("Origami",), Path("origami.md"),
+                             "รีวิวโค้ด", 0xBFC7D1, True, True)
+        answers = [{"character": writer, "text": "เขียนเสร็จแล้ว", "message_row_id": None},
+                   {"character": reviewer, "text": "เจอจุดเสี่ยงหนึ่งจุด", "message_row_id": None}]
+        batch = [{"channel_id": "9", "session_key": "group:9", "text": "เพิ่มฟังก์ชันให้หน่อย",
+                  "message_id": "40", "discord_message_id": "40",
+                  "timestamp": "2026-01-01T00:00:00Z", "user_id": "1", "user": "Alice",
+                  "is_bot": False, "attachments": []}]
+        with patch.object(discord_app, "get_response_channel_id", return_value="9"), \
+             patch.object(bot, "get_channel", return_value=channel), \
+             patch.object(discord_app.discord, "TextChannel", FakeChannel), \
+             patch.object(discord_app.discord, "Thread", type(None)), \
+             patch.object(discord_app, "prepare_attachments",
+                          new=AsyncMock(return_value=SimpleNamespace(summary=""))), \
+             patch.object(discord_app, "_save_incoming_message"), \
+             patch.object(discord_app, "load_characters", return_value=[writer, reviewer]), \
+             patch.object(discord_app, "select_characters", new=AsyncMock(return_value=[writer])), \
+             patch.object(discord_app, "process_character_reply",
+                          new=AsyncMock(side_effect=answers)), \
+             patch.object(discord_app, "decide_handoff",
+                          new=AsyncMock(side_effect=[reviewer, None])) as decider, \
+             patch.object(bot, "_character_webhook", new=AsyncMock(return_value=webhook)), \
+             patch.object(discord_app.store, "set_discord_message_id"), \
+             patch.object(bot, "_mark_batch", new=AsyncMock()):
+            await bot._process_batch(batch)
+        self.assertEqual(decider.await_count, 2)
+        self.assertEqual(webhook.send.await_count, 2)
+        self.assertEqual([call.kwargs["embed"].description for call in webhook.send.await_args_list],
+                         ["เขียนเสร็จแล้ว", "เจอจุดเสี่ยงหนึ่งจุด"])
+        self.assertEqual(webhook.send.await_args_list[1].kwargs["username"], "Origami")
+        self.assertEqual(webhook.send.await_args_list[1].kwargs["embed"].colour.value,
+                         reviewer.color)
+        await bot.close()
