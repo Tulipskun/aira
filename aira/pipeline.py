@@ -246,6 +246,49 @@ async def select_characters(message: dict, prepared_media=None, superseded=None)
     return resolve_character_speakers(everyone, [], [picked])
 
 
+def _reply_target(message: dict, session_key: str) -> dict | None:
+    """The line the request answers, when it answers one."""
+    target_id = str(message.get("reply_to_message_id") or "")
+    if not target_id:
+        return None
+    for row in store.get_history(50, session_key):
+        if str(row.get("discord_message_id") or "") == target_id:
+            return row
+    return None
+
+
+def build_question(message: dict) -> str:
+    """What the assistant is asked: the request itself, with the little it needs to place it.
+
+    The room's transcript is deliberately not pasted in. An assistant that is handed the
+    whole conversation answers the transcript instead of the request, so it reads the room
+    with recent_messages only when the request actually needs it.
+    """
+    text = str(message.get("text") or "").strip() or "(ไม่มีข้อความ)"
+    speaker = str(message.get("user") or "ผู้ใช้")
+    speakers = [item for item in message.get("speakers", []) if item.get("user")]
+    lines = []
+    if len(speakers) > 1:
+        lines.append("มีคนพิมพ์พร้อมกัน " + ", ".join(item["user"] for item in speakers))
+    reply_target = message.get("reply_target")
+    if reply_target:
+        quoted = " ".join(str(reply_target.get("text") or "").split())[:200]
+        who = reply_target.get("character_id") or reply_target.get("user_name") or "ข้อความก่อนหน้า"
+        lines.append(f'คำขอนี้ตอบกลับข้อความของ {who}: "{quoted}"')
+    media = str(message.get("media_summary") or "").strip()
+    if media:
+        lines.append("ไฟล์แนบในคำขอ: " + media)
+    lines += [
+        f"คำขอจาก {speaker}:",
+        text,
+        "",
+        "ทำตามคำขอนี้แล้วตอบผลลัพธ์เป็นภาษาไทย กระชับ ตรงคำถาม "
+        "ถ้าต้องรู้ว่าห้องคุยอะไรไว้หรือโค้ดเป็นอย่างไร ให้เรียก tool ก่อนตอบ "
+        "ห้ามเล่าบทสนทนาหรือทวนคำขอโดยไม่ทำงาน",
+    ]
+    return "\n".join(lines)
+
+
 async def process_assistant_turn(message: dict, character: Character,
                                  on_tool=None) -> dict:
     """One assistant answers, with its tools, and nobody starts a conversation alone.
@@ -262,19 +305,7 @@ async def process_assistant_turn(message: dict, character: Character,
         log.info("Assistant stays out of this turn: character=%s source=%s", character.id,
                  "character" if message.get("character_turn") else "idle opener")
         return empty
-    rows = store.get_history(60, base_session)
-    questions = [f"{row.get('user_name') or 'ผู้ใช้'}: {row.get('text') or ''}"
-                 for row in rows if row.get("role") == "user"]
-    incoming = str(message.get("text") or "").strip()
-    if incoming:
-        questions.append(f"{message.get('user') or 'ผู้ใช้'}: {incoming}")
-    question = "\n".join([
-        "บทสนทนาที่คนในห้องพิมพ์ไว้ ล่าสุดอยู่ท้าย:",
-        "\n".join(questions[-30:]) or "(ยังไม่มีข้อความ)",
-        "",
-        f"ข้อความล่าสุดที่ต้องตอบตอนนี้: {incoming or '(ไม่มี)'}",
-        "ถ้าต้องรู้ว่าตัวละครในห้องพูดอะไรไว้ ให้เรียก recent_messages ก่อนตอบ",
-    ])
+    question = build_question({**message, "reply_target": _reply_target(message, base_session)})
     try:
         reply = await respond(question, base_session, character, message.get("channel"),
                               on_tool)

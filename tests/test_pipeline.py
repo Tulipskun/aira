@@ -123,11 +123,54 @@ class AssistantTurnTests(unittest.IsolatedAsyncioTestCase):
         for key in ("mood", "color", "image", "rps"):
             self.assertNotIn(key, response)
 
+    async def test_only_the_request_reaches_the_assistant(self):
+        character = team()[0]
+        self.store.save_message("user", "เรื่องเก่าเมื่อวาน", utc_now(), "group:1", "2", "Bob")
+        with patch("aira.assistant.respond", new=AsyncMock(return_value="ทำแล้ว")) as responder:
+            await pipeline.process_assistant_turn(
+                {"text": "รันเทสต์ให้หน่อย", "session_key": "group:1",
+                 "user_id": "1", "user": "Alice"}, character)
+        question = responder.await_args.args[0]
+        self.assertIn("รันเทสต์ให้หน่อย", question)
+        self.assertNotIn("เรื่องเก่าเมื่อวาน", question)
+
     async def test_a_failing_answer_leaves_the_room_silent(self):
         with patch("aira.assistant.respond", new=AsyncMock(side_effect=RuntimeError("live down"))):
             response = await pipeline.process_assistant_turn(
                 {"text": "hi", "session_key": "group:1", "user_id": "1", "user": "Alice"}, team()[1])
         self.assertEqual(response["text"], "")
+
+
+class QuestionTests(unittest.TestCase):
+    """The assistant is asked for the work, not handed the whole room to read."""
+
+    def test_the_question_is_the_request(self):
+        question = pipeline.build_question({"text": "แก้บั๊กคิวข้อความให้หน่อย", "user": "Alice"})
+        self.assertIn("คำขอจาก Alice", question)
+        self.assertIn("แก้บั๊กคิวข้อความให้หน่อย", question)
+        self.assertNotIn("บทสนทนาที่คนในห้องพิมพ์ไว้", question)
+
+    def test_a_request_that_answers_a_line_carries_that_line(self):
+        question = pipeline.build_question({
+            "text": "อันนี้หมายถึงอะไร", "user": "Alice",
+            "reply_target": {"user_name": "Bob", "text": "ลบ idle ออก"},
+        })
+        self.assertIn('"ลบ idle ออก"', question)
+        self.assertIn("Bob", question)
+
+    def test_a_batch_from_several_people_names_them(self):
+        question = pipeline.build_question({
+            "text": "ช่วยดูหน่อย", "user": "Alice",
+            "speakers": [{"user": "Alice"}, {"user": "Bob"}],
+        })
+        self.assertIn("Alice", question)
+        self.assertIn("Bob", question)
+
+    def test_an_attached_file_is_named(self):
+        question = pipeline.build_question({
+            "text": "อ่านไฟล์นี้", "user": "Alice", "media_summary": "notes.txt [text]",
+        })
+        self.assertIn("notes.txt", question)
 
 
 class RoomWindowTests(unittest.TestCase):
