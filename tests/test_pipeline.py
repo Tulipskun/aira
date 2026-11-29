@@ -165,6 +165,44 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             })
         self.assertEqual([item.id for item in selected], ["isla", "gemini-chan"])
 
+    async def test_a_line_that_calls_her_is_answered_by_her(self):
+        chars = [
+            Character("isla", "Isla", ("Isla",), Path("isla.md")),
+            Character("gemini-chan", "Gemini-chan", ("Gemini-chan",), Path("gemini.md"),
+                      assistant=True),
+        ]
+        asked = {}
+
+        async def scores(shared_input, questions):
+            asked.update(questions)
+            return {"gemini-chan": 0.02}
+
+        with patch.object(pipeline, "load_characters", return_value=chars), \
+             patch.object(pipeline, "decide_speaker", new=AsyncMock(return_value="isla")), \
+             patch.object(pipeline, "decide_speakers", new=AsyncMock(side_effect=scores)):
+            selected = await pipeline.select_characters({
+                "text": "Gemini-chan ช่วยอธิบาย idle.py หน่อย", "session_key": "group:call",
+                "user_id": "1", "user": "Yuuta",
+            })
+        self.assertEqual([item.id for item in selected], ["isla", "gemini-chan"])
+        self.assertNotIn("gemini-chan", asked, "no need to ask the model about a called helper")
+
+    async def test_mentioning_the_bot_also_calls_her(self):
+        chars = [
+            Character("isla", "Isla", ("Isla",), Path("isla.md")),
+            Character("gemini-chan", "Gemini-chan", ("Gemini-chan",), Path("gemini.md"),
+                      assistant=True),
+        ]
+        with patch.object(pipeline, "load_characters", return_value=chars), \
+             patch.object(pipeline, "decide_speaker", new=AsyncMock(return_value="isla")), \
+             patch.object(pipeline, "decide_speakers", new=AsyncMock(
+                 return_value={"isla": 0.9, "gemini-chan": 0.01})):
+            selected = await pipeline.select_characters({
+                "text": "ช่วยดูให้หน่อย", "session_key": "group:call2", "user_id": "1",
+                "user": "Yuuta", "assistant_called": True,
+            })
+        self.assertEqual([item.id for item in selected], ["isla", "gemini-chan"])
+
     async def test_the_assistant_stays_out_of_another_bots_message(self):
         chars = [
             Character("isla", "Isla", ("Isla",), Path("isla.md")),
