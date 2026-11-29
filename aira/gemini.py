@@ -77,6 +77,11 @@ def _client(stage: str) -> genai.Client:
     return _clients[key]
 
 
+def api_client(stage: str) -> genai.Client:
+    """The plain Gemini API client (a model that takes search grounding)."""
+    return _client(stage)
+
+
 def live_client(stage: str) -> genai.Client:
     """The Live (WebSocket) client, for a session that stays open across turns."""
     return _live_client(stage)
