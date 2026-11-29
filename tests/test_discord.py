@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import discord
 
@@ -124,18 +124,19 @@ class QueueReactionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_queued_message_shows_the_clock_and_then_the_tick(self):
         bot = AiraBot()
+        me = SimpleNamespace(id=11)
         message = SimpleNamespace(
             id=77, add_reaction=AsyncMock(), remove_reaction=AsyncMock(),
             channel=MagicMock(spec=discord.TextChannel),
         )
-        with patch.object(discord_app, "log"):
+        with patch.object(discord_app, "log"), \
+             patch.object(AiraBot, "user", new_callable=PropertyMock, return_value=me):
             await bot._queue_note(message.channel, 77, discord_app.QUEUE_WAITING, message=message)
             await bot._queue_note(message.channel, 77, discord_app.QUEUE_WORKING,
                                   discord_app.QUEUE_WAITING, message=message)
         self.assertEqual(message.add_reaction.await_args_list[0].args, ("⏳",))
         self.assertEqual(message.add_reaction.await_args_list[1].args, ("✅",))
-        self.assertEqual(message.remove_reaction.await_args_list[0].args,
-                         ("⏳", bot.user))
+        self.assertEqual(message.remove_reaction.await_args_list[0].args, ("⏳", me))
         await bot.close()
 
     async def test_a_message_that_vanished_never_stops_the_queue(self):
