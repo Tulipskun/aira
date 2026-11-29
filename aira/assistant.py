@@ -8,8 +8,10 @@ turns never take a turn away from the characters.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -18,7 +20,7 @@ from google.genai import types
 from . import gemini
 from .characters import CHAR_DIR, load_characters
 from .config import ROOT, config
-from .store import store
+from .store import store, utc_now
 from .token_budget import assistant_token_budget, estimate_tokens, usage_tpm_tokens
 
 log = logging.getLogger("aira.assistant")
@@ -63,7 +65,44 @@ DECLARATIONS = [
         parameters={"type": "object",
                     "properties": {"text": {"type": "string", "description": "ข้อความที่ต้องการหา"}},
                     "required": ["text"]}),
+    types.FunctionDeclaration(
+        name="bash",
+        description="รันคำสั่งเชลล์ในโฟลเดอร์โปรเจกต์ เช่น ls, grep, git log (สูงสุด 20 วินาที)",
+        parameters={"type": "object",
+                    "properties": {"command": {"type": "string", "description": "คำสั่งที่ต้องการรัน"}},
+                    "required": ["command"]}),
+    types.FunctionDeclaration(
+        name="web_search",
+        description="ค้นข้อมูลบนเว็บผ่าน Google Search แล้วได้คำตอบพร้อมลิงก์อ้างอิง",
+        parameters={"type": "object",
+                    "properties": {"query": {"type": "string", "description": "คำค้น"}},
+                    "required": ["query"]}),
+    types.FunctionDeclaration(
+        name="remember",
+        description="จำข้อเท็จจริงหรือข้อสรุปไว้ใช้ครั้งต่อไป",
+        parameters={"type": "object",
+                    "properties": {"note": {"type": "string", "description": "สิ่งที่ต้องจำ"}},
+                    "required": ["note"]}),
+    types.FunctionDeclaration(
+        name="recall",
+        description="ค้นความทรงจำระยะยาวของตัวเองจากสิ่งที่เคยจำไว้",
+        parameters={"type": "object",
+                    "properties": {"query": {"type": "string", "description": "เรื่องที่อยากนึกออก"}},
+                    "required": ["query"]}),
+    types.FunctionDeclaration(
+        name="read_image",
+        description="เปิดดูรูปภาพในโปรเจกต์ด้วยตาของตัวเอง (ไฟล์ .jpg/.png/.webp)",
+        parameters={"type": "object",
+                    "properties": {"path": {"type": "string",
+                                            "description": "พาธของรูปเทียบจากรากโปรเจกต์"}},
+                    "required": ["path"]}),
 ]
+
+NOTE_SESSION = "assistant:notes"
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+BASH_TIMEOUT_SECONDS = 20
+BASH_OUTPUT_CHARS = 4000
+REDACTED = "[ตัดออก: ข้อมูลลับ]"
 
 
 def _safe_path(raw: str) -> Path | None:
@@ -165,6 +204,97 @@ def _search_text(text: str) -> dict:
     return {"matches": matches or ["ไม่พบข้อความนี้"]}
 
 
+def _redact(text: str) -> str:
+    """Never let a command print a token, a key or the owner id into the room."""
+    secrets = [config.discord_token, config.owner_id, *config.gemini1_keys,
+               *config.gemini2_keys, *config.embedding_keys]
+    for value in secrets:
+        if isinstance(value, str) and len(value) >= 8:
+            text = text.replace(value, REDACTED)
+    return text
+
+
+async def _bash(command: str) -> dict:
+    line = str(command or "").strip()
+    if not line:
+        return {"error": "ไม่มีคำสั่ง"}
+    process = await asyncio.create_subprocess_shell(
+        line, cwd=str(ROOT), stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT)
+    try:
+        output, _ = await asyncio.wait_for(process.communicate(), timeout=BASH_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        process.kill()
+        await process.wait()
+        return {"error": f"คำสั่งใช้เวลาเกิน {BASH_TIMEOUT_SECONDS} วินาที"}
+    text = _redact(output.decode("utf-8", errors="replace"))
+    return {"exit_code": process.returncode,
+            "output": text[-BASH_OUTPUT_CHARS:],
+            "truncated": len(text) > BASH_OUTPUT_CHARS}
+
+
+async def _web_search(query: str) -> dict:
+    """Ask Gemma with Google Search and keep the sources it used."""
+    question = str(query or "").strip()
+    if not question:
+        return {"error": "ไม่มีคำค้น"}
+    client = gemini.api_client("gemini1")
+    last_error = ""
+    for attempt in range(2):
+        try:
+            response = await client.aio.models.generate_content(
+                model=config.web_search_model, contents=question,
+                config=types.GenerateContentConfig(
+                    tools=[types.Tool(google_search=types.GoogleSearch())]))
+            candidate = response.candidates[0]
+            chunks = getattr(candidate.grounding_metadata, "grounding_chunks", None) or []
+            links = [chunk.web.uri for chunk in chunks if getattr(chunk, "web", None)]
+            return {"answer": (response.text or "").strip()[:2000],
+                    "links": [link for link in links if link][:5]}
+        except Exception as exc:
+            last_error = f"{type(exc).__name__}: {str(exc)[:120]}"
+            log.warning("Web search attempt %s failed: %s", attempt + 1, last_error)
+            await asyncio.sleep(2)
+    return {"error": f"ค้นเว็บไม่สำเร็จ ({last_error})"}
+
+
+async def _remember(note: str, session_key: str) -> dict:
+    text = " ".join(str(note or "").split())[:500]
+    if not text:
+        return {"error": "ไม่มีอะไรจะจำ"}
+    from .memory import embed
+    vector = await embed(text, "document")
+    note_id = uuid.uuid4().hex
+    store.save_note(note_id, text, vector, utc_now(), NOTE_SESSION,
+                    metadata=json.dumps({"from": session_key}, ensure_ascii=False))
+    return {"remembered": text}
+
+
+async def _recall(query: str) -> dict:
+    from .memory import embed, search_memories_by_vector
+    text = str(query or "").strip()
+    if not text:
+        return {"error": "ไม่มีคำค้น"}
+    vector = await embed(text, "query")
+    found = search_memories_by_vector(vector, NOTE_SESSION, 5, 0.4)
+    return {"notes": [item["text"] for item in found] or ["ยังไม่มีความทรงจำเรื่องนี้"]}
+
+
+IMAGE_MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+              ".webp": "image/webp", ".gif": "image/gif"}
+
+
+def _mime_of(path: Path) -> str:
+    return IMAGE_MIME.get(path.suffix.lower(), "image/png")
+
+
+def _image_path(raw: str) -> Path | None:
+    target = _safe_path(raw)
+    if target is None or not target.is_file() or target.suffix.lower() not in IMAGE_SUFFIXES:
+        return None
+    return target
+
+
 async def run_tool(name: str, arguments: dict, session_key: str, channel=None) -> dict:
     if name == "recent_messages":
         return await _recent_messages(arguments.get("limit", 10), session_key, channel)
@@ -172,6 +302,19 @@ async def run_tool(name: str, arguments: dict, session_key: str, channel=None) -
         return _read_file(arguments.get("path", ""))
     if name == "search_text":
         return _search_text(arguments.get("text", ""))
+    if name == "bash":
+        return await _bash(arguments.get("command", ""))
+    if name == "web_search":
+        return await _web_search(arguments.get("query", ""))
+    if name == "remember":
+        return await _remember(arguments.get("note", ""), session_key)
+    if name == "recall":
+        return await _recall(arguments.get("query", ""))
+    if name == "read_image":
+        target = _image_path(arguments.get("path", ""))
+        if target is None:
+            return {"error": "ไม่พบรูปภาพที่อ่านได้ในพาธนี้"}
+        return {"path": str(target.relative_to(ROOT)), "opened": True}
     return {"error": f"ไม่รู้จัก tool {name}"}
 
 

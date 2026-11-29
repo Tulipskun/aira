@@ -532,6 +532,16 @@ class Store:
                     row["discord_message_id"] = str(discord_message_id)
                     return
 
+    def save_note(self, note_id: str, text: str, embedding: list[float], timestamp: str,
+                  session_key: str, user_id: str | None = None,
+                  metadata: str = "{}") -> None:
+        """Store one thing the assistant decided to keep."""
+        self.db.execute(
+            """INSERT OR REPLACE INTO semantic_memories
+               (id,text,embedding_json,user_id,timestamp,session_key,metadata_json)
+               VALUES(?,?,?,?,?,?,?)""",
+            (note_id, text, json.dumps(embedding), user_id, timestamp, session_key, metadata))
+
     def newest_message_time(self, session_key: str) -> str:
         row = self.db.execute(
             "SELECT timestamp FROM messages WHERE session_key=? ORDER BY id DESC LIMIT 1",
