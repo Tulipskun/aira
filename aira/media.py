@@ -347,10 +347,12 @@ async def prepare_attachments(attachments, content: str = "", embeds=None) -> Pr
                 text = data.decode("utf-8-sig", errors="replace").replace("\r\n", "\n")
                 truncated = len(text) > MAX_TEXT_CHARS
                 text = text[:MAX_TEXT_CHARS]
+                suffix = "\n[truncated]" if truncated else ""
                 parts.append({
                     "type": "text",
-                    "text": f"--- attached file: {filename} ({mime}, {len(text)} characters{' , truncated' if truncated else ''}) ---\n{text}"
-                            f"{'\n[truncated]' if truncated else ''}\n--- end of file ---",
+                    "text": f"--- attached file: {filename} ({mime}, {len(text)} characters"
+                            f"{' , truncated' if truncated else ''}) ---\n{text}{suffix}"
+                            "\n--- end of file ---",
                 })
                 descriptions.append(f"{filename} [text]")
                 names.append(filename)
