@@ -55,11 +55,6 @@ class Config:
     sqlite_path: Path = field(default_factory=lambda: _resolve_path(".aira/aira.db"))
     timezone: str = field(default_factory=lambda: str(_setting("timezone", "Asia/Bangkok")))
     health_port: int = 8091
-    images_dir: Path = field(default_factory=lambda: _resolve_path("images"))
-    image_base_url: str = field(default_factory=lambda: str(_setting(
-        "imageBaseUrl", "https://raw.githubusercontent.com/Tulipskun/aira/main/images")).rstrip("/"))
-    gemini1_prompt: Path = field(default_factory=lambda: _resolve_path("prompts/isla.md"))
-    gemini2_prompt: Path = field(default_factory=lambda: _resolve_path("prompts/isla-state.md"))
     key_state_file: Path = field(default_factory=lambda: _resolve_path(".aira/gemini-key-state.json"))
     memory_max_results: int = field(default_factory=lambda: int(_setting("memoryMaxResults", 8)))
     memory_min_similarity: float = field(default_factory=lambda: float(_setting("memoryMinSimilarity", 0.6)))

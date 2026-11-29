@@ -353,20 +353,20 @@ async def run_tool(name: str, arguments: dict, session_key: str, channel=None) -
     return {"error": f"ไม่รู้จัก tool {name}"}
 
 
-def _persona() -> str:
-    path = CHAR_DIR / "prompts" / "gemini-chan.md"
+def _persona(character) -> str:
+    path = character.prompt_file
     try:
         return path.read_text("utf-8").strip()
     except OSError as exc:
         raise RuntimeError(f"Cannot read the assistant prompt at {path}: {exc}") from exc
 
 
-def _live_config() -> types.LiveConnectConfig:
+def _live_config(persona: str) -> types.LiveConnectConfig:
     return types.LiveConnectConfig(
         response_modalities=[types.Modality.AUDIO],
         output_audio_transcription=types.AudioTranscriptionConfig(),
         input_audio_transcription=types.AudioTranscriptionConfig(),
-        system_instruction="\n\n".join([_persona(), TOOL_INSTRUCTIONS]),
+        system_instruction="\n\n".join([persona, TOOL_INSTRUCTIONS]),
         tools=[types.Tool(function_declarations=DECLARATIONS)],
     )
 
@@ -382,7 +382,7 @@ async def _tool_responses(call, session_key: str, channel=None) -> list[types.Fu
     return responses
 
 
-async def respond(question: str, session_key: str, channel=None) -> str:
+async def respond(question: str, session_key: str, character, channel=None) -> str:
     """One open Live session: she reads what she needs, then answers."""
     client = gemini.live_client("gemini1")
     estimate = estimate_tokens(question) + 2000
@@ -392,7 +392,7 @@ async def respond(question: str, session_key: str, channel=None) -> str:
     calls = 0
     try:
         async with client.aio.live.connect(model=config.assistant_model,
-                                           config=_live_config()) as session:
+                                           config=_live_config(_persona(character))) as session:
             await session.send_client_content(
                 turns=types.Content(role="user", parts=[types.Part.from_text(text=question)]),
                 turn_complete=True,

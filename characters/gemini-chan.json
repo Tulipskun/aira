@@ -11,8 +11,8 @@
     "เจมินิจัง",
     "gemini chan"
   ],
+  "role": "เขียนโค้ดหลักของโปรเจกต์",
   "promptFile": "prompts/gemini-chan.md",
   "enabled": true,
-  "assistant": true,
-  "avatarFile": "gemini-chan_01.png"
+  "assistant": true
 }

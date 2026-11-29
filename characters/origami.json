@@ -6,7 +6,8 @@
     "โอริกามิ",
     "โทบิอิจิ"
   ],
+  "role": "รีวิวโค้ดและตรวจความปลอดภัย",
   "promptFile": "prompts/origami.md",
   "enabled": true,
-  "avatarFile": "origami_calm_102.jpg"
+  "assistant": true
 }

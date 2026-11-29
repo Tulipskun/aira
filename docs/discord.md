@@ -28,7 +28,7 @@ Each channel selected as Aira's response channel has its own conversation histor
 
 ## Message processing
 
-Message batches are grouped by session, not by user alone. Attachments are downloaded only from Discord CDN hosts over HTTPS, with redirects disabled and a byte limit. Images are EXIF-corrected and resized to a maximum 1500-pixel edge before Gemini processing. The bot replies with an embed and optional local expression image. RPS responses use an interactive view bound to the initiating Discord user.
+Message batches are grouped by session, not by user alone. Attachments are downloaded only from Discord CDN hosts over HTTPS, with redirects disabled and a byte limit. Images are EXIF-corrected and resized to a maximum 1500-pixel edge before Gemini processing. The bot replies with a plain embed written by the assistant that answered. There is no expression image, mood colour or game attached to a reply.
 
 ## Health endpoint
 

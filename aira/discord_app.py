@@ -72,10 +72,7 @@ def _quiet_minutes(timestamp: str) -> float | None:
         moment = moment.replace(tzinfo=ZoneInfo("UTC"))
     return (datetime.now(ZoneInfo("UTC")) - moment).total_seconds() / 60
 DISCORD_CONFIG = ROOT / ".aira" / "discord-config.json"
-RPS_CHOICES = {"rock": ("ค้อน", "✊🏻"), "paper": ("กระดาษ", "🖐🏻"), "scissors": ("กรรไกร", "✌🏻")}
-RPS_GAMES: dict[str, dict] = {}
 CHARACTER_WEBHOOKS: dict[tuple[int, str], discord.Webhook] = {}
-CHARACTER_WEBHOOK_AVATARS: set[tuple[int, str]] = set()
 
 
 def _load_discord_config() -> dict:
@@ -104,63 +101,6 @@ def set_response_channel_id(channel_id: str | None) -> None:
 def _clip(text: str, limit: int) -> str:
     text = " ".join((text or "").split())
     return text if len(text) <= limit else text[:max(0, limit - 1)] + "…"
-
-
-def build_footer(mood: str | None) -> str:
-    mood = _clip(str(mood or ""), 60)
-    return "อารมณ์: " + mood if mood else ""
-
-
-def _rps_outcome(isla: str, user: str, user_name: str) -> str:
-    if isla == user:
-        result = "เสมอ"
-    elif (isla, user) in {("rock", "scissors"), ("scissors", "paper"), ("paper", "rock")}:
-        result = "Isla ชนะ"
-    else:
-        result = f"{user_name} ชนะ"
-    return f"Isla: {isla} {user_name}: {user} ผลลัพธ์: {result}"
-
-
-class RpsView(discord.ui.View):
-    def __init__(self, bot: "AiraBot", game_id: str):
-        super().__init__(timeout=30)
-        self.bot_ref = bot
-        self.game_id = game_id
-        for choice, (label, emoji) in RPS_CHOICES.items():
-            button = discord.ui.Button(label=label, emoji=emoji, style=discord.ButtonStyle.primary)
-            button.callback = self._callback(choice)
-            self.add_item(button)
-
-    def _callback(self, choice: str):
-        async def callback(interaction: discord.Interaction):
-            game = RPS_GAMES.pop(self.game_id, None)
-            if not game:
-                await interaction.response.send_message("เกมนี้หมดอายุแล้ว", ephemeral=True)
-                return
-            if interaction.user.id != game["user_id"]:
-                RPS_GAMES[self.game_id] = game
-                await interaction.response.send_message("คุณไม่ใช่เจ้าของเกมนี้", ephemeral=True)
-                return
-            for item in self.children:
-                item.disabled = True
-            await interaction.response.edit_message(view=self)
-            self.bot_ref.scheduler.push({
-                "user_id": str(game["user_id"]), "user": game["user_name"],
-                "text": "[RPS] " + _rps_outcome(game["isla_choice"], choice, game["user_name"]),
-                "timestamp": utc_now(), "session_key": game["session_key"],
-                "channel_id": game["channel_id"], "message_id": game["message_id"], "immediate": True,
-            })
-        return callback
-
-    async def on_timeout(self):
-        RPS_GAMES.pop(self.game_id, None)
-        for child in self.children:
-            child.disabled = True
-        if self.message:
-            try:
-                await self.message.edit(view=self)
-            except discord.HTTPException:
-                log.debug("RPS timeout view cleanup failed", exc_info=True)
 
 
 class ApiKeyModal(discord.ui.Modal, title="Gemini API Key"):
@@ -358,9 +298,8 @@ class AiraBot(commands.Bot):
             f"**Gemini 1:** {config.gemini1_model}",
             f"**Gemini 2:** {config.gemini2_model}",
             f"**Decision:** {config.decision_model}",
-            f"**AI เริ่มคุยเอง:** {'เปิด (เมื่อห้องเงียบ)' if config.idle_chat else 'ปิด'}",
             "",
-            "**ตัวละคร:** " + ", ".join(x.name for x in load_characters()),
+            "**ทีมผู้ช่วย:** " + ", ".join(f"{x.name} ({x.role})" for x in load_characters()),
             "",
             "เลือกช่องตอบกลับ ตั้งค่า Gemini API/Model หรือจัดการตัวละครจากปุ่มด้านล่าง",
         ]
@@ -511,30 +450,6 @@ class AiraBot(commands.Bot):
                         and item.user.id == self.user.id), None)
         if webhook is None:
             webhook = await parent.create_webhook(name=hook_name, reason="Separate Aira character identities")
-        if character.avatar_url and cache_key not in CHARACTER_WEBHOOK_AVATARS:
-            try:
-                timeout = aiohttp.ClientTimeout(total=12, connect=5)
-                async with aiohttp.ClientSession(timeout=timeout) as session:
-                    async with session.get(character.avatar_url, allow_redirects=True) as response:
-                        response.raise_for_status()
-                        content_type = response.headers.get("Content-Type", "").split(";", 1)[0].lower()
-                        if not content_type.startswith("image/"):
-                            raise ValueError(f"Character avatar URL returned non-image content: {content_type}")
-                        declared = response.content_length
-                        if declared is not None and declared > 8 * 1024 * 1024:
-                            raise ValueError("Character avatar image exceeds 8 MiB")
-                        avatar_bytes = await response.read()
-                        if not avatar_bytes or len(avatar_bytes) > 8 * 1024 * 1024:
-                            raise ValueError("Character avatar image is empty or exceeds 8 MiB")
-                updated = await webhook.edit(avatar=avatar_bytes, reason=f"Set {character.id} character avatar")
-                if updated is not None:
-                    webhook = updated
-                CHARACTER_WEBHOOK_AVATARS.add(cache_key)
-                log.info("Character webhook avatar updated: channel=%s character=%s bytes=%s",
-                         parent.id, character.id, len(avatar_bytes))
-            except Exception:
-                log.exception("Could not set webhook avatar from configured URL: channel=%s character=%s",
-                              parent.id, character.id)
         CHARACTER_WEBHOOKS[cache_key] = webhook
         return webhook
 
@@ -772,8 +687,6 @@ class AiraBot(commands.Bot):
         if character is None:
             raise RuntimeError(f"Unknown character in autonomous continuation: {character_id}")
         return {"character": character, "text": str(state.get("text") or ""),
-                "mood": str(state.get("mood") or ""), "color": state.get("color"),
-                "image": str(state.get("image") or ""), "rps": state.get("rps"),
                 "character_turn": bool(state.get("character_turn", True)),
                 "next_speaker_id": str(state.get("next_speaker_id") or ""),
                 "message_row_id": state.get("message_row_id")}
@@ -892,8 +805,6 @@ class AiraBot(commands.Bot):
                 saved_output = {
                     "character_id": next_character.id, "text": response["text"],
                     "message_row_id": response.get("message_row_id"),
-                    "mood": response.get("mood", ""), "color": response.get("color"),
-                    "image": response.get("image", ""), "rps": response.get("rps"),
                     "character_turn": True,
                     "next_speaker_id": resolved.id if resolved else "",
                 }
@@ -920,38 +831,12 @@ class AiraBot(commands.Bot):
     async def _send_character_output(self, channel, output: dict, last: dict, batch_id: str,
                                      private: bool = False):
         character = output["character"]
-        files = []
-        view = None
         embed = discord.Embed(description=output["text"])
-        embed.color = (discord.Color(output["color"])
-                       if output.get("color") is not None else discord.Color.default())
         embed.timestamp = discord.utils.utcnow()
-        footer = build_footer(output.get("mood"))
-        if footer:
-            embed.set_footer(text=footer)
-        if output.get("image"):
-            image_directory = config.images_dir / character.id
-            path = image_directory / Path(output["image"]).name
-            if path.is_file():
-                files.append(discord.File(path, filename=path.name))
-                embed.set_image(url=f"attachment://{path.name}")
-        if character.id == "isla" and not output.get("character_turn") and output.get("rps") in RPS_CHOICES:
-            game_id = str(uuid.uuid4())
-            RPS_GAMES[game_id] = {
-                "user_id": int(last["user_id"]), "user_name": last["user"],
-                "isla_choice": output["rps"], "session_key": last["session_key"],
-                "channel_id": last["channel_id"], "message_id": last["message_id"],
-            }
-            view = RpsView(self, game_id)
-
         webhook = await self._character_webhook(channel, character)
         send_kwargs = {"username": character.name, "wait": True, "embed": embed}
         if isinstance(channel, discord.Thread):
             send_kwargs["thread"] = channel
-        if files:
-            send_kwargs["files"] = files
-        if view is not None:
-            send_kwargs["view"] = view
         sent = await webhook.send(**send_kwargs)
         if sent is None:
             raise RuntimeError(f"Discord did not return the sent message for {character.id}")
@@ -959,9 +844,9 @@ class AiraBot(commands.Bot):
             store.set_discord_message_id(int(output["message_row_id"]), str(sent.id))
         self.last_ai_turn_at[str(last.get("channel_id") or "")] = time.time()
         log.info("Discord webhook send succeeded: message=%s channel=%s character=%s sent_message=%s "
-                 "webhook_avatar=%s webhook=%s",
+                 "webhook_id=%s",
                  batch_id, last["channel_id"], character.id, sent.id,
-                 bool(getattr(webhook, "avatar", None)), getattr(webhook, "id", None))
+                 getattr(webhook, "id", None))
         return sent
 
     async def _process_batch(self, messages: list[dict]):
@@ -1125,7 +1010,6 @@ class AiraBot(commands.Bot):
         await self.liveness.close()
         if self.health_server:
             await self.health_server.cleanup()
-        RPS_GAMES.clear()
         store.close()
         await super().close()
 
