@@ -77,17 +77,19 @@ start() {
 }
 
 stop() {
-  local pid waited=0
-  pid="$(app_pid)"
-  if [ -z "$pid" ]; then
+  local pid waited=0 pids
+  pids="$(pgrep -f "$PATTERN")"
+  if [ -z "$pids" ]; then
     echo "not running"
     return 0
   fi
-  kill -TERM "$pid" 2>/dev/null || true
-  while kill -0 "$pid" 2>/dev/null; do
+  # shellcheck disable=SC2086
+  kill -TERM $pids 2>/dev/null || true
+  while pgrep -f "$PATTERN" > /dev/null; do
     if [ "$waited" -ge "$DRAIN_SECONDS" ]; then
-      echo "drain exceeded ${DRAIN_SECONDS}s, forcing kill of $pid"
-      kill -9 "$pid" 2>/dev/null || true
+      echo "drain exceeded ${DRAIN_SECONDS}s, forcing kill of $(echo $pids)"
+      # shellcheck disable=SC2086
+      kill -9 $(pgrep -f "$PATTERN") 2>/dev/null || true
       sleep 1
       break
     fi
