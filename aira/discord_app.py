@@ -56,6 +56,9 @@ def _quiet_minutes(timestamp: str) -> float | None:
     return (datetime.now(ZoneInfo("UTC")) - moment).total_seconds() / 60
 DISCORD_CONFIG = ROOT / ".aira" / "discord-config.json"
 CHARACTER_WEBHOOKS: dict[tuple[int, str], discord.Webhook] = {}
+# A person sees where their message stands: waiting its turn, then being worked on.
+QUEUE_WAITING = "⏳"
+QUEUE_WORKING = "✅"
 
 
 def _load_discord_config() -> dict:
@@ -237,6 +240,9 @@ class AiraBot(commands.Bot):
         self.scheduler = MessageScheduler(self._flush, debounce_ms=320, max_wait_ms=1500)
         self.tree.add_command(app_commands.Command(name="aira", description="เปิดแผงควบคุมผู้ดูแล Aira", callback=self.open_admin_panel))
         self.in_flight = 0
+        # One batch is answered at a time, in the order people sent their messages.
+        self.batch_lock = asyncio.Lock()
+        self.queue_tasks: set[asyncio.Task] = set()
         self.started_at = time.time()
         self.health_server = None
         self._closed = False
@@ -313,6 +319,8 @@ class AiraBot(commands.Bot):
                 "geminiTPM": live_token_budget.snapshot(),
                 "decisionTPM": decision_token_budget.snapshot(),
                 "assistantTPM": assistant_token_budget.snapshot(),
+                "queue": {"answering": self.batch_lock.locked(),
+                          "waitingBatches": self.scheduler.pending_count()},
             })
             return web.json_response(state)
         app = web.Application()
@@ -381,6 +389,8 @@ class AiraBot(commands.Bot):
         self.scheduler.interrupt_other_sessions(session_key)
         self.scheduler.push(scheduled)
         self.liveness.note("queued")
+        if not scheduled["is_bot"]:
+            self._spawn_queue_note(message.channel, message.id, QUEUE_WAITING, message=message)
         log.info("Message received and queued: message=%s channel=%s user=%s chars=%s attachments=%s",
                  message.id, message.channel.id, message.author.id, len(text), len(attachments))
 
@@ -410,13 +420,48 @@ class AiraBot(commands.Bot):
         CHARACTER_WEBHOOKS[cache_key] = webhook
         return webhook
 
+    def _spawn_queue_note(self, channel, message_id: int, emoji: str,
+                          clear: str | None = None, message=None) -> None:
+        task = asyncio.create_task(self._queue_note(channel, message_id, emoji, clear, message))
+        self.queue_tasks.add(task)
+        task.add_done_callback(self.queue_tasks.discard)
+
+    async def _queue_note(self, channel, message_id: int, emoji: str,
+                          clear: str | None = None, message=None) -> None:
+        """Mark one queued message, never letting a failed reaction stop the queue."""
+        if not isinstance(channel, (discord.TextChannel, discord.Thread)):
+            return
+        try:
+            if message is None:
+                message = await channel.fetch_message(int(message_id))
+            if emoji:
+                await message.add_reaction(emoji)
+            if clear and self.user is not None:
+                await message.remove_reaction(clear, self.user)
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            log.debug("Could not mark a queued message: message=%s emoji=%s", message_id, emoji,
+                      exc_info=True)
+
+    async def _mark_batch(self, messages: list[dict], emoji: str, clear: str | None = None) -> None:
+        for item in messages:
+            message_id = item.get("discord_message_id") or item.get("message_id")
+            if not message_id or item.get("is_bot"):
+                continue
+            channel = self.get_channel(int(item["channel_id"]))
+            if channel is None:
+                continue
+            self._spawn_queue_note(channel, int(message_id), emoji, clear)
+
     async def _flush(self, messages: list[dict]):
         if not messages or messages[0]["channel_id"] != get_response_channel_id():
             return
         channel = self.get_channel(int(messages[-1]["channel_id"]))
         if not isinstance(channel, (discord.TextChannel, discord.Thread)):
             return
-        await self._process_batch(messages)
+        async with self.batch_lock:
+            # The message is being worked on now, so the clock gives way to the tick.
+            await self._mark_batch(messages, QUEUE_WORKING, QUEUE_WAITING)
+            await self._process_batch(messages)
 
     @staticmethod
     def _room_transcript(session_key: str) -> str:
@@ -552,6 +597,9 @@ class AiraBot(commands.Bot):
             return
         self._closed = True
         await self.scheduler.close()
+        if self.queue_tasks:
+            await asyncio.gather(*self.queue_tasks, return_exceptions=True)
+        self.queue_tasks.clear()
         await shutdown_pipeline()
         await self.liveness.close()
         if self.health_server:

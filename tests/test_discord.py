@@ -117,3 +117,78 @@ class DiscordTests(unittest.TestCase):
         finally:
             asyncio.run(bot.close())
 
+
+
+class QueueReactionTests(unittest.IsolatedAsyncioTestCase):
+    """A person can see whether their message is waiting or being worked on."""
+
+    async def test_a_queued_message_shows_the_clock_and_then_the_tick(self):
+        bot = AiraBot()
+        message = SimpleNamespace(
+            id=77, add_reaction=AsyncMock(), remove_reaction=AsyncMock(),
+            channel=MagicMock(spec=discord.TextChannel),
+        )
+        with patch.object(discord_app, "log"):
+            await bot._queue_note(message.channel, 77, discord_app.QUEUE_WAITING, message=message)
+            await bot._queue_note(message.channel, 77, discord_app.QUEUE_WORKING,
+                                  discord_app.QUEUE_WAITING, message=message)
+        self.assertEqual(message.add_reaction.await_args_list[0].args, ("⏳",))
+        self.assertEqual(message.add_reaction.await_args_list[1].args, ("✅",))
+        self.assertEqual(message.remove_reaction.await_args_list[0].args,
+                         ("⏳", bot.user))
+        await bot.close()
+
+    async def test_a_message_that_vanished_never_stops_the_queue(self):
+        bot = AiraBot()
+        channel = MagicMock(spec=discord.TextChannel)
+        channel.fetch_message = AsyncMock(side_effect=discord.NotFound(
+            SimpleNamespace(status=404, reason="Not Found"), "gone"))
+        with patch.object(discord_app, "log"):
+            await bot._queue_note(channel, 5, discord_app.QUEUE_WAITING)
+        channel.fetch_message.assert_awaited_once()
+        await bot.close()
+
+    async def test_one_batch_is_answered_at_a_time_in_arrival_order(self):
+        bot = AiraBot()
+        order: list[str] = []
+
+        async def work(messages):
+            order.append("start" + messages[0]["text"])
+            await asyncio.sleep(0.02)
+            order.append("end" + messages[0]["text"])
+
+        channel = MagicMock(spec=discord.TextChannel)
+        first = {"channel_id": "9", "session_key": "group:9", "text": "first",
+                 "discord_message_id": "1", "is_bot": False}
+        second = {"channel_id": "9", "session_key": "group:9", "text": "second",
+                  "discord_message_id": "2", "is_bot": False}
+        with patch.object(discord_app, "get_response_channel_id", return_value="9"), \
+             patch.object(bot, "get_channel", return_value=channel), \
+             patch.object(discord_app.discord, "TextChannel", type(channel)), \
+             patch.object(bot, "_process_batch", new=work), \
+             patch.object(bot, "_mark_batch", new=AsyncMock()):
+            await asyncio.gather(bot._flush([first]), bot._flush([second]))
+        self.assertEqual(order, ["startfirst", "endfirst", "startsecond", "endsecond"])
+        await bot.close()
+
+    async def test_the_batch_is_marked_before_the_work_starts(self):
+        bot = AiraBot()
+        seen: list[str] = []
+
+        async def mark(messages, emoji, clear=None):
+            seen.append(emoji)
+
+        async def work(messages):
+            seen.append("work")
+
+        channel = MagicMock(spec=discord.TextChannel)
+        batch = [{"channel_id": "9", "session_key": "group:9", "text": "hi",
+                  "discord_message_id": "3", "is_bot": False}]
+        with patch.object(discord_app, "get_response_channel_id", return_value="9"), \
+             patch.object(bot, "get_channel", return_value=channel), \
+             patch.object(discord_app.discord, "TextChannel", type(channel)), \
+             patch.object(bot, "_mark_batch", new=mark), \
+             patch.object(bot, "_process_batch", new=work):
+            await bot._flush(batch)
+        self.assertEqual(seen, ["✅", "work"])
+        await bot.close()
