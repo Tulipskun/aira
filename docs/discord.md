@@ -12,6 +12,7 @@ The bot does not publish a public panel. The exact Discord user ID entered in Co
 
 - Gemini API-key pool configuration.
 - Gemini 1, Gemini 2 and embedding model configuration.
+- Gemini-chan, the assistant, can be called in any channel by mentioning the bot or her name. Lines in other channels are kept as context she can read with her tools; the cast still answers only in the configured room.
 - Response-channel selection.
 - Character prompt/alias editing.
 

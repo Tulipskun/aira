@@ -449,8 +449,16 @@ class AiraBot(commands.Bot):
             self.liveness.note("command")
             return
         response_channel = get_response_channel_id()
-        if not response_channel or str(message.channel.id) != response_channel:
+        elsewhere = bool(response_channel) and str(message.channel.id) != response_channel
+        if not response_channel:
             self.liveness.note("offChannel")
+            return
+        called = self._calls_assistant(message, text)
+        if elsewhere and not called:
+            # She reads every channel, but a line that does not call her is only kept
+            # as context; the cast never answers outside the room.
+            self._remember_context(message, text)
+            self.liveness.note("contextOnly")
             return
         attachments = list(message.attachments)
         for sticker in message.stickers:
@@ -478,6 +486,7 @@ class AiraBot(commands.Bot):
                                     if getattr(reply_reference, "message_id", None) else None),
             "session_key": session_key,
             "is_bot": bool(message.author.bot),
+            "assistant_only": elsewhere and called,
         }
         self._cancel_autonomous_continuation(session_key)
         self.scheduler.interrupt_other_sessions(session_key)
@@ -485,6 +494,27 @@ class AiraBot(commands.Bot):
         self.liveness.note("queued")
         log.info("Message received and queued: message=%s channel=%s user=%s chars=%s attachments=%s",
                  message.id, message.channel.id, message.author.id, len(text), len(attachments))
+
+    def _calls_assistant(self, message: discord.Message, text: str) -> bool:
+        """Whether this line asks her by name or by mentioning the bot."""
+        if self.user is not None and self.user in message.mentions:
+            return True
+        value = (text or "").casefold()
+        return any(alias.casefold() in value
+                   for character in load_characters() if character.assistant
+                   for alias in character.aliases)
+
+    def _remember_context(self, message: discord.Message, text: str) -> None:
+        """Keep a line from another channel so she can read it when she is asked."""
+        if not text:
+            return
+        session_key = store.session_key_for(str(message.author.id), str(message.channel.id))
+        store.save_message(
+            "model" if message.author.bot else "user", text,
+            message.created_at.isoformat(), session_key,
+            None if message.author.bot else str(message.author.id),
+            message.author.display_name, None, None, None,
+        )
 
     async def _character_webhook(self, channel, character):
         parent = channel.parent if isinstance(channel, discord.Thread) else channel
@@ -958,8 +988,65 @@ class AiraBot(commands.Bot):
                  bool(getattr(webhook, "avatar", None)), getattr(webhook, "id", None))
         return sent
 
+    async def _process_assistant_batch(self, messages: list[dict]):
+        """She answers a line that called her, in whatever channel it was written."""
+        channel = self.get_channel(int(messages[-1]["channel_id"]))
+        if not isinstance(channel, (discord.TextChannel, discord.Thread)):
+            return
+        assistant = next((item for item in load_characters() if item.assistant), None)
+        if assistant is None:
+            log.warning("A message called the assistant but no assistant character is enabled")
+            return
+        self.in_flight += 1
+        batch_id = messages[-1].get("message_id", "unknown")
+        last = messages[-1]
+        try:
+            speakers = []
+            for item in messages:
+                speaker = {"user_id": item["user_id"], "user": item["user"]}
+                if speaker not in speakers:
+                    speakers.append(speaker)
+            text = "\n".join(item["text"] for item in messages if item.get("text"))
+            incoming = {
+                "user_id": last["user_id"], "user": last["user"], "text": text,
+                "timestamp": messages[0]["timestamp"],
+                "session_key": messages[0]["session_key"], "speakers": speakers,
+                "discord_message_id": str(last["message_id"]),
+                "reply_to_message_id": last.get("reply_to_message_id"),
+                "channel_id": str(last["channel_id"]),
+            }
+            # Her tools read the room from storage, so every line is kept first.
+            for item in messages:
+                store.save_message(
+                    "user", item.get("text") or "", item.get("timestamp"), item["session_key"],
+                    item.get("user_id"), item.get("user"), None, None, None,
+                    discord_message_id=str(item.get("message_id") or "") or None,
+                )
+            log.info("Assistant turn requested: message=%s channel=%s chars=%s",
+                     batch_id, last["channel_id"], len(text))
+            output = await process_character_reply(incoming, assistant, input_saved=True)
+            if not output.get("text"):
+                log.info("Assistant stayed silent: message=%s", batch_id)
+                return
+            try:
+                await self._send_character_output(channel, output, last, batch_id)
+            except PermissionError:
+                # Outside the room she may not be allowed to hold a webhook of her own.
+                await channel.send(f"**{assistant.name}**\n{output['text']}")
+            log.info("Assistant reply sent: message=%s channel=%s chars=%s",
+                     batch_id, last["channel_id"], len(output["text"]))
+        except Exception:
+            log.exception("Assistant batch failed: message=%s channel=%s", batch_id, last.get("channel_id"))
+        finally:
+            self.in_flight = max(0, self.in_flight - 1)
+
     async def _process_batch(self, messages: list[dict]):
-        if not messages or messages[0]["channel_id"] != get_response_channel_id():
+        if not messages:
+            return
+        if messages[-1].get("assistant_only"):
+            await self._process_assistant_batch(messages)
+            return
+        if messages[0]["channel_id"] != get_response_channel_id():
             return
         channel = self.get_channel(int(messages[-1]["channel_id"]))
         if not isinstance(channel, (discord.TextChannel, discord.Thread)):
