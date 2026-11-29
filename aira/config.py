@@ -49,7 +49,7 @@ class Config:
         _setting("assistantModel", "gemini-3.8-live")))
     # Search runs on a model that can be given Google Search grounding.
     web_search_model: str = field(default_factory=lambda: str(
-        _setting("webSearchModel", "gemma-4-31b-it")))
+        _setting("webSearchModel", "gemini-2.5-flash-native-audio-latest")))
     embedding_model: str = field(default_factory=lambda: str(_setting("embeddingModel", "gemini-embedding-2")))
     embedding_dimension: int = field(default_factory=lambda: int(_setting("embeddingDimension", 768)))
     sqlite_path: Path = field(default_factory=lambda: _resolve_path(".aira/aira.db"))

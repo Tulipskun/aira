@@ -28,6 +28,8 @@ log = logging.getLogger("aira.assistant")
 # A tool call arrives a few seconds after the turn completes, so the socket is read
 # until it goes quiet instead of closing when the first turn ends.
 QUIET_SECONDS = 15.0
+SEARCH_QUIET_SECONDS = 20.0
+SEARCH_TIMEOUT_SECONDS = 90.0
 SESSION_TIMEOUT_SECONDS = 150.0
 MAX_TOOL_RESULT_CHARS = 3000
 READ_LIMIT_CHARS = 8000
@@ -234,28 +236,61 @@ async def _bash(command: str) -> dict:
 
 
 async def _web_search(query: str) -> dict:
-    """Ask Gemma with Google Search and keep the sources it used."""
+    """Search with the grounded native-audio model and keep everything it says.
+
+    That model is a Live model, so the search runs on a socket, and it keeps talking
+    after the first turn closes: the socket is read until it goes quiet instead of
+    stopping at the first turn, which is what cut answers in half.
+    """
     question = str(query or "").strip()
     if not question:
         return {"error": "ไม่มีคำค้น"}
-    client = gemini.api_client("gemini1")
-    last_error = ""
-    for attempt in range(2):
-        try:
-            response = await client.aio.models.generate_content(
-                model=config.web_search_model, contents=question,
-                config=types.GenerateContentConfig(
-                    tools=[types.Tool(google_search=types.GoogleSearch())]))
-            candidate = response.candidates[0]
-            chunks = getattr(candidate.grounding_metadata, "grounding_chunks", None) or []
-            links = [chunk.web.uri for chunk in chunks if getattr(chunk, "web", None)]
-            return {"answer": (response.text or "").strip()[:2000],
-                    "links": [link for link in links if link][:5]}
-        except Exception as exc:
-            last_error = f"{type(exc).__name__}: {str(exc)[:120]}"
-            log.warning("Web search attempt %s failed: %s", attempt + 1, last_error)
-            await asyncio.sleep(2)
-    return {"error": f"ค้นเว็บไม่สำเร็จ ({last_error})"}
+    client = gemini.live_client("gemini1")
+    reservation = await assistant_token_budget.reserve(
+        estimate_tokens(question) + 2000, label="assistant_search")
+    spent: list[int] = []
+    answer: list[str] = []
+    try:
+        async with client.aio.live.connect(model=config.web_search_model, config=types.LiveConnectConfig(
+                response_modalities=[types.Modality.AUDIO],
+                output_audio_transcription=types.AudioTranscriptionConfig(),
+                tools=[types.Tool(google_search=types.GoogleSearch())])) as session:
+            await session.send_client_content(
+                turns=types.Content(role="user", parts=[types.Part.from_text(
+                    text=question + "\n\nตอบให้จบในคำตอบเดียว และบอกแหล่งที่มาถ้ามี")]),
+                turn_complete=True)
+            stream = session.receive()
+            deadline = time.monotonic() + SEARCH_TIMEOUT_SECONDS
+            while time.monotonic() < deadline:
+                try:
+                    message = await asyncio.wait_for(stream.__anext__(),
+                                                     timeout=SEARCH_QUIET_SECONDS)
+                except (asyncio.TimeoutError, StopAsyncIteration):
+                    break
+                usage = getattr(message, "usage_metadata", None)
+                if usage is not None:
+                    spent.append(usage_tpm_tokens(usage) or 0)
+                content = getattr(message, "server_content", None)
+                if content is None:
+                    continue
+                if content.output_transcription and content.output_transcription.text:
+                    answer.append(content.output_transcription.text)
+                if getattr(content, "turn_complete", False):
+                    # The turn is over but the model may still be working: keep reading
+                    # until the socket goes quiet.
+                    continue
+    except Exception as exc:
+        await assistant_token_budget.settle(reservation, sum(spent) or estimate_tokens(question))
+        log.warning("Web search failed: %s %s", type(exc).__name__, str(exc)[:120])
+        return {"error": f"ค้นเว็บไม่สำเร็จ ({type(exc).__name__})"}
+    await assistant_token_budget.settle(reservation, sum(spent) or estimate_tokens(question))
+    text = " ".join("".join(answer).split())
+    log.info("Web search: chars=%s model=%s", len(text), config.web_search_model)
+    if not text:
+        return {"error": "ค้นเว็บแล้วไม่ได้คำตอบ"}
+    # The Live path carries no grounding metadata, so there are no links to hand back;
+    # the model is asked to name its sources in the answer instead.
+    return {"answer": text[:2000], "links": []}
 
 
 async def _remember(note: str, session_key: str) -> dict:
