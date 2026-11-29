@@ -59,7 +59,7 @@ class GeminiRequestTests(unittest.TestCase):
             ))
         self.assertEqual(output, '{"Isla":"Hello"}')
         request = live.calls[0]
-        self.assertEqual(request["model"], "gemini-3.8-live")
+        self.assertEqual(request["model"], "gemini-3.8-live-extended-thinking")
         self.assertEqual(request["config"].response_modalities, ["AUDIO"])
         self.assertIsInstance(request["config"].output_audio_transcription, gemini.types.AudioTranscriptionConfig)
         self.assertTrue(request["config"].system_instruction.startswith("system"))
@@ -232,7 +232,7 @@ class GeminiRequestTests(unittest.TestCase):
             settings_path = Path(directory) / "settings.json"
             with patch.object(config_module, "SETTINGS_PATH", settings_path):
                 cfg = config_module.Config()
-                self.assertEqual(cfg.gemini1_model, "gemini-3.8-live")
+                self.assertEqual(cfg.gemini1_model, "gemini-3.8-live-extended-thinking")
                 self.assertEqual(cfg.gemini2_model, "gemini-3.8-live")
 
     def test_legacy_default_models_are_upgraded_but_custom_models_are_preserved(self):
@@ -248,7 +248,7 @@ class GeminiRequestTests(unittest.TestCase):
             }), encoding="utf-8")
             with patch.object(config_module, "SETTINGS_PATH", settings_path):
                 cfg = config_module.Config()
-                self.assertEqual(cfg.gemini1_model, "gemini-3.8-live")
+                self.assertEqual(cfg.gemini1_model, "gemini-3.8-live-extended-thinking")
                 self.assertEqual(cfg.gemini2_model, "gemini-3.8-live")
             settings_path.write_text(json.dumps({
                 "gemini1Model": "custom-model-a", "gemini2Model": "custom-model-b",
