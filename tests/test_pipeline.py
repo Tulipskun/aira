@@ -65,6 +65,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             return "origami"
 
         with patch.object(pipeline, "load_characters", return_value=chars), \
+             patch.object(pipeline, "decide_addressed", new=AsyncMock(return_value="")), \
              patch.object(pipeline, "decide_speaker", new=AsyncMock(side_effect=fake_choice)):
             selected = await pipeline.select_characters({"text": "โอริกามิ ไปไหนมา",
                                                         "session_key": "group:addressed"})
@@ -157,6 +158,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             return {"isla": 0.9, "gemini-chan": 0.91}
 
         with patch.object(pipeline, "load_characters", return_value=chars), \
+             patch.object(pipeline, "decide_addressed", new=AsyncMock(return_value="")), \
              patch.object(pipeline, "decide_speaker", new=AsyncMock(side_effect=choice)), \
              patch.object(pipeline, "decide_speakers", new=AsyncMock(side_effect=scores)):
             selected = await pipeline.select_characters({
@@ -195,7 +197,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
                       assistant=True),
         ]
         with patch.object(pipeline, "load_characters", return_value=chars), \
-             patch.object(pipeline, "decide_addressed", new=AsyncMock(return_value="")), \
+             patch.object(pipeline, "decide_addressed", new=AsyncMock(return_value="gemini-chan")), \
              patch.object(pipeline, "decide_speaker", new=AsyncMock(return_value="isla")), \
              patch.object(pipeline, "decide_speakers", new=AsyncMock(
                  return_value={"isla": 0.9, "gemini-chan": 0.01})):

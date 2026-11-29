@@ -335,7 +335,7 @@ async def select_characters(message: dict, prepared_media=None, superseded=None)
         item.id: (f"ข้อความล่าสุดจากผู้ใช้ต้องการคำตอบเชิงข้อมูลหรือความช่วยเหลือจริง "
                   f"(โค้ด เอกสาร ข้อเท็จจริง หรือการค้นในห้อง) จนควรให้ผู้ช่วย {item.name} ตอบหรือไม่ "
                   "ถ้าผู้ใช้กำลังคุยเล่นกับตัวละครอื่นอยู่ ให้ตอบไม่")
-        for item in assistants
+        for item in assistants if not message.get("is_bot")
     }
 
     addressed = ""
