@@ -10,6 +10,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import re
 import time
 import uuid
 from datetime import datetime
@@ -110,6 +112,27 @@ IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 BASH_TIMEOUT_SECONDS = 20
 BASH_OUTPUT_CHARS = 4000
 REDACTED = "[ตัดออก: ข้อมูลลับ]"
+# A shell is not given the process environment: anything the bot holds would be one
+# `echo $VAR` away otherwise.
+BASH_ENV_KEYS = ("PATH", "LANG", "LC_ALL", "TZ")
+# Secrets live under .aira and in the environment, so the shell may not touch either.
+BASH_DENIED = re.compile(r"\.aira\b|/proc/(?:self|\d+)/environ|\bprintenv\b|^\s*env\s*$",
+                         re.I | re.M)
+# There is no user namespace here to put the shell in, so commands that reach the
+# network are refused instead: an answer never needs one to leave the machine.
+BASH_NETWORK = re.compile(
+    r"\b(?:curl|wget|nc|ncat|netcat|ssh|scp|sftp|socat|ftp|telnet|aria2c|rsync|"
+    r"pip|pip3|apt|apt-get|npm|pnpm|yarn|cargo|gem|git\s+(?:push|pull|fetch|clone|remote))\b",
+    re.I)
+
+
+def _bash_refusal(command: str) -> str:
+    """Why this command may not run, or "" when it may."""
+    if BASH_DENIED.search(command):
+        return "คำสั่งนี้แตะไฟล์หรือค่าที่เป็นความลับ (.aira) จึงไม่ได้รับอนุญาต"
+    if BASH_NETWORK.search(command):
+        return "เชลล์ของบอทต่อเครือข่ายไม่ได้ ใช้ tool web_search ถ้าต้องค้นข้อมูล"
+    return ""
 
 
 def _safe_path(raw: str) -> Path | None:
@@ -225,8 +248,15 @@ async def _bash(command: str) -> dict:
     line = str(command or "").strip()
     if not line:
         return {"error": "ไม่มีคำสั่ง"}
+    refusal = _bash_refusal(line)
+    if refusal:
+        return {"error": refusal}
+    env = {key: os.environ[key] for key in BASH_ENV_KEYS if key in os.environ}
+    env.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
+    env["HOME"] = "/tmp"
+    env["TMPDIR"] = "/tmp"
     process = await asyncio.create_subprocess_shell(
-        line, cwd=str(ROOT), stdout=asyncio.subprocess.PIPE,
+        line, cwd=str(ROOT), env=env, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT)
     try:
         output, _ = await asyncio.wait_for(process.communicate(), timeout=BASH_TIMEOUT_SECONDS)

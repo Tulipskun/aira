@@ -1,5 +1,6 @@
 from __future__ import annotations
 import json
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,7 +23,30 @@ def _resolve_path(value: str) -> Path:
 def _load_owner_id() -> str:
     try: return (ROOT / ".aira" / "owner.id").read_text("utf-8").strip()
     except OSError: return ""
+def _env_keys(*names: str) -> list[str]:
+    """Keys from the environment first: a secret kept out of a file cannot be read there."""
+    for name in names:
+        value = os.environ.get(name, "").strip()
+        if value:
+            return _split_keys(value)
+    return []
+
+
+def _keys_from(env_names: tuple[str, ...], setting_names: tuple[str, ...]) -> list[str]:
+    from_env = _env_keys(*env_names)
+    if from_env:
+        return from_env
+    for name in setting_names:
+        value = _setting(name, [])
+        if value:
+            return _split_keys(value)
+    return []
+
+
 def _load_discord_token() -> str:
+    value = os.environ.get("AIRA_DISCORD_TOKEN", "").strip()
+    if value:
+        return value
     try: return (ROOT / ".aira" / "discord.token").read_text("utf-8").strip()
     except OSError: return ""
 @dataclass
@@ -32,10 +56,17 @@ class Config:
     chroma_collection: str = "aira_memories"
     episode_collection: str = "aira_episodes"
     response_channel_id: str = ""
-    gemini_keys: list[str] = field(default_factory=lambda: _split_keys(_setting("geminiApiKeys", [])))
-    gemini1_keys: list[str] = field(default_factory=lambda: _split_keys(_setting("gemini1ApiKeys", _setting("geminiApiKeys", []))))
-    gemini2_keys: list[str] = field(default_factory=lambda: _split_keys(_setting("gemini2ApiKeys", _setting("geminiApiKeys", []))))
-    embedding_keys: list[str] = field(default_factory=lambda: _split_keys(_setting("embeddingApiKeys", _setting("geminiApiKeys", []))))
+    gemini_keys: list[str] = field(default_factory=lambda: _keys_from(
+        ("AIRA_GEMINI_KEYS", "GEMINI_API_KEY"), ("geminiApiKeys",)))
+    gemini1_keys: list[str] = field(default_factory=lambda: _keys_from(
+        ("AIRA_GEMINI1_KEYS", "AIRA_GEMINI_KEYS", "GEMINI_API_KEY"),
+        ("gemini1ApiKeys", "geminiApiKeys")))
+    gemini2_keys: list[str] = field(default_factory=lambda: _keys_from(
+        ("AIRA_GEMINI2_KEYS", "AIRA_GEMINI_KEYS", "GEMINI_API_KEY"),
+        ("gemini2ApiKeys", "geminiApiKeys")))
+    embedding_keys: list[str] = field(default_factory=lambda: _keys_from(
+        ("AIRA_EMBEDDING_KEYS", "AIRA_GEMINI_KEYS", "GEMINI_API_KEY"),
+        ("embeddingApiKeys", "geminiApiKeys")))
     gemini1_model: str = field(default_factory=lambda: _model_setting(
         "gemini1Model", "gemini-3.8-live-extended-thinking",
         ("gemini-3.1-flash-lite", "gemini-3.8-flash")))

@@ -33,3 +33,13 @@ Message batches are grouped by session, not by user alone. Attachments are downl
 ## Health endpoint
 
 The bot exposes `GET /health` on `127.0.0.1:8091` by default. It is loopback-only and returns gateway readiness, uptime, selected channel, queue state and message counters. Configure the port with `ISLA_HEALTH_PORT`.
+
+## Secrets
+
+The Gemini key and the Discord token are read from the environment first
+(`AIRA_GEMINI_KEYS`, `GEMINI_API_KEY`, `AIRA_DISCORD_TOKEN`) and only then from
+`.aira/settings.json` and `.aira/discord.token`. `scripts/aira.sh keycheck` says which
+source is in use without printing a value. The shell tool runs with a minimal
+environment, refuses anything that touches `.aira`, and refuses commands that reach the
+network; there is no user namespace on the host, so isolation by filtering is what is
+available.

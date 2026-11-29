@@ -156,3 +156,52 @@ class AssistantHistoryTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ShellGuardTests(unittest.IsolatedAsyncioTestCase):
+    """The shell may not read secrets or reach the network."""
+
+    async def asyncSetUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.temp.name) / "shell.db")
+        self.patches = [
+            patch.object(assistant, "store", self.store),
+            patch.object(assistant, "ROOT", Path(self.temp.name)),
+        ]
+        for item in self.patches:
+            item.start()
+        (Path(self.temp.name) / "sample.txt").write_text("hello", "utf-8")
+
+    async def asyncTearDown(self):
+        for item in reversed(self.patches):
+            item.stop()
+        self.store.close()
+        self.temp.cleanup()
+
+    async def test_the_secret_directory_cannot_be_read(self):
+        result = await assistant.run_tool("bash", {"command": "cat .aira/settings.json"},
+                                          "group:1", writer())
+        self.assertIn("error", result)
+
+    async def test_a_command_cannot_dump_the_environment(self):
+        for command in ("env", "printenv", "cat /proc/self/environ"):
+            result = await assistant.run_tool("bash", {"command": command}, "group:1", writer())
+            self.assertIn("error", result, command)
+
+    async def test_the_network_is_out_of_reach(self):
+        for command in ("curl https://example.com", "wget http://x", "git push origin main"):
+            result = await assistant.run_tool("bash", {"command": command}, "group:1", writer())
+            self.assertIn("error", result, command)
+
+    async def test_the_shell_does_not_inherit_the_process_secrets(self):
+        with patch.dict(assistant.os.environ, {"AIRA_GEMINI_KEYS": "SECRET-VALUE-123"}):
+            result = await assistant.run_tool(
+                "bash", {"command": "sh -c 'echo key=[$AIRA_GEMINI_KEYS]'"}, "group:1", writer())
+        self.assertEqual(result["exit_code"], 0)
+        self.assertIn("key=[]", result["output"])
+        self.assertNotIn("SECRET-VALUE-123", result["output"])
+
+    async def test_a_normal_command_still_runs(self):
+        result = await assistant.run_tool("bash", {"command": "cat sample.txt"}, "group:1", writer())
+        self.assertEqual(result["exit_code"], 0)
+        self.assertIn("hello", result["output"])

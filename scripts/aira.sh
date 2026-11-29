@@ -6,6 +6,8 @@
 #   scripts/aira.sh stop              graceful stop, force kill after the drain window
 #   scripts/aira.sh restart           stop + start
 #   scripts/aira.sh deploy [--force]  pull origin/main, run the tests, restart, verify
+#   scripts/aira.sh keycheck          say whether the Gemini key comes from the
+#                                     environment or from .aira/settings.json (no values)
 #
 # Deploy aborts before touching the running bot when the pull or the test suite fails.
 set -euo pipefail
@@ -117,6 +119,17 @@ wait_health() {
   return 1
 }
 
+keycheck() {
+  local source="file"
+  if [ -n "${AIRA_GEMINI_KEYS:-}${AIRA_GEMINI1_KEYS:-}${GEMINI_API_KEY:-}" ]; then
+    source="env"
+  fi
+  if [ "$source" = "file" ] && ! grep -q "ApiKeys" .aira/settings.json 2>/dev/null; then
+    source="missing"
+  fi
+  echo "gemini key source: $source"
+}
+
 status() {
   echo "dir        $APP_DIR"
   printf 'commit     %s (origin/%s %s)\n' "$(head_commit)" "$BRANCH" "$(git rev-parse --short "origin/$BRANCH" 2>/dev/null || echo '?')"
@@ -127,6 +140,7 @@ status() {
     echo "process    not running"
   fi
   echo "log        $LOG ($(wc -l < "$LOG") lines)"
+  echo "$(keycheck)"
   local payload
   payload="$(health)"
   if [ -n "$payload" ]; then
@@ -185,8 +199,9 @@ case "${1:-status}" in
   restart) stop; start; wait_health 30 || true; status ;;
   deploy) deploy "${2:-}" ;;
   status) status ;;
+  keycheck) keycheck ;;
   *)
-    echo "usage: $0 {status|start|stop|restart|deploy [--force]}" >&2
+    echo "usage: $0 {status|start|stop|restart|deploy [--force]|keycheck}" >&2
     exit 2
     ;;
 esac
