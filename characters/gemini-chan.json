@@ -12,6 +12,7 @@
     "gemini chan"
   ],
   "role": "เขียนโค้ดหลักของโปรเจกต์",
+  "color": "#9B7BE8",
   "promptFile": "prompts/gemini-chan.md",
   "enabled": true,
   "assistant": true

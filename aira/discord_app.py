@@ -64,9 +64,10 @@ QUEUE_WORKING = "✅"
 EMBED_COLOR = 0x7C6EE6
 
 
-def make_embed(description: str, title: str | None = None) -> discord.Embed:
-    """The one shape every message from Aira takes."""
-    embed = discord.Embed(title=title, description=description, color=EMBED_COLOR)
+def make_embed(description: str, title: str | None = None,
+               color: int = EMBED_COLOR) -> discord.Embed:
+    """The one shape every message from Aira takes, in the speaker's own colour."""
+    embed = discord.Embed(title=title, description=description, color=color)
     embed.timestamp = discord.utils.utcnow()
     return embed
 
@@ -150,35 +151,52 @@ def batch_incoming(messages: list[dict], media_summary: str, channel) -> dict:
     }
 
 
-class ToolNarrator:
-    """One message in the room that grows while an assistant works.
+class CharacterTurn:
+    """One message per turn, sent in the assistant's own name and edited as it works.
 
-    A reader can see which assistant is running which tool instead of watching a
-    silent channel, and the whole turn still costs one message that is edited.
+    The first tool call opens the message with the work log, every later call edits the
+    same message, and the answer replaces the log at the end. A turn therefore costs one
+    message in the room instead of a log plus a reply under a different name.
     """
 
     LIMIT = 12
 
-    def __init__(self, channel):
+    def __init__(self, channel, character, webhook_factory, fallback_text: str = "กำลังทำงาน"):
         self.channel = channel
+        self.character = character
+        self.webhook_factory = webhook_factory
         self.lines: list[str] = []
         self.message = None
+        self.webhook = None
         self._lock = asyncio.Lock()
+        self.fallback_text = fallback_text
 
     async def note(self, character, call: str) -> None:
+        if character.id != self.character.id:
+            return
         async with self._lock:
             self.lines.append(f"**{character.name}** ใช้ `{call}`")
-            await self._render()
+            embed = make_embed("\n".join(self.lines[-self.LIMIT:]), title="🔧 กำลังทำงาน",
+                               color=self.character.color)
+            await self._write(embed)
 
-    async def _render(self) -> None:
-        embed = make_embed("\n".join(self.lines[-self.LIMIT:]), title="🔧 กำลังทำงาน")
-        try:
+    async def finish(self, text: str) -> discord.WebhookMessage:
+        embed = make_embed(text, color=self.character.color)
+        return await self._write(embed)
+
+    async def _write(self, embed: discord.Embed) -> discord.WebhookMessage:
+        if self.webhook is None:
+            self.webhook = await self.webhook_factory(self.channel, self.character)
+        if self.message is None:
+            send_kwargs = {"username": self.character.name, "wait": True, "embed": embed}
+            if isinstance(self.channel, discord.Thread):
+                send_kwargs["thread"] = self.channel
+            self.message = await self.webhook.send(**send_kwargs)
             if self.message is None:
-                self.message = await self.channel.send(embed=embed)
-            else:
-                await self.message.edit(embed=embed)
-        except discord.HTTPException:
-            log.debug("Could not show a tool call in the room", exc_info=True)
+                raise RuntimeError(f"Discord did not return the sent message for {self.character.id}")
+            return self.message
+        self.message = await self.webhook.edit_message(int(self.message.id), embed=embed)
+        return self.message
 
 
 class ModelModal(discord.ui.Modal, title="Gemini Model Settings"):
@@ -553,23 +571,16 @@ class AiraBot(commands.Bot):
                 lines.append(f"{who}: {text}")
         return "\n".join(lines)
 
-    async def _send_character_output(self, channel, output: dict, last: dict, batch_id: str,
-                                     private: bool = False):
-        character = output["character"]
-        embed = make_embed(output["text"])
-        webhook = await self._character_webhook(channel, character)
-        send_kwargs = {"username": character.name, "wait": True, "embed": embed}
-        if isinstance(channel, discord.Thread):
-            send_kwargs["thread"] = channel
-        sent = await webhook.send(**send_kwargs)
-        if sent is None:
-            raise RuntimeError(f"Discord did not return the sent message for {character.id}")
-        if output.get("message_row_id"):
-            store.set_discord_message_id(int(output["message_row_id"]), str(sent.id))
+    async def _deliver_turn(self, channel, character, turn: CharacterTurn, response: dict,
+                            last: dict, batch_id: str):
+        """Send the answer, editing the work log the turn already posted when it exists."""
+        sent = await turn.finish(response["text"])
+        if response.get("message_row_id"):
+            store.set_discord_message_id(int(response["message_row_id"]), str(sent.id))
         log.info("Discord webhook send succeeded: message=%s channel=%s character=%s sent_message=%s "
                  "webhook_id=%s",
                  batch_id, last["channel_id"], character.id, sent.id,
-                 getattr(webhook, "id", None))
+                 getattr(turn.webhook, "id", None))
         return sent
 
     async def _process_batch(self, messages: list[dict]):
@@ -581,8 +592,6 @@ class AiraBot(commands.Bot):
         if not isinstance(channel, (discord.TextChannel, discord.Thread)):
             return
         self.in_flight += 1
-        # One status message per batch, grown as the assistant works.
-        narrator = ToolNarrator(channel)
         batch_id = messages[-1].get("message_id", "unknown")
         log.info("Processing batch: last_message=%s channel=%s messages=%s",
                  batch_id, messages[-1].get("channel_id"), len(messages))
@@ -618,17 +627,17 @@ class AiraBot(commands.Bot):
                 try:
                     log.info("Generating character reply: message=%s character=%s", batch_id, character.id)
                     # One assistant answers the whole thing: the team does not talk to itself.
+                    turn = CharacterTurn(channel, character, self._character_webhook)
                     response = await process_character_reply(
                         incoming, character, prepared, input_saved=True, superseded=superseded,
-                        on_tool=narrator.note,
+                        on_tool=turn.note,
                     )
                     if not response["text"]:
                         log.info("Character chose silence: message=%s character=%s", batch_id, character.id)
                         continue
-                    sent = await self._send_character_output(
-                        channel, response, last, batch_id,
-                        messages[0]["session_key"].startswith("user:"),
-                    )
+                    response["character"] = character
+                    sent = await self._deliver_turn(channel, character, turn, response, last,
+                                                    batch_id)
                     outputs.append({**response, "discord_message_id": str(sent.id)})
                     log.info("Character reply generated: message=%s character=%s chars=%s",
                              batch_id, character.id, len(response["text"]))

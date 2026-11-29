@@ -11,11 +11,11 @@ from aira.store import Store, utc_now
 def team():
     return [
         Character("gemini-chan", "Gemini-chan", ("Gemini-chan",), Path("gemini-chan.md"),
-                  "เขียนโค้ดหลักของโปรเจกต์", True, True),
+                  "เขียนโค้ดหลักของโปรเจกต์", 0x9B7BE8, True, True),
         Character("isla", "Isla", ("Isla",), Path("isla.md"),
-                  "ดูแล UX/UI และสิ่งที่ผู้ใช้เห็น", True, True),
+                  "ดูแล UX/UI และสิ่งที่ผู้ใช้เห็น", 0xC7A8E8, True, True),
         Character("origami", "Origami", ("Origami",), Path("origami.md"),
-                  "รีวิวโค้ดและตรวจความปลอดภัย", True, True),
+                  "รีวิวโค้ดและตรวจความปลอดภัย", 0xBFC7D1, True, True),
     ]
 
 

@@ -18,11 +18,13 @@ class Character:
     aliases: tuple[str, ...]
     prompt_file: Path
     role: str = ""
+    color: int = 0x7C6EE6
     enabled: bool = True
     assistant: bool = False
 
 
 CHAR_DIR = ROOT / "characters"
+DEFAULT_COLOR = 0x7C6EE6
 
 
 def _validate(value: object, filename: str) -> Character:
@@ -45,8 +47,16 @@ def _validate(value: object, filename: str) -> Character:
     role = value.get("role", "")
     if not isinstance(role, str):
         raise ValueError(f"Invalid role: {filename}")
+    color = value.get("color", DEFAULT_COLOR)
+    if isinstance(color, str):
+        raw = color.strip().lstrip("#")
+        if not re.fullmatch(r"[0-9a-fA-F]{6}", raw):
+            raise ValueError(f"Invalid color: {filename}")
+        color = int(raw, 16)
+    if not isinstance(color, int) or not 0 <= color <= 0xFFFFFF:
+        raise ValueError(f"Invalid color: {filename}")
     return Character(character_id, name.strip(), tuple([name.strip(), *aliases]), prompt_path,
-                     role.strip(), value.get("enabled") is not False,
+                     role.strip(), color, value.get("enabled") is not False,
                      value.get("assistant") is True)
 
 
@@ -120,6 +130,8 @@ def save_character(character_id: str, name: str, aliases: list[str], prompt: str
     }
     if isinstance(previous.get("role"), str):
         definition["role"] = previous["role"]
+    if isinstance(previous.get("color"), str):
+        definition["color"] = previous["color"]
     if previous.get("assistant") is True:
         definition["assistant"] = True
     (CHAR_DIR / f"{character_id}.json").write_text(
