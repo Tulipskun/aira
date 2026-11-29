@@ -108,6 +108,37 @@ class ApiKeyModal(discord.ui.Modal, title="Gemini API Key"):
         await interaction.response.send_message("บันทึก Gemini API Key แล้ว", ephemeral=True)
 
 
+class ToolNarrator:
+    """One message in the room that grows while an assistant works.
+
+    A reader can see which assistant is running which tool instead of watching a
+    silent channel, and the whole turn still costs one message that is edited.
+    """
+
+    LIMIT = 12
+
+    def __init__(self, channel):
+        self.channel = channel
+        self.lines: list[str] = []
+        self.message = None
+        self._lock = asyncio.Lock()
+
+    async def note(self, character, call: str) -> None:
+        async with self._lock:
+            self.lines.append(f"**{character.name}** ใช้ `{call}`")
+            await self._render()
+
+    async def _render(self) -> None:
+        text = "🔧 กำลังทำงาน\n" + "\n".join(self.lines[-self.LIMIT:])
+        try:
+            if self.message is None:
+                self.message = await self.channel.send(text)
+            else:
+                await self.message.edit(content=text)
+        except discord.HTTPException:
+            log.debug("Could not show a tool call in the room", exc_info=True)
+
+
 class ModelModal(discord.ui.Modal, title="Gemini Model Settings"):
     gemini1 = discord.ui.TextInput(label="Gemini 1 Live model", max_length=100)
     gemini2 = discord.ui.TextInput(label="Gemini 2 Live model", max_length=100)
@@ -459,9 +490,11 @@ class AiraBot(commands.Bot):
         if not isinstance(channel, (discord.TextChannel, discord.Thread)):
             return
         async with self.batch_lock:
-            # The message is being worked on now, so the clock gives way to the tick.
-            await self._mark_batch(messages, QUEUE_WORKING, QUEUE_WAITING)
-            await self._process_batch(messages)
+            # Everything that arrived while this batch waited is answered with it, so
+            # five people talking at once still cost one request.
+            batch = [*messages, *self.scheduler.take_pending(messages[0]["channel_id"])]
+            await self._mark_batch(batch, QUEUE_WORKING, QUEUE_WAITING)
+            await self._process_batch(batch)
 
     @staticmethod
     def _room_transcript(session_key: str) -> str:
@@ -503,6 +536,8 @@ class AiraBot(commands.Bot):
         if not isinstance(channel, (discord.TextChannel, discord.Thread)):
             return
         self.in_flight += 1
+        # One status message per batch, grown as the assistant works.
+        narrator = ToolNarrator(channel)
         batch_id = messages[-1].get("message_id", "unknown")
         log.info("Processing batch: last_message=%s channel=%s messages=%s",
                  batch_id, messages[-1].get("channel_id"), len(messages))
@@ -560,6 +595,7 @@ class AiraBot(commands.Bot):
                             # One assistant answers the whole thing: the team does not talk to itself.
                     response = await process_character_reply(
                         incoming, character, prepared, input_saved=True, superseded=superseded,
+                        on_tool=narrator.note,
                     )
                     if not response["text"]:
                         log.info("Character chose silence: message=%s character=%s", batch_id, character.id)

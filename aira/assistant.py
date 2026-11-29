@@ -332,7 +332,23 @@ def _image_path(raw: str) -> Path | None:
     return target
 
 
-async def run_tool(name: str, arguments: dict, session_key: str, character, channel=None) -> dict:
+def describe_tool_call(name: str, arguments: dict) -> str:
+    """How a tool call reads in the room: `bash("ls -A")`."""
+    if not arguments:
+        return f"{name}()"
+    key = next((item for item in ("command", "path", "text", "query", "note", "limit")
+                if item in arguments), next(iter(arguments)))
+    value = str(arguments.get(key) or "")
+    if len(value) > 120:
+        value = value[:119].rstrip() + "…"
+    value = value.replace("\n", " ")
+    return f'{name}("{value}")'
+
+
+async def run_tool(name: str, arguments: dict, session_key: str, character, channel=None,
+                   on_tool=None) -> dict:
+    if on_tool is not None:
+        await on_tool(character, describe_tool_call(name, arguments))
     if name == "recent_messages":
         return await _recent_messages(arguments.get("limit", 10), session_key, channel)
     if name == "read_file":
@@ -373,19 +389,21 @@ def _live_config(persona: str) -> types.LiveConnectConfig:
     )
 
 
-async def _tool_responses(call, session_key: str, character,
-                          channel=None) -> list[types.FunctionResponse]:
+async def _tool_responses(call, session_key: str, character, channel=None,
+                          on_tool=None) -> list[types.FunctionResponse]:
     responses = []
     for item in call.function_calls:
         arguments = dict(getattr(item, "args", None) or {})
-        result = await run_tool(str(item.name), arguments, session_key, character, channel)
+        result = await run_tool(str(item.name), arguments, session_key, character, channel,
+                                on_tool)
         log.info("Assistant tool call: tool=%s args=%s result_chars=%s",
                  item.name, arguments, len(str(result)))
         responses.append(types.FunctionResponse(id=item.id, name=str(item.name), response=result))
     return responses
 
 
-async def respond(question: str, session_key: str, character, channel=None) -> str:
+async def respond(question: str, session_key: str, character, channel=None,
+                  on_tool=None) -> str:
     """One open Live session: she reads what she needs, then answers."""
     client = gemini.live_client("gemini1")
     estimate = estimate_tokens(question) + 2000
@@ -418,7 +436,7 @@ async def respond(question: str, session_key: str, character, channel=None) -> s
                     text.clear()
                     await session.send_tool_response(
                         function_responses=await _tool_responses(call, session_key, character,
-                                                                 channel))
+                                                                 channel, on_tool))
                     continue
                 content = getattr(message, "server_content", None)
                 if content and content.output_transcription:

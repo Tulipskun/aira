@@ -193,3 +193,75 @@ class QueueReactionTests(unittest.IsolatedAsyncioTestCase):
             await bot._flush(batch)
         self.assertEqual(seen, ["✅", "work"])
         await bot.close()
+
+
+class BatchingTests(unittest.IsolatedAsyncioTestCase):
+    """Messages that pile up are answered together, not one request each."""
+
+    async def test_waiting_batches_ride_along_with_the_one_in_flight(self):
+        bot = AiraBot()
+        channel = MagicMock(spec=discord.TextChannel)
+        seen: list[list[str]] = []
+
+        async def work(messages):
+            seen.append([item["text"] for item in messages])
+
+        first = {"channel_id": "9", "session_key": "group:9", "text": "one",
+                 "discord_message_id": "1", "is_bot": False}
+        second = {"channel_id": "9", "session_key": "group:9", "text": "two",
+                  "discord_message_id": "2", "is_bot": False}
+        third = {"channel_id": "9", "session_key": "group:9", "text": "three",
+                 "discord_message_id": "3", "is_bot": False}
+        with patch.object(discord_app, "get_response_channel_id", return_value="9"), \
+             patch.object(bot, "get_channel", return_value=channel), \
+             patch.object(discord_app.discord, "TextChannel", type(channel)), \
+             patch.object(bot, "_mark_batch", new=AsyncMock()), \
+             patch.object(bot, "_process_batch", new=work):
+            bot.scheduler.push(second)
+            bot.scheduler.push(third)
+            await bot._flush([first])
+        self.assertEqual(seen, [["one", "two", "three"]])
+        self.assertEqual(bot.scheduler.pending_count(), 0)
+        await bot.close()
+
+    async def test_messages_for_another_channel_are_left_waiting(self):
+        bot = AiraBot()
+        channel = MagicMock(spec=discord.TextChannel)
+        seen: list[list[str]] = []
+
+        async def work(messages):
+            seen.append([item["text"] for item in messages])
+
+        mine = {"channel_id": "9", "session_key": "group:9", "text": "here",
+                "discord_message_id": "1", "is_bot": False}
+        other = {"channel_id": "10", "session_key": "group:10", "text": "elsewhere",
+                 "discord_message_id": "2", "is_bot": False}
+        with patch.object(discord_app, "get_response_channel_id", return_value="9"), \
+             patch.object(bot, "get_channel", return_value=channel), \
+             patch.object(discord_app.discord, "TextChannel", type(channel)), \
+             patch.object(bot, "_mark_batch", new=AsyncMock()), \
+             patch.object(bot, "_process_batch", new=work):
+            bot.scheduler.push(other)
+            await bot._flush([mine])
+        self.assertEqual(seen, [["here"]])
+        self.assertEqual(bot.scheduler.pending_count(), 1)
+        await bot.close()
+
+
+class ToolNarratorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_the_room_shows_who_runs_which_tool(self):
+        channel = MagicMock(spec=discord.TextChannel)
+        channel.send = AsyncMock(return_value=SimpleNamespace(edit=AsyncMock()))
+        narrator = discord_app.ToolNarrator(channel)
+        isla = Character("isla", "Isla", ("Isla",), Path("isla.md"), "UX/UI", True, True)
+        bot = AiraBot()
+        await narrator.note(isla, 'bash("ls -A")')
+        sent = channel.send.await_args.args[0]
+        self.assertIn("**Isla**", sent)
+        self.assertIn('`bash("ls -A")`', sent)
+        await narrator.note(isla, 'read_file("aira/pipeline.py")')
+        channel.send.return_value.edit.assert_awaited()
+        edited = channel.send.return_value.edit.await_args.kwargs["content"]
+        self.assertIn("read_file", edited)
+        self.assertIn("bash", edited)
+        await bot.close()

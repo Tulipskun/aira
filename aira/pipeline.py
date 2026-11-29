@@ -246,7 +246,8 @@ async def select_characters(message: dict, prepared_media=None, superseded=None)
     return resolve_character_speakers(everyone, [], [picked])
 
 
-async def process_assistant_turn(message: dict, character: Character) -> dict:
+async def process_assistant_turn(message: dict, character: Character,
+                                 on_tool=None) -> dict:
     """One assistant answers, with its tools, and nobody starts a conversation alone.
 
     A turn that came from another assistant or from an idle opener returns no text:
@@ -275,7 +276,8 @@ async def process_assistant_turn(message: dict, character: Character) -> dict:
         "ถ้าต้องรู้ว่าตัวละครในห้องพูดอะไรไว้ ให้เรียก recent_messages ก่อนตอบ",
     ])
     try:
-        reply = await respond(question, base_session, character, message.get("channel"))
+        reply = await respond(question, base_session, character, message.get("channel"),
+                              on_tool)
     except Exception:
         log.exception("Assistant turn failed; she stays quiet: character=%s", character.id)
         return empty
@@ -289,9 +291,10 @@ async def process_assistant_turn(message: dict, character: Character) -> dict:
 
 
 async def process_character_reply(message: dict, character: Character, prepared_media=None,
-                                  input_saved: bool = False, superseded=None) -> dict:
+                                  input_saved: bool = False, superseded=None,
+                                  on_tool=None) -> dict:
     """Every character is an assistant now, so every turn takes the tool-using path."""
-    return await process_assistant_turn(message, character)
+    return await process_assistant_turn(message, character, on_tool)
 
 
 async def shutdown_pipeline(timeout: float = 10.0) -> None:
