@@ -282,10 +282,17 @@ async def _bash(command: str) -> dict:
         await process.wait()
         return {"error": f"คำสั่งใช้เวลาเกิน {BASH_TIMEOUT_SECONDS} วินาที"}
     text = _redact(output.decode("utf-8", errors="replace"))
-    return {"exit_code": process.returncode,
-            "output": text[-BASH_OUTPUT_CHARS:],
-            "cwd": str(active_root().relative_to(ROOT)),
-            "truncated": len(text) > BASH_OUTPUT_CHARS}
+    result = {"exit_code": process.returncode,
+              "output": text[-BASH_OUTPUT_CHARS:],
+              "cwd": str(active_root().relative_to(ROOT)),
+              "truncated": len(text) > BASH_OUTPUT_CHARS}
+    if process.returncode < 0:
+        # A negative code means a signal ended the command, which looks exactly like an
+        # empty success otherwise: name it so the next attempt is a different one.
+        name = signal.Signals(-process.returncode).name
+        result["killed_by"] = name
+        result["output"] = (f"คำสั่งจบด้วยสัญญาณ {name}\n" + result["output"]).strip()
+    return result
 
 
 def _service_paths(name: str) -> tuple[Path, Path] | None:

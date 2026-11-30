@@ -179,3 +179,12 @@ class ShellBackgroundTests(unittest.IsolatedAsyncioTestCase):
         found = await assistant._bash("pgrep -f 'sleep 30' | head -1")
         self.assertTrue(found["output"].strip(), "the detached process did not survive")
         await assistant._bash("pkill -f 'sleep 30'")
+
+
+class ShellSignalTests(unittest.IsolatedAsyncioTestCase):
+    """A command that dies from a signal must not look like an empty success."""
+
+    async def test_the_signal_is_named_in_the_result(self):
+        result = await assistant._bash("kill -TERM $$")
+        self.assertEqual(result["killed_by"], "SIGTERM")
+        self.assertIn("SIGTERM", result["output"])
