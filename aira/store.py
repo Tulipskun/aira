@@ -149,6 +149,12 @@ class Store:
             depends_on TEXT,
             workspace TEXT
         )""")
+        task_columns = self._columns("tasks")
+        for name, ddl in (("priority", "INTEGER NOT NULL DEFAULT 3"), ("deadline", "TEXT"),
+                          ("depends_on", "TEXT"), ("workspace", "TEXT"),
+                          ("evidence", "TEXT"), ("owner_character", "TEXT")):
+            if name not in task_columns:
+                self.db.execute(f"ALTER TABLE tasks ADD COLUMN {name} {ddl}")
         # What the team learned about the project itself, kept across restarts.
         self.db.execute("""CREATE TABLE IF NOT EXISTS project_notes(
             id TEXT PRIMARY KEY,

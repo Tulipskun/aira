@@ -46,7 +46,7 @@ SESSION_TIMEOUT_SECONDS = 150.0
 SEND_TIMEOUT_SECONDS = 20.0
 # A model that cannot see its own service log will try twenty ways of reading it. The
 # cap ends the turn with what it has instead of burning the allowance on retries.
-MAX_TOOL_CALLS = 10
+MAX_TOOL_CALLS = 16
 MAX_TOOL_RESULT_CHARS = 3000
 READ_LIMIT_CHARS = 8000
 SEARCH_RESULT_LIMIT = 20
@@ -62,7 +62,8 @@ TOOL_INSTRUCTIONS = (
     "รันคำสั่งหรือเทสต์ด้วย bash, ค้นข้อมูลภายนอกด้วย web_search\n"
     "3. ตอบจากผลที่ได้จริง ไม่เดา ไม่แต่งเลขบรรทัด ไม่กุผลลัพธ์\n"
     "4. รายงานเป็นภาษาไทย กระชับ: ทำอะไรไป ผลเป็นอย่างไร ใส่โค้ดใน ``` เมื่อจำเป็น\n"
-    "5. ถ้าทำไม่ได้หรือไม่พบข้อมูล ให้บอกตรง ๆ พร้อมสิ่งที่ลองแล้ว\n"
+    "5. ถ้าทำไม่ได้หรือไม่พบข้อมูล ให้บอกตรง ๆ พร้อมสิ่งที่ลองแล้ว "
+    "ถ้าคำสั่งถูกปฏิเสธหรือเครื่องมือไม่มี ให้หยุดแล้วรายงานสาเหตุ ไม่ต้องลองซ้ำหลายวิธี\n"
     "\n"
     "สภาพแวดล้อม:\n"
     "- container ผู้ใช้ธรรมดา ไม่มี sudo ไม่มี systemd\n"
@@ -670,6 +671,10 @@ async def respond(question: str, session_key: str, character, channel=None,
         await assistant_token_budget.settle(reservation, sum(spent) or estimate)
         store.record_usage(character.id, config.assistant_model, sum(spent) or estimate)
     reply = " ".join(" ".join(text).split())
+    if not reply and calls >= MAX_TOOL_CALLS:
+        # Never leave the room silent after real work: say what happened instead.
+        reply = (f"ขอโทษค่ะ ฉันใช้เครื่องมือครบ {MAX_TOOL_CALLS} ครั้งแล้วแต่ยังไม่ได้คำตอบ "
+                 "ช่วยบอกให้แคบลงอีกครั้งได้ไหมคะ")
     log.info("Assistant reply: question_chars=%s tool_calls=%s reply_chars=%s input_tokens=%s",
              len(question), calls, len(reply), sum(spent) or estimate)
     return reply

@@ -213,7 +213,8 @@ class ToolCapTests(unittest.IsolatedAsyncioTestCase):
              patch("aira.assistant._tool_responses",
                    new=AsyncMock(return_value=[])):
             reply = await asyncio.wait_for(assistant.respond("hi", "group:1", writer()), timeout=5)
-        self.assertEqual(reply, "")
+        # the cap answers with a status instead of leaving the room silent
+        self.assertIn("ครบ", reply)
         self.assertEqual(session.sent, 3)
 
 
