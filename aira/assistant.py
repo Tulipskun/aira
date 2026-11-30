@@ -16,6 +16,7 @@ import re
 import sys
 import shutil
 import signal
+import tarfile
 import time
 import zipfile
 import uuid
@@ -110,7 +111,8 @@ DECLARATIONS = [
                     "required": ["path", "content"]}),
     types.FunctionDeclaration(
         name="unpack",
-        description="แตกไฟล์ zip/apk/jar ที่ผู้ใช้ส่งมา ลงโฟลเดอร์งานของตัวเอง (ไม่รันโค้ด)",
+        description=("แตกไฟล์ที่ผู้ใช้ส่งมา (zip, apk, jar, aab, docx/xlsx, tar, tar.gz, "
+                     "tar.bz2, tar.xz) ลงโฟลเดอร์งานของตัวเอง (ไม่รันโค้ด)"),
         parameters={"type": "object",
                     "properties": {"path": {"type": "string", "description": "ไฟล์ที่จะแตก"},
                                    "name": {"type": "string",
@@ -332,34 +334,85 @@ def _work_dir(name: str) -> Path:
     return target
 
 
+UNPACK_KINDS = (".zip", ".apk", ".jar", ".aab", ".aar", ".whl", ".docx", ".xlsx", ".pptx",
+                ".tar", ".gz", ".tgz", ".bz2", ".xz", ".tbz2", ".txz")
+# A symlink inside an archive is a way out of the work folder, so it is never written.
+SAFE_MEMBER = re.compile(r"^(?!/)(?!.*(?:^|/)\.\.(?:/|$))[^\x00]+$")
+
+
+def _member_target(destination: Path, member: str) -> Path | None:
+    """Where one archive member may be written, or None when it points outside."""
+    name = str(member).replace("\\", "/").lstrip("/")
+    if not SAFE_MEMBER.match(name):
+        return None
+    target = (destination / name).resolve()
+    if target != destination and destination.resolve() not in target.parents:
+        return None
+    return target
+
+
 def _unpack(path: str, name: str) -> dict:
-    """Extract an archive or package the person sent into a work folder of its own."""
+    """Extract a zip, apk, jar or tarball the person sent into a work folder of its own."""
     source = _safe_path(path)
     if source is None or not source.is_file():
         return {"error": "ไม่พบไฟล์นี้ในโปรเจกต์"}
+    suffix = source.suffix.lower()
+    if suffix not in UNPACK_KINDS:
+        return {"error": f"ยังแตกไฟล์ชนิด {suffix or '(ไม่มีนามสกุล)'} ไม่ได้ "
+                         "(รับ zip, apk, jar, aab, docx/xlsx, tar, tar.gz, tar.bz2, tar.xz)"}
     destination = _work_dir(name or source.stem)
+    extracted: list[str] = []
+    total = 0
     try:
-        with zipfile.ZipFile(source) as archive:
-            members = archive.infolist()
-            if len(members) > UNPACK_LIMIT_FILES:
-                return {"error": f"ไฟล์มีสมาชิกเกิน {UNPACK_LIMIT_FILES} รายการ"}
-            total = sum(item.file_size for item in members)
-            if total > UNPACK_LIMIT_BYTES:
-                return {"error": "ขนาดที่แตกออกมาใหญ่เกิน 64 MB"}
-            extracted: list[str] = []
-            for item in members:
-                target = (destination / item.filename).resolve()
-                if destination.resolve() not in target.parents:
-                    continue
-                if item.is_dir():
-                    target.mkdir(parents=True, exist_ok=True)
-                    continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with archive.open(item) as handle, target.open("wb") as out:
-                    shutil.copyfileobj(handle, out)
-                extracted.append(str(target.relative_to(ROOT)))
-    except zipfile.BadZipFile:
-        return {"error": "ไฟล์นี้ไม่ใช่ zip/apk ที่อ่านได้"}
+        if suffix in (".zip", ".apk", ".jar", ".aab", ".aar", ".whl", ".docx", ".xlsx", ".pptx"):
+            with zipfile.ZipFile(source) as archive:
+                members = archive.infolist()[:UNPACK_LIMIT_FILES + 1]
+                if len(members) > UNPACK_LIMIT_FILES:
+                    return {"error": f"ไฟล์มีสมาชิกเกิน {UNPACK_LIMIT_FILES} รายการ"}
+                for item in members:
+                    target = _member_target(destination, item.filename)
+                    if target is None:
+                        log.warning("Skipped archive member outside the work folder: %s",
+                                    item.filename)
+                        continue
+                    total += item.file_size
+                    if total > UNPACK_LIMIT_BYTES:
+                        return {"error": "ขนาดที่แตกออกมาใหญ่เกิน 64 MB"}
+                    if item.is_dir():
+                        target.mkdir(parents=True, exist_ok=True)
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with archive.open(item) as handle, target.open("wb") as out:
+                        shutil.copyfileobj(handle, out)
+                    extracted.append(str(target.relative_to(ROOT)))
+        else:
+            with tarfile.open(source) as archive:
+                members = archive.getmembers()[:UNPACK_LIMIT_FILES + 1]
+                if len(members) > UNPACK_LIMIT_FILES:
+                    return {"error": f"ไฟล์มีสมาชิกเกิน {UNPACK_LIMIT_FILES} รายการ"}
+                for item in members:
+                    if not (item.isfile() or item.isdir()):
+                        log.warning("Skipped archive member that is not a file: %s", item.name)
+                        continue
+                    target = _member_target(destination, item.name)
+                    if target is None:
+                        log.warning("Skipped archive member outside the work folder: %s", item.name)
+                        continue
+                    total += item.size
+                    if total > UNPACK_LIMIT_BYTES:
+                        return {"error": "ขนาดที่แตกออกมาใหญ่เกิน 64 MB"}
+                    if item.isdir():
+                        target.mkdir(parents=True, exist_ok=True)
+                        continue
+                    handle = archive.extractfile(item)
+                    if handle is None:
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with handle, target.open("wb") as out:
+                        shutil.copyfileobj(handle, out)
+                    extracted.append(str(target.relative_to(ROOT)))
+    except (zipfile.BadZipFile, tarfile.TarError):
+        return {"error": "ไฟล์นี้ไม่ใช่ไฟล์บีบอัดที่อ่านได้"}
     log.info("Unpacked %s into %s (%s files)", source.name, destination.name, len(extracted))
     return {"dir": str(destination.relative_to(ROOT)), "files": extracted[:200],
             "count": len(extracted), "total_bytes": total}

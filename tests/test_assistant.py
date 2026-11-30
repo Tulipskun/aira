@@ -419,3 +419,78 @@ class PackageToolTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(config, "answer_mode", "tools"):
             result = await assistant.run_tool("bash", {"command": "ls"}, "group:1", writer())
         self.assertIn("error", result)
+
+
+class BoundaryTests(unittest.IsolatedAsyncioTestCase):
+    """Nothing outside the allowed folders can be read, written or unpacked into."""
+
+    async def asyncSetUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        (self.root / ".aira/work").mkdir(parents=True)
+        (self.root / "ok.txt").write_text("fine", "utf-8")
+        self.patch = patch.object(assistant, "ROOT", self.root)
+        self.patch.start()
+        assistant.set_workspace(None)
+
+    async def asyncTearDown(self):
+        self.patch.stop()
+        assistant.set_workspace(None)
+        self.temp.cleanup()
+
+    def test_paths_outside_the_allowed_folders_are_refused(self):
+        for path in ("../../etc/passwd", "../outside.txt", ".aira/aira.db",
+                     ".aira/settings.json", ".aira", "..", ".git/config"):
+            self.assertIsNone(assistant._safe_path(path), path)
+
+    def test_only_work_outbox_and_inbox_under_aira_are_reachable(self):
+        self.assertIsNotNone(assistant._safe_path(".aira/work/x/y.txt"))
+        self.assertIsNotNone(assistant._safe_path(".aira/outbox/a.zip"))
+        self.assertIsNotNone(assistant._safe_path(".aira/inbox/a.zip"))
+        self.assertIsNone(assistant._safe_path(".aira/services/a.log"))
+
+    def test_a_zip_member_cannot_escape_the_work_folder(self):
+        import zipfile
+        package = self.root / "evil.zip"
+        with zipfile.ZipFile(package, "w") as archive:
+            archive.writestr("../escaped.txt", "nope")
+            archive.writestr("/etc/cron.d/escaped", "nope")
+            archive.writestr("good.txt", "yes")
+        result = assistant._unpack("evil.zip", "evil")
+        # ".." is dropped entirely; an absolute member is kept, but inside the work folder.
+        self.assertEqual(result["count"], 2)
+        self.assertTrue((self.root / ".aira/work/evil/good.txt").is_file())
+        self.assertTrue((self.root / ".aira/work/evil/etc/cron.d/escaped").is_file())
+        self.assertFalse((self.root / "escaped.txt").exists())
+        self.assertFalse(Path("/etc/cron.d/escaped").exists())
+
+    def test_a_tar_symlink_is_not_written(self):
+        import tarfile
+        package = self.root / "evil.tar.gz"
+        target = self.root / "secret.txt"
+        target.write_text("secret", "utf-8")
+        with tarfile.open(package, "w:gz") as archive:
+            link = tarfile.TarInfo("link.txt")
+            link.type = tarfile.SYMTYPE
+            link.linkname = str(target)
+            archive.addfile(link)
+            inside = tarfile.TarInfo("ok.txt")
+            inside.size = 2
+            import io
+            archive.addfile(inside, io.BytesIO(b"hi"))
+        result = assistant._unpack("evil.tar.gz", "tarball")
+        self.assertEqual(result["count"], 1)
+        self.assertFalse((self.root / ".aira/work/tarball/link.txt").exists())
+
+    def test_an_unsupported_archive_type_is_named(self):
+        package = self.root / "thing.rar"
+        package.write_bytes(b"Rar!\x1a\x07\x00")
+        result = assistant._unpack("thing.rar", "rar")
+        self.assertIn("error", result)
+        self.assertIn(".rar", result["error"])
+
+    def test_the_work_folders_are_the_only_writable_place_under_aira(self):
+        result = assistant._write_file(".aira/services/hack.log", "x")
+        self.assertIn("error", result)
+        written = assistant._write_file(".aira/work/note.txt", "ok")
+        self.assertEqual(written["path"], ".aira/work/note.txt")
