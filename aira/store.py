@@ -416,7 +416,7 @@ class Store:
     def recent_images(self, character_id: str, limit: int = 12) -> list[str]:
         rows = self.db.execute(
             """SELECT image FROM image_usage WHERE character_id=?
-               ORDER BY used_at DESC, id DESC LIMIT ?""", (character_id, limit)).fetchall()
+               ORDER BY used_at DESC, rowid DESC LIMIT ?""", (character_id, limit)).fetchall()
         return [row["image"] for row in rows]
 
     def save_message(self, role: str, text: str, timestamp: str, session_key: str,
