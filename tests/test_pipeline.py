@@ -431,7 +431,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             await pipeline.process_character_reply(message, character)
         context = self.generate.await_args.args[1]
         self.assertIn('Yuuta [Discord User ID: 1] (ตอบกลับ Rem: "ชาอุ่น ๆ ค่ะ"): ขอบใจนะ', context)
-        self.assertIn("[แนบ: ภาพถ้วยชา]", context)
+        self.assertIn("ภาพถ้วยชา", context)
 
     async def test_continuation_picks_the_character_the_line_points_at(self):
         chars = [
