@@ -563,7 +563,8 @@ async def process_character_reply(message: dict, character: Character, prepared_
         "color (สี HEX 6 หลักที่เข้าอารมณ์), select_image (ชื่อไฟล์ภาพสีหน้าจากรายการนี้ หรือ none), summary, memory, "
         "relationship, character_relationships, next_speaker_id และ rps (เฉพาะเมื่อเล่นเป่ายิ้งฉุบ) — "
         "ถ้าเลือกจะไม่พูดให้ reply เป็นสตริงว่าง",
-        "ภาพสีหน้าที่คุณใช้ได้ตอนนี้:\n" + _image_catalog_prompt(character.id),
+        "ภาพสีหน้าที่คุณใช้ได้ตอนนี้:\n"
+        + _image_catalog_prompt(character.id, tuple(store.recent_images(character.id))),
         "memory คือสิ่งที่คุณอยากจำเกี่ยวกับผู้ใช้คนนี้ และ summary คือสรุปสั้น ๆ ของเทิร์นนี้",
         "ถ้าผู้ใช้ยืนยันข้อเท็จจริงหรือบอกชื่อเรียกที่ยอมรับเอง เก็บใน add_facts และ add_nicknames (พร้อม owner_user_id) "
         "ได้ไม่เกิน 3 ข้อต่อเทิร์น ห้ามเดาหรือสันนิษฐาน",
@@ -659,11 +660,29 @@ async def process_character_reply(message: dict, character: Character, prepared_
     return {
         "character": character, "text": text, "summary": result.get("summary", ""),
         "mood": result.get("mood", ""), "color": result.get("color"),
-        "image": result.get("image", ""), "rps": result.get("rps"),
+        "image": _choose_frame(result.get("image", ""), character.id), "rps": result.get("rps"),
         "timestamp": reply_timestamp, "character_turn": character_turn,
         "next_speaker_id": result.get("next_speaker_id", ""),
         "session_key": base_session, "message_row_id": message_row_id,
     }
+
+
+def _choose_frame(value: str, character_id: str) -> str:
+    """The frame the model asked for, or the one that has gone unused the longest.
+
+    The same face came back turn after turn because nothing told the model what it had already
+    shown, and nothing replaced a pick that repeated.
+    """
+    recent = tuple(store.recent_images(character_id))
+    chosen = gemini._normalize_image(value, character_id)
+    if chosen and chosen not in recent:
+        store.remember_image(character_id, chosen)
+        return chosen
+    fresh = [name for name in gemini._image_names(character_id) if name not in recent]
+    if fresh:
+        store.remember_image(character_id, fresh[0])
+        return fresh[0]
+    return chosen
 
 
 def restate_history(history: list[dict], speakers: list[dict]) -> list[dict]:

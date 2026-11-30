@@ -299,11 +299,30 @@ def normalize_color(value) -> int | None:
     return None
 
 
-def _image_catalog_prompt(character_id: str | None = None) -> str:
-    # The file names carry the expression (isla_pout_cheek, rem_calm_06), so the list
-    # is sent as names only: the descriptions cost over a thousand tokens every turn
-    # and the model picks just as well from the name.
-    entries = [f"- {name}" for name in _image_names(character_id)]
+def _image_descriptions(character_id: str | None = None) -> dict[str, str]:
+    """What the manifest says each frame shows."""
+    manifest = _character_image_dir(character_id) / "manifest.json"
+    if not manifest.is_file():
+        return {}
+    try:
+        data = json.loads(manifest.read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {str(key): str(value) for key, value in data.items()} if isinstance(data, dict) else {}
+
+
+def _image_catalog_prompt(character_id: str | None = None,
+                          exclude: tuple[str, ...] = ()) -> str:
+    """The frames with what each one shows, minus those just used.
+
+    A list of file names gave the model only the word in the name to choose by, so a calm reply
+    kept landing on the same calm frame.
+    """
+    described = _image_descriptions(character_id)
+    names = [name for name in _image_names(character_id) if name not in exclude]
+    if not names:
+        names = _image_names(character_id)
+    entries = [f"- {name}: {described.get(name, '(ไม่มีคำอธิบาย)')}" for name in names]
     return "\n".join(entries) if entries else "(ไม่มีรูปภาพให้ใช้ — ส่ง none เสมอ)"
 
 

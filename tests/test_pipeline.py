@@ -589,3 +589,56 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FrameVarietyTests(unittest.IsolatedAsyncioTestCase):
+    """The catalogue says what each frame shows, and a frame is not repeated back to back."""
+
+    async def asyncSetUp(self):
+        import tempfile
+        from pathlib import Path
+        from aira.store import Store
+        from aira import gemini as gemini_module
+        self.gemini = gemini_module
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.temp.name) / "frames.db")
+        self.patches = [patch.object(pipeline, "store", self.store),
+                        patch.object(pipeline.character_store, "store", self.store,
+                                     create=True) if False else patch.object(pipeline, "store", self.store)]
+        self.patches[0].start()
+
+    async def asyncTearDown(self):
+        self.patches[0].stop()
+        self.store.close()
+        self.temp.cleanup()
+
+    def test_the_catalogue_carries_the_description_and_skips_used_frames(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / "isla"
+            folder.mkdir()
+            for name in ("a.jpg", "b.jpg", "c.jpg"):
+                (folder / name).write_bytes(b"x")
+            (folder / "manifest.json").write_text(
+                '{"a.jpg": "ยิ้มสงบ", "b.jpg": "โกรธ", "c.jpg": "ตกใจ"}', "utf-8")
+            with patch.object(self.gemini, "_character_image_dir", return_value=folder):
+                text = self.gemini._image_catalog_prompt("isla", ("a.jpg", "b.jpg"))
+        self.assertIn("c.jpg", text)
+        self.assertIn("ตกใจ", text)
+        self.assertNotIn("a.jpg", text)
+
+    def test_a_repeated_pick_becomes_the_longest_unused_frame(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / "isla"
+            folder.mkdir()
+            for name in ("a.jpg", "b.jpg", "c.jpg"):
+                (folder / name).write_bytes(b"x")
+            with patch.object(self.gemini, "_character_image_dir", return_value=folder):
+                self.store.remember_image("isla", "a.jpg")
+                chosen = pipeline._choose_frame("a.jpg", "isla")
+                self.assertNotEqual(chosen, "a.jpg")
+                self.assertIn(chosen, {"b.jpg", "c.jpg"})
+                self.assertEqual(self.store.recent_images("isla", 1), [chosen])
