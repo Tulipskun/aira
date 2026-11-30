@@ -602,13 +602,11 @@ class FrameVarietyTests(unittest.IsolatedAsyncioTestCase):
         self.gemini = gemini_module
         self.temp = tempfile.TemporaryDirectory()
         self.store = Store(Path(self.temp.name) / "frames.db")
-        self.patches = [patch.object(pipeline, "store", self.store),
-                        patch.object(pipeline.character_store, "store", self.store,
-                                     create=True) if False else patch.object(pipeline, "store", self.store)]
-        self.patches[0].start()
+        self.patch = patch.object(pipeline, "store", self.store)
+        self.patch.start()
 
     async def asyncTearDown(self):
-        self.patches[0].stop()
+        self.patch.stop()
         self.store.close()
         self.temp.cleanup()
 
