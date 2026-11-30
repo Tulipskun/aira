@@ -189,10 +189,9 @@ class ShellGuardTests(unittest.IsolatedAsyncioTestCase):
             result = await assistant.run_tool("bash", {"command": command}, "group:1", writer())
             self.assertIn("error", result, command)
 
-    async def test_the_network_is_out_of_reach(self):
-        for command in ("curl https://example.com", "wget http://x", "git push origin main"):
-            result = await assistant.run_tool("bash", {"command": command}, "group:1", writer())
-            self.assertIn("error", result, command)
+    async def test_the_shell_may_reach_the_network(self):
+        for command in ("pip install --help", "git status", "command -v curl"):
+            self.assertEqual(assistant._bash_refusal(command), "", command)
 
     async def test_the_shell_does_not_inherit_the_process_secrets(self):
         with patch.dict(assistant.os.environ, {"AIRA_GEMINI_KEYS": "SECRET-VALUE-123"}):

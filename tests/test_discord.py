@@ -254,10 +254,26 @@ class CharacterTurnTests(unittest.IsolatedAsyncioTestCase):
     def _turn(self, colour="9B7BE8"):
         channel = MagicMock(spec=discord.TextChannel)
         sent = SimpleNamespace(id=555, edit=AsyncMock())
-        webhook = SimpleNamespace(send=AsyncMock(return_value=sent), edit_message=AsyncMock(return_value=sent))
+        webhook = SimpleNamespace(send=AsyncMock(return_value=sent), edit_message=AsyncMock(return_value=sent),
+                                  delete_message=AsyncMock())
         isla = Character("isla", "Isla", ("Isla",), Path("isla.md"), "UX/UI", int(colour, 16), True, True)
         turn = discord_app.CharacterTurn(channel, isla, AsyncMock(return_value=webhook))
         return turn, isla, channel, webhook, sent
+
+    async def test_the_turn_says_it_is_thinking_before_any_tool(self):
+        turn, isla, channel, webhook, sent = self._turn()
+        await turn.start()
+        first = webhook.send.await_args.kwargs["embed"]
+        self.assertEqual(first.description, discord_app.CharacterTurn.THINKING)
+        self.assertEqual(first.colour.value, isla.color)
+        await turn.start()
+        self.assertEqual(webhook.send.await_count, 1)
+
+    async def test_a_silent_turn_takes_the_placeholder_back(self):
+        turn, isla, channel, webhook, sent = self._turn()
+        await turn.start()
+        await turn.discard()
+        webhook.delete_message.assert_awaited_once_with(555)
 
     async def test_the_work_log_opens_one_message_and_is_edited_after(self):
         turn, isla, channel, webhook, sent = self._turn()
@@ -330,7 +346,9 @@ class BatchPipelineTests(unittest.IsolatedAsyncioTestCase):
              patch.object(bot, "_mark_batch", new=AsyncMock()):
             await bot._process_batch(batch)
         webhook.send.assert_awaited_once()
-        embed = webhook.send.await_args.kwargs["embed"]
+        self.assertEqual(webhook.send.await_args.kwargs["embed"].description,
+                         discord_app.CharacterTurn.THINKING)
+        embed = webhook.edit_message.await_args.kwargs["embed"]
         self.assertEqual(embed.description, "ได้เลย")
         self.assertEqual(embed.colour.value, character.color)
         channel.send.assert_not_awaited()
@@ -379,10 +397,11 @@ class HandoffChainTests(unittest.IsolatedAsyncioTestCase):
              patch.object(bot, "_mark_batch", new=AsyncMock()):
             await bot._process_batch(batch)
         self.assertEqual(decider.await_count, 2)
-        self.assertEqual(webhook.send.await_count, 2)
-        self.assertEqual([call.kwargs["embed"].description for call in webhook.send.await_args_list],
+        # one thinking card per speaker, then their answer edits that card
+        self.assertEqual([call.kwargs["username"] for call in webhook.send.await_args_list],
+                         ["Gemini-chan", "Origami"])
+        self.assertEqual([call.kwargs["embed"].description for call in webhook.edit_message.await_args_list],
                          ["เขียนเสร็จแล้ว", "เจอจุดเสี่ยงหนึ่งจุด"])
-        self.assertEqual(webhook.send.await_args_list[1].kwargs["username"], "Origami")
-        self.assertEqual(webhook.send.await_args_list[1].kwargs["embed"].colour.value,
+        self.assertEqual(webhook.edit_message.await_args_list[1].kwargs["embed"].colour.value,
                          reviewer.color)
         await bot.close()

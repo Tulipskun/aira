@@ -162,6 +162,7 @@ class CharacterTurn:
     """
 
     LIMIT = 12
+    THINKING = "💭 กำลังคิด…"
 
     def __init__(self, channel, character, webhook_factory, fallback_text: str = "กำลังทำงาน"):
         self.channel = channel
@@ -172,6 +173,13 @@ class CharacterTurn:
         self.webhook = None
         self._lock = asyncio.Lock()
         self.fallback_text = fallback_text
+
+    async def start(self) -> None:
+        """Show that the turn has begun, so a slow answer is not a silent room."""
+        async with self._lock:
+            if self.message is not None:
+                return
+            await self._write(make_embed(self.THINKING, color=self.character.color))
 
     async def note(self, character, call: str) -> None:
         if character.id != self.character.id:
@@ -185,6 +193,18 @@ class CharacterTurn:
     async def finish(self, text: str) -> discord.WebhookMessage:
         embed = make_embed(text, color=self.character.color)
         return await self._write(embed)
+
+    async def discard(self) -> None:
+        """Nothing to say after all: take the placeholder back out of the room."""
+        if self.message is None:
+            return
+        try:
+            if self.webhook is not None:
+                await self.webhook.delete_message(int(self.message.id))
+        except discord.HTTPException:
+            log.debug("Could not remove the thinking message", exc_info=True)
+        finally:
+            self.message = None
 
     async def _write(self, embed: discord.Embed) -> discord.WebhookMessage:
         if self.webhook is None:
@@ -630,11 +650,13 @@ class AiraBot(commands.Bot):
                     log.info("Generating character reply: message=%s character=%s", batch_id, character.id)
                     # One assistant answers the whole thing: the team does not talk to itself.
                     turn = CharacterTurn(channel, character, self._character_webhook)
+                    await turn.start()
                     response = await process_character_reply(
                         incoming, character, prepared, input_saved=True, superseded=superseded,
                         on_tool=turn.note,
                     )
                     if not response["text"]:
+                        await turn.discard()
                         log.info("Character chose silence: message=%s character=%s", batch_id, character.id)
                         continue
                     response["character"] = character
@@ -673,6 +695,7 @@ class AiraBot(commands.Bot):
                         "discord_message_id": previous.get("discord_message_id"),
                     }
                     card = CharacterTurn(channel, nxt, self._character_webhook)
+                    await card.start()
                     try:
                         response = await process_character_reply(
                             handoff_turn, nxt, prepared, input_saved=True, superseded=superseded,
@@ -682,6 +705,7 @@ class AiraBot(commands.Bot):
                         log.exception("Handoff turn failed: character=%s", nxt.id)
                         break
                     if not response["text"]:
+                        await card.discard()
                         log.info("Handoff stayed silent: character=%s", nxt.id)
                         break
                     response["character"] = nxt

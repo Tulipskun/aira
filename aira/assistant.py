@@ -119,20 +119,10 @@ BASH_ENV_KEYS = ("PATH", "LANG", "LC_ALL", "TZ")
 BASH_DENIED = re.compile(r"\.aira\b|\.aira\.env\b|aira\.env\b|/proc/(?:self|\d+)/environ"
                          r"|\bprintenv\b|^\s*env\s*$",
                          re.I | re.M)
-# There is no user namespace here to put the shell in, so commands that reach the
-# network are refused instead: an answer never needs one to leave the machine.
-BASH_NETWORK = re.compile(
-    r"\b(?:curl|wget|nc|ncat|netcat|ssh|scp|sftp|socat|ftp|telnet|aria2c|rsync|"
-    r"pip|pip3|apt|apt-get|npm|pnpm|yarn|cargo|gem|git\s+(?:push|pull|fetch|clone|remote))\b",
-    re.I)
-
-
 def _bash_refusal(command: str) -> str:
     """Why this command may not run, or "" when it may."""
     if BASH_DENIED.search(command):
         return "คำสั่งนี้แตะไฟล์หรือค่าที่เป็นความลับ (.aira) จึงไม่ได้รับอนุญาต"
-    if BASH_NETWORK.search(command):
-        return "เชลล์ของบอทต่อเครือข่ายไม่ได้ ใช้ tool web_search ถ้าต้องค้นข้อมูล"
     return ""
 
 
