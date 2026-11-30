@@ -470,11 +470,21 @@ async def process_character_reply(message: dict, character: Character, prepared_
             "ไม่จำเป็นต้องยืดบทสนทนา และสามารถเลือกจบได้",
         ])
     else:
-        context_lines.extend([
-            f"ผู้ส่งข้อความ: {owner_name} [Discord User ID: {user_id}]",
-            f"ข้อความจาก {owner_name}: {message.get('text') or '(ไม่มีข้อความแนบมา)'}",
-            f"ข้อมูลไฟล์แนบ: {media.summary}",
-        ])
+        # Which message this one answers belongs with the message itself, otherwise the reply
+        # arrow the room shows is invisible to the model.
+        reply_note = _reply_note(
+            {"reply_to_message_id": message.get("reply_to_message_id")}, history_index,
+            lambda row: _row_label(row, character_names))
+        if reply_note:
+            context_lines.append(
+                f"ผู้ส่งข้อความ: {owner_name} [Discord User ID: {user_id}]{reply_note}: "
+                f"{message.get('text') or '(ไม่มีข้อความแนบมา)'}")
+        else:
+            context_lines.extend([
+                f"ผู้ส่งข้อความ: {owner_name} [Discord User ID: {user_id}]",
+                f"ข้อความจาก {owner_name}: {message.get('text') or '(ไม่มีข้อความแนบมา)'}",
+            ])
+        context_lines.append(f"ข้อมูลไฟล์แนบ: {media.summary}")
     if history_lines:
         context_lines.insert(0, "ประวัติบทสนทนา:\n" + "\n".join(history_lines))
     context_lines.extend([
