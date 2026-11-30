@@ -284,7 +284,7 @@ def _recent_lines(session_key: str) -> list[str]:
     full transcript stays out: handed thirty lines, a model answers them instead of the
     request. Older lines can be read from the database when they matter.
     """
-    rows = store.get_history(RECENT_LINES + 1, session_key)[-RECENT_LINES:]
+    rows = room_history(session_key)[-RECENT_LINES:]
     lines = []
     for row in rows:
         text = " ".join(str(row.get("text") or "").split())[:RECENT_LINE_CHARS]
@@ -392,7 +392,8 @@ async def process_assistant_turn(message: dict, character: Character,
 
     base_session = str(message["session_key"])
     empty = {"character": character, "text": "", "message_row_id": None,
-             "character_turn": False, "next_speaker_id": ""}
+             "character_turn": False, "next_speaker_id": "", "mood": "",
+             "color": None, "image": ""}
     if message.get("ambient") or (message.get("character_turn") and not message.get("handoff")):
         log.info("Assistant stays out of this turn: character=%s source=%s", character.id,
                  "handoff" if message.get("handoff") else "not a person")
@@ -415,11 +416,14 @@ async def process_assistant_turn(message: dict, character: Character,
         return empty
     if not reply:
         return empty
+    emotion = await gemini.describe_emotion(reply, character.id)
     row_id = store.save_message(
         "model", reply, utc_now(), base_session, None, character.name, None, None,
         character.id, reply_to_message_id=str(message.get("discord_message_id") or "") or None,
     )
-    return {**empty, "text": reply, "message_row_id": row_id, "tools": tools_used}
+    return {**empty, "text": reply, "message_row_id": row_id, "tools": tools_used,
+            "mood": emotion.get("mood", ""), "color": emotion.get("color"),
+            "image": emotion.get("image", "")}
 
 
 async def process_character_reply(message: dict, character: Character, prepared_media=None,

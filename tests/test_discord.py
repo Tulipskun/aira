@@ -407,3 +407,51 @@ class HandoffChainTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(webhook.edit_message.await_args_list[1].kwargs["embed"].colour.value,
                          reviewer.color)
         await bot.close()
+
+
+class AvatarTests(unittest.IsolatedAsyncioTestCase):
+    """Each character shows its own face on its webhook."""
+
+    async def test_the_webhook_takes_the_character_avatar(self):
+        bot = AiraBot()
+        parent = MagicMock(spec=discord.TextChannel)
+        parent.id = 5
+        parent.guild.me = SimpleNamespace(id=1)
+        parent.permissions_for = MagicMock(return_value=SimpleNamespace(manage_webhooks=True))
+        webhook = SimpleNamespace(id=9, send=AsyncMock(), edit_message=AsyncMock(),
+                                  edit=AsyncMock(return_value=SimpleNamespace(id=9)))
+        parent.webhooks = AsyncMock(return_value=[])
+        parent.create_webhook = AsyncMock(return_value=webhook)
+        character = Character("isla", "Isla", ("Isla",), Path("isla.md"), "UX", 0xC7A8E8,
+                              "https://example.test/isla/isla_calm_03.jpg", True, True)
+        response = SimpleNamespace(status=200, headers={"Content-Type": "image/jpeg"},
+                                   read=AsyncMock(return_value=b"jpeg-bytes"),
+                                   raise_for_status=MagicMock())
+
+        class ResponseContext:
+            async def __aenter__(self_inner):
+                return response
+
+            async def __aexit__(self_inner, *_exc):
+                return False
+
+        session = SimpleNamespace(get=MagicMock(return_value=ResponseContext()))
+        class SessionContext:
+            async def __aenter__(self_inner):
+                return session
+
+            async def __aexit__(self_inner, *_exc):
+                return False
+
+        session_context = SessionContext()
+        with patch.object(discord_app.aiohttp, "ClientSession",
+                          MagicMock(return_value=session_context)), \
+             patch.object(discord_app, "CHARACTER_WEBHOOKS", {}), \
+             patch.object(discord_app, "CHARACTER_WEBHOOK_AVATARS", set()), \
+             patch.object(AiraBot, "user", new_callable=PropertyMock,
+                          return_value=SimpleNamespace(id=1)):
+            result = await bot._character_webhook(parent, character)
+        webhook.edit.assert_awaited_once()
+        self.assertEqual(webhook.edit.await_args.kwargs["avatar"], b"jpeg-bytes")
+        self.assertEqual(result.id, 9)
+        await bot.close()

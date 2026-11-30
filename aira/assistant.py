@@ -88,6 +88,18 @@ DECLARATIONS = [
                     "properties": {"command": {"type": "string", "description": "คำสั่งที่ต้องการรัน"}},
                     "required": ["command"]}),
     types.FunctionDeclaration(
+        name="remember",
+        description="จำข้อเท็จจริงหรือข้อสรุปไว้ใช้ครั้งต่อไป",
+        parameters={"type": "object",
+                    "properties": {"note": {"type": "string", "description": "สิ่งที่ต้องจำ"}},
+                    "required": ["note"]}),
+    types.FunctionDeclaration(
+        name="recall",
+        description="ค้นความทรงจำระยะยาวของตัวเองจากสิ่งที่เคยจำไว้",
+        parameters={"type": "object",
+                    "properties": {"query": {"type": "string", "description": "เรื่องที่อยากนึกออก"}},
+                    "required": ["query"]}),
+    types.FunctionDeclaration(
         name="web_search",
         description="ค้นข้อมูลบนเว็บผ่าน Google Search",
         parameters={"type": "object",
@@ -217,6 +229,33 @@ def _tail(log_file: Path, limit: int = 1200) -> str:
     return _redact(text[-limit:])
 
 
+def note_session(character) -> str:
+    """Each assistant keeps its own notes; one's memory is not another's."""
+    return f"assistant:{character.id}:notes"
+
+
+async def _remember(note: str, session_key: str, character) -> dict:
+    text = " ".join(str(note or "").split())[:500]
+    if not text:
+        return {"error": "ไม่มีอะไรจะจำ"}
+    from .memory import embed
+    vector = await embed(text, "document")
+    note_id = uuid.uuid4().hex
+    store.save_note(note_id, text, vector, utc_now(), note_session(character),
+                    metadata=json.dumps({"from": session_key}, ensure_ascii=False))
+    return {"remembered": text}
+
+
+async def _recall(query: str, character) -> dict:
+    from .memory import embed, search_memories_by_vector
+    text = str(query or "").strip()
+    if not text:
+        return {"error": "ไม่มีคำค้น"}
+    vector = await embed(text, "query")
+    found = search_memories_by_vector(vector, note_session(character), 5, 0.4)
+    return {"notes": [item["text"] for item in found] or ["ยังไม่มีความทรงจำเรื่องนี้"]}
+
+
 async def _web_search(query: str) -> dict:
     """Search with the grounded native-audio model and keep everything it says.
 
@@ -304,6 +343,10 @@ async def run_tool(name: str, arguments: dict, session_key: str, character, chan
         return await _bash(arguments.get("command", ""))
     if name == "web_search":
         return await _web_search(arguments.get("query", ""))
+    if name == "remember":
+        return await _remember(arguments.get("note", ""), session_key, character)
+    if name == "recall":
+        return await _recall(arguments.get("query", ""), character)
     return {"error": f"ไม่รู้จัก tool {name}"}
 
 

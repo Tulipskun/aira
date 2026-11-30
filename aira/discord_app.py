@@ -56,6 +56,7 @@ def _quiet_minutes(timestamp: str) -> float | None:
     return (datetime.now(ZoneInfo("UTC")) - moment).total_seconds() / 60
 DISCORD_CONFIG = ROOT / ".aira" / "discord-config.json"
 CHARACTER_WEBHOOKS: dict[tuple[int, str], discord.Webhook] = {}
+CHARACTER_WEBHOOK_AVATARS: set[tuple[int, str]] = set()
 # A person sees where their message stands: waiting its turn, then being worked on.
 QUEUE_WAITING = "⏳"
 QUEUE_WORKING = "✅"
@@ -192,9 +193,18 @@ class CharacterTurn:
                                color=self.character.color)
             await self._write(embed)
 
-    async def finish(self, text: str) -> discord.WebhookMessage:
-        embed = make_embed(text, color=self.character.color)
-        return await self._write(embed)
+    async def finish(self, text: str, mood: str = "", color: int | None = None,
+                     image: str = "") -> discord.WebhookMessage:
+        embed = make_embed(text, color=color if color is not None else self.character.color)
+        if mood:
+            embed.set_footer(text=f"อารมณ์: {mood[:60]}")
+        file = None
+        if image:
+            path = config.images_dir / self.character.id / Path(image).name
+            if path.is_file():
+                file = discord.File(path, filename=path.name)
+                embed.set_image(url=f"attachment://{path.name}")
+        return await self._write(embed, file)
 
     async def discard(self) -> None:
         """Nothing to say after all: take the placeholder back out of the room."""
@@ -208,18 +218,24 @@ class CharacterTurn:
         finally:
             self.message = None
 
-    async def _write(self, embed: discord.Embed) -> discord.WebhookMessage:
+    async def _write(self, embed: discord.Embed,
+                     file: discord.File | None = None) -> discord.WebhookMessage:
         if self.webhook is None:
             self.webhook = await self.webhook_factory(self.channel, self.character)
         if self.message is None:
             send_kwargs = {"username": self.character.name, "wait": True, "embed": embed}
             if isinstance(self.channel, discord.Thread):
                 send_kwargs["thread"] = self.channel
+            if file is not None:
+                send_kwargs["file"] = file
             self.message = await self.webhook.send(**send_kwargs)
             if self.message is None:
                 raise RuntimeError(f"Discord did not return the sent message for {self.character.id}")
             return self.message
-        self.message = await self.webhook.edit_message(int(self.message.id), embed=embed)
+        edit_kwargs = {"embed": embed}
+        if file is not None:
+            edit_kwargs["attachments"] = [file]
+        self.message = await self.webhook.edit_message(int(self.message.id), **edit_kwargs)
         return self.message
 
 
@@ -536,6 +552,27 @@ class AiraBot(commands.Bot):
                         and item.user.id == self.user.id), None)
         if webhook is None:
             webhook = await parent.create_webhook(name=hook_name, reason="Separate Aira character identities")
+        if character.avatar_url and cache_key not in CHARACTER_WEBHOOK_AVATARS:
+            try:
+                timeout = aiohttp.ClientTimeout(total=12, connect=5)
+                async with aiohttp.ClientSession(timeout=timeout) as session:
+                    async with session.get(character.avatar_url, allow_redirects=True) as response:
+                        response.raise_for_status()
+                        content_type = response.headers.get("Content-Type", "").split(";", 1)[0].lower()
+                        if not content_type.startswith("image/"):
+                            raise ValueError(f"avatar URL returned {content_type}")
+                        avatar_bytes = await response.read()
+                if not avatar_bytes or len(avatar_bytes) > 8 * 1024 * 1024:
+                    raise ValueError("avatar image is empty or over 8 MiB")
+                updated = await webhook.edit(avatar=avatar_bytes,
+                                             reason=f"Set {character.id} character avatar")
+                if updated is not None:
+                    webhook = updated
+                CHARACTER_WEBHOOK_AVATARS.add(cache_key)
+                log.info("Character webhook avatar updated: channel=%s character=%s bytes=%s",
+                         parent.id, character.id, len(avatar_bytes))
+            except Exception:
+                log.exception("Could not set the webhook avatar: character=%s", character.id)
         CHARACTER_WEBHOOKS[cache_key] = webhook
         return webhook
 
@@ -598,7 +635,8 @@ class AiraBot(commands.Bot):
     async def _deliver_turn(self, channel, character, turn: CharacterTurn, response: dict,
                             last: dict, batch_id: str):
         """Send the answer, editing the work log the turn already posted when it exists."""
-        sent = await turn.finish(response["text"])
+        sent = await turn.finish(response["text"], response.get("mood", ""),
+                                 response.get("color"), response.get("image", ""))
         if response.get("message_row_id"):
             store.set_discord_message_id(int(response["message_row_id"]), str(sent.id))
         log.info("Discord webhook send succeeded: message=%s channel=%s character=%s sent_message=%s "

@@ -540,6 +540,102 @@ def _salvage_reply(raw: str) -> str:
         return match.group(1).strip()
 
 
+NAMED_COLORS = {
+    "red": "ED4245", "blue": "3498DB", "green": "57F287", "yellow": "FEE75C",
+    "pink": "E91E63", "purple": "9B59B6", "orange": "E67E22", "white": "FFFFFF",
+    "black": "000000", "grey": "95A5A6", "gray": "95A5A6", "cyan": "1ABC9C",
+    "teal": "11806A", "gold": "F1C40F", "navy": "34495E",
+    "แดง": "ED4245", "ชมพู": "E91E63", "ม่วง": "9B59B6", "ฟ้า": "3498DB",
+    "น้ำเงิน": "34495E", "เขียว": "1F8B4C", "เหลือง": "F1C40F", "ส้ม": "E67E22",
+    "ขาว": "FFFFFF", "ดำ": "2C2F33", "เทา": "95A5A6", "คราม": "206694",
+}
+
+
+def normalize_color(value) -> int | None:
+    """A colour the model named, turned into the integer Discord wants."""
+    if isinstance(value, int) and 0 <= value <= 0xFFFFFF:
+        return value
+    if not isinstance(value, str):
+        return None
+    raw = value.strip().lower()
+    if not raw:
+        return None
+    named = NAMED_COLORS.get(raw.lstrip("#"))
+    if named:
+        return int(named, 16)
+    raw = raw.removeprefix("#").removeprefix("0x")
+    if len(raw) == 3 and all(ch in "0123456789abcdef" for ch in raw):
+        raw = "".join(ch * 2 for ch in raw)
+    if len(raw) == 6 and all(ch in "0123456789abcdef" for ch in raw):
+        return int(raw, 16)
+    return None
+
+
+def _character_image_dir(character_id: str | None) -> Path:
+    return config.images_dir / (character_id or "isla")
+
+
+def _image_names(character_id: str | None = None) -> list[str]:
+    directory = _character_image_dir(character_id)
+    if not directory.is_dir():
+        return []
+    return sorted(path.name for path in directory.iterdir()
+                  if path.is_file() and path.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp", ".gif"})
+
+
+def _normalize_image(value: str | None, character_id: str | None = None) -> str:
+    if not value or value.strip().lower() in {"none", "no_image", "null"}:
+        return ""
+    value = Path(value.strip()).name
+    return value if value in _image_names(character_id) else ""
+
+
+def _image_catalog_prompt(character_id: str | None = None) -> str:
+    entries = [f"- {name}" for name in _image_names(character_id)]
+    return "\n".join(entries) if entries else "(ไม่มีรูปภาพให้ใช้ — ส่ง none เสมอ)"
+
+
+EMOTION_INSTRUCTION = (
+    "อ่านข้อความของตัวละครนี้แล้วบอกอารมณ์ที่สื่อออกมา และเลือกภาพสีหน้าที่เข้าที่สุด\n"
+    "ตอบ JSON เท่านั้น: {\"mood\": \"อารมณ์สั้น ๆ ภาษาไทย 1-3 คำ\", "
+    "\"color\": \"สี HEX 6 หลักที่เข้ากับอารมณ์\", \"image\": \"ชื่อไฟล์จากรายการ หรือ none\"}\n"
+)
+
+
+async def describe_emotion(text: str, character_id: str, model: str | None = None) -> dict:
+    """What a reply feels like, read off the reply itself.
+
+    The Live model answers with speech, not with fields, so the emotion and the frame are
+    chosen afterwards by a small text model from the same catalogue the cast used before.
+    """
+    spoken = str(text or "").strip()
+    if not spoken:
+        return {"mood": "", "color": None, "image": ""}
+    catalog = _image_catalog_prompt(character_id)
+    client = _live_client("gemini1")
+    prompt = "\n".join([
+        EMOTION_INSTRUCTION,
+        "ภาพที่ใช้ได้:\n" + catalog,
+        "ข้อความ:\n" + spoken[:1500],
+    ])
+    try:
+        response = await asyncio.wait_for(
+            client.aio.models.generate_content(
+                model=model or config.emotion_model,
+                contents=prompt,
+                config=types.GenerateContentConfig(response_mime_type="application/json")),
+            timeout=20.0)
+        parsed = _extract_object(response.text or "") or {}
+    except Exception:
+        log.warning("Emotion read failed; the character keeps its own colour", exc_info=True)
+        return {"mood": "", "color": None, "image": ""}
+    return {
+        "mood": str(parsed.get("mood") or "").strip()[:60],
+        "color": normalize_color(parsed.get("color")),
+        "image": _normalize_image(str(parsed.get("image") or ""), character_id),
+    }
+
+
 async def generate_json(stage: str, prompt: str, system_instruction: str,
                         media_parts: list[dict] | None = None, schema: dict | None = None,
                         debug_context: dict | None = None, attempts: int = 2,

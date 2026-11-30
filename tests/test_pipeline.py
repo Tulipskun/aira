@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from aira import pipeline
@@ -115,13 +116,17 @@ class AssistantTurnTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows[-1]["text"], "เทสต์ผ่านแล้ว 185 ตัว")
         self.assertEqual(rows[-1]["character_id"], "gemini-chan")
 
-    async def test_the_answer_says_nothing_about_mood_or_pictures(self):
-        with patch("aira.assistant.respond", new=AsyncMock(return_value="ok")):
+    async def test_the_answer_carries_the_mood_the_emotion_model_read(self):
+        with patch("aira.assistant.respond", new=AsyncMock(return_value="ok")), \
+             patch.object(pipeline.gemini, "describe_emotion",
+                          new=AsyncMock(return_value={"mood": "พอใจ", "color": 0x9B7BE8,
+                                                      "image": "gemini-chan_02.png"})):
             response = await pipeline.process_assistant_turn(
                 {"text": "hi", "session_key": "group:1", "user_id": "1", "user": "Alice"}, team()[2])
         self.assertEqual(response["text"], "ok")
-        for key in ("mood", "color", "image", "rps"):
-            self.assertNotIn(key, response)
+        self.assertEqual(response["mood"], "พอใจ")
+        self.assertEqual(response["color"], 0x9B7BE8)
+        self.assertEqual(response["image"], "gemini-chan_02.png")
 
     async def test_only_a_short_tail_reaches_the_assistant(self):
         character = team()[0]
@@ -318,3 +323,37 @@ class HandoffInputTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("เพิ่ม endpoint /ping", captured["shared"])
         self.assertIn("เขียน endpoint เสร็จแล้ว", captured["shared"])
         self.assertNotIn("ห้องคุยกันล่าสุด", captured["shared"])
+
+
+class EmotionTests(unittest.IsolatedAsyncioTestCase):
+    """The reply's mood and frame come from the reply itself."""
+
+    async def test_a_reply_is_read_for_its_mood_and_frame(self):
+        from aira import gemini
+        answer = '{"mood":"ตื่นเต้น","color":"#9B7BE8","image":"gemini-chan_02.png"}'
+
+        class FakeModels:
+            async def generate_content(self, **_kwargs):
+                return SimpleNamespace(text=answer)
+
+        client = SimpleNamespace(aio=SimpleNamespace(models=FakeModels()))
+        with patch.object(gemini, "_live_client", return_value=client), \
+             patch.object(gemini, "_image_names",
+                          return_value=["gemini-chan_01.png", "gemini-chan_02.png"]):
+            emotion = await gemini.describe_emotion("เจอแล้ว!", "gemini-chan")
+        self.assertEqual(emotion["mood"], "ตื่นเต้น")
+        self.assertEqual(emotion["color"], 0x9B7BE8)
+        self.assertEqual(emotion["image"], "gemini-chan_02.png")
+
+    async def test_a_frame_outside_the_catalogue_is_dropped(self):
+        from aira import gemini
+
+        class FakeModels:
+            async def generate_content(self, **_kwargs):
+                return SimpleNamespace(text='{"mood":"เฉย","color":"#ffffff","image":"nope.png"}')
+
+        client = SimpleNamespace(aio=SimpleNamespace(models=FakeModels()))
+        with patch.object(gemini, "_live_client", return_value=client), \
+             patch.object(gemini, "_image_names", return_value=["x.png"]):
+            emotion = await gemini.describe_emotion("ok", "isla")
+        self.assertEqual(emotion["image"], "")

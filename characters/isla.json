@@ -9,5 +9,6 @@
   "color": "#C7A8E8",
   "promptFile": "prompts/isla.md",
   "enabled": true,
-  "assistant": true
+  "assistant": true,
+  "avatarFile": "isla_calm_03.jpg"
 }

@@ -15,5 +15,6 @@
   "color": "#9B7BE8",
   "promptFile": "prompts/gemini-chan.md",
   "enabled": true,
-  "assistant": true
+  "assistant": true,
+  "avatarFile": "gemini-chan_01.png"
 }

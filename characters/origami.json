@@ -10,5 +10,6 @@
   "color": "#BFC7D1",
   "promptFile": "prompts/origami.md",
   "enabled": true,
-  "assistant": true
+  "assistant": true,
+  "avatarFile": "origami_calm_102.jpg"
 }
