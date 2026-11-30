@@ -21,6 +21,9 @@ PATTERN='^\.venv/bin/python( -u)? main\.py$'
 STRAY='main\.py$'
 OFFSET_FILE="${AIRA_LOG:-/root/aira-live.log}.offset"
 DRAIN_SECONDS="${AIRA_DRAIN_SECONDS:-60}"
+# Optional: a file outside the repository that exports the keys for this process only.
+# Nothing is written there by this script; it only reads it when it exists.
+ENV_FILE="${AIRA_ENV_FILE:-$HOME/.aira.env}"
 
 cd "$APP_DIR"
 
@@ -58,9 +61,24 @@ kill_strays() {
   fi
 }
 
+load_env_file() {
+  [ -f "$ENV_FILE" ] || return 0
+  local mode
+  mode="$(stat -c '%a' "$ENV_FILE" 2>/dev/null || echo '')"
+  case "$mode" in
+    600|400) ;;
+    *) echo "warning: $ENV_FILE is $mode; secrets should be 600" >&2 ;;
+  esac
+  set -a
+  # shellcheck disable=SC1090
+  . "$ENV_FILE"
+  set +a
+}
+
 start() {
   local pid
   kill_strays || return 1
+  load_env_file
   pid="$(app_pid)"
   if [ -n "$pid" ]; then
     echo "already running (pid $pid)"
@@ -123,6 +141,8 @@ keycheck() {
   local source="file"
   if [ -n "${AIRA_GEMINI_KEYS:-}${AIRA_GEMINI1_KEYS:-}${GEMINI_API_KEY:-}" ]; then
     source="env"
+  elif [ -f "$ENV_FILE" ] && grep -qE 'AIRA_GEMINI_KEYS|AIRA_GEMINI1_KEYS|GEMINI_API_KEY' "$ENV_FILE" 2>/dev/null; then
+    source="env ($ENV_FILE)"
   fi
   if [ "$source" = "file" ] && ! grep -q "ApiKeys" .aira/settings.json 2>/dev/null; then
     source="missing"

@@ -116,7 +116,8 @@ REDACTED = "[ตัดออก: ข้อมูลลับ]"
 # `echo $VAR` away otherwise.
 BASH_ENV_KEYS = ("PATH", "LANG", "LC_ALL", "TZ")
 # Secrets live under .aira and in the environment, so the shell may not touch either.
-BASH_DENIED = re.compile(r"\.aira\b|/proc/(?:self|\d+)/environ|\bprintenv\b|^\s*env\s*$",
+BASH_DENIED = re.compile(r"\.aira\b|\.aira\.env\b|aira\.env\b|/proc/(?:self|\d+)/environ"
+                         r"|\bprintenv\b|^\s*env\s*$",
                          re.I | re.M)
 # There is no user namespace here to put the shell in, so commands that reach the
 # network are refused instead: an answer never needs one to leave the machine.
