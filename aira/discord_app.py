@@ -704,12 +704,14 @@ class AiraBot(commands.Bot):
             work,
             "บทสนทนาล่าสุด:",
             history[-1500:] or "(ยังไม่มี)",
-            "หลักการ: เริ่มพูดเมื่อมีงานค้างที่ควรทำต่อ หรือมีเรื่องที่ค้างคาในบทสนทนา "
-            "ถ้าไม่มีอะไรจริง ๆ ให้เงียบ",
+            "หลักการ: งานที่สถานะ reviewing คือยังไม่มีใครตรวจและยังไม่มีผลเทสต์จริง "
+            "คนที่ไม่ใช่คนที่ทำต้องเป็นคนตรวจ ถ้ามีงานแบบนี้ถือว่ามีเรื่องต้องพูดเสมอ",
+            "ถ้าไม่มีงานค้างและไม่มีเรื่องค้างคาในบทสนทนาจริง ๆ ให้เงียบ",
         ])
         try:
             chosen = await gemini.decide_opening(
-                shared_input, {item.id: item.name for item in everyone})
+                shared_input,
+                {item.id: f"{item.name} ({item.role or 'ผู้ช่วย'})" for item in everyone})
         except Exception:
             log.exception("Opening decision failed; the room stays quiet")
             return
