@@ -653,7 +653,7 @@ class AiraBot(commands.Bot):
                 now = datetime.now(ZoneInfo(config.timezone))
                 if quiet_hours(now):
                     continue
-                quiet_minutes = (time.time() - self.last_turn_at) / 60
+                quiet_minutes = self._quiet_minutes(str(channel_id))
                 target = idle_target_minutes(now)
                 if quiet_minutes < target:
                     continue
@@ -667,10 +667,26 @@ class AiraBot(commands.Bot):
             log.exception("Idle loop failed; it will not continue")
             self.idle_task = None
 
+    def _quiet_minutes(self, channel_id: str) -> float:
+        """How long the room has really been quiet.
+
+        The last stored message decides, so a restart does not hand the room a fresh
+        silence and an idle opening is not delayed by however long the process has lived.
+        """
+        newest = store.newest_message_time(group_session_key(channel_id))
+        if newest:
+            try:
+                moment = datetime.fromisoformat(newest.replace("Z", "+00:00"))
+                if moment.tzinfo is None:
+                    moment = moment.replace(tzinfo=timezone.utc)
+                return (datetime.now(timezone.utc) - moment).total_seconds() / 60
+            except ValueError:
+                log.warning("Unreadable newest message time: %s", newest)
+        return (time.time() - self.last_turn_at) / 60
+
     async def _try_opening(self, channel, quiet_minutes: float) -> None:
         everyone = load_characters()
-        session_key = next((key for key in [group_session_key(str(channel.id))]
-                            if key), f"channel:{channel.id}")
+        session_key = group_session_key(str(channel.id))
         history = self._room_transcript(session_key)
         shared_input = "\n".join([
             f"ห้อง Discord เงียบมา {int(quiet_minutes)} นาที",

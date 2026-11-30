@@ -458,3 +458,42 @@ class AvatarTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(webhook.edit.await_args.kwargs["avatar"], b"jpeg-bytes")
         self.assertEqual(result.id, 9)
         await bot.close()
+
+
+class QuietMeasureTests(unittest.IsolatedAsyncioTestCase):
+    """Silence is measured from the room, not from when the process started."""
+
+    async def test_a_restart_does_not_reset_the_silence(self):
+        import tempfile
+        import time
+        from datetime import timedelta, timezone
+        from pathlib import Path
+        from aira.store import Store
+
+        bot = AiraBot()
+        bot.last_turn_at = time.time()          # just booted
+        with tempfile.TemporaryDirectory() as directory:
+            test_store = Store(Path(directory) / "quiet.db")
+            old = (datetime.now(timezone.utc) - timedelta(minutes=28)).isoformat()
+            test_store.save_message("user", "ข้อความล่าสุด", old, "group:123", "1", "Alice")
+            with patch.object(discord_app, "store", test_store):
+                minutes = bot._quiet_minutes("123")
+        self.assertGreaterEqual(minutes, 27)
+        test_store.close()
+        await bot.close()
+
+    async def test_an_empty_room_falls_back_to_the_process_clock(self):
+        import tempfile
+        import time
+        from pathlib import Path
+        from aira.store import Store
+
+        bot = AiraBot()
+        bot.last_turn_at = time.time() - 15 * 60
+        with tempfile.TemporaryDirectory() as directory:
+            test_store = Store(Path(directory) / "quiet2.db")
+            with patch.object(discord_app, "store", test_store):
+                minutes = bot._quiet_minutes("123")
+        self.assertGreaterEqual(minutes, 14)
+        test_store.close()
+        await bot.close()
