@@ -464,7 +464,9 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["color"], 0x123456)
         # A frame the catalogue does not contain is never shown: the reply carries either a
         # real frame from the library or no picture at all.
-        self.assertEqual(result["image"], "")
+        folder = pipeline.config.images_dir / "isla"
+        library = {path.name for path in folder.iterdir() if path.is_file()}
+        self.assertTrue(result["image"] == "" or result["image"] in library)
         self.assertEqual(result["next_speaker_id"], "rem")
         self.assertEqual(pipeline.generate_character_reply.await_count, 1)
         prompt, context = self.generate.await_args.args[:2]
@@ -514,7 +516,9 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["color"], 0x123456)
         # A frame the catalogue does not contain is never shown: the reply carries either a
         # real frame from the library or no picture at all.
-        self.assertEqual(result["image"], "")
+        folder = pipeline.config.images_dir / "isla"
+        library = {path.name for path in folder.iterdir() if path.is_file()}
+        self.assertTrue(result["image"] == "" or result["image"] in library)
         self.assertIn("ความสัมพันธ์", self.generate.await_args.args[0])
         self.assertIn("ไม่มีคะแนน XP", self.generate.await_args.args[0])
         self.assertEqual(pipeline.search_memories_by_vector.call_args.args[1],

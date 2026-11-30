@@ -49,16 +49,25 @@ def _save_incoming_message(message: dict) -> int:
     )
 
 
-def _history_before_message(history: list[dict], message: dict) -> list[dict]:
+def _history_before_message(history: list[dict], message: dict) -> tuple[list[dict], dict | None]:
+    """The history without the message being answered, and that message's stored row.
+
+    The row is handed back because it carries facts the incoming dict may not have, such as
+    which line this message replies to.
+    """
     current_timestamp = str(message.get("timestamp") or "")
     if not current_timestamp:
-        return history
-    return [
-        row for row in history
-        if not (row.get("role") == "user"
+        return history, None
+    kept: list[dict] = []
+    removed: dict | None = None
+    for row in history:
+        if (row.get("role") == "user"
                 and str(row.get("user_id") or "") == str(message.get("user_id") or "")
-                and row.get("timestamp") == current_timestamp)
-    ]
+                and row.get("timestamp") == current_timestamp):
+            removed = row
+            continue
+        kept.append(row)
+    return kept, removed
 
 
 def _character_relationship_context(character_id: str) -> str:
@@ -417,7 +426,10 @@ async def process_character_reply(message: dict, character: Character, prepared_
 
     history = room_history(base_session)
     if not character_turn:
-        history = _history_before_message(history, message)
+        history, stored_row = _history_before_message(history, message)
+        if stored_row and not message.get("reply_to_message_id"):
+            message = {**message,
+                       "reply_to_message_id": stored_row.get("reply_to_message_id")}
 
     character_names = {item.id: item.name for item in load_characters()}
     history_index = _quote_index(history)
