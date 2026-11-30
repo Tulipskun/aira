@@ -160,3 +160,22 @@ class ShellEnvironmentTests(unittest.IsolatedAsyncioTestCase):
     async def test_the_running_environment_is_visible_to_the_shell(self):
         result = await assistant._bash('echo "$VIRTUAL_ENV"')
         self.assertEqual(result["output"].strip(), str(Path(sys.executable).parent.parent))
+
+
+class ShellBackgroundTests(unittest.IsolatedAsyncioTestCase):
+    """A long job is started in the background and read back from its log."""
+
+    async def test_a_log_file_can_be_read_back(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log_file = Path(directory) / "run.log"
+            log_file.write_text("tunnel ready https://example.trycloudflare.com", "utf-8")
+            with patch.object(assistant, "ROOT", Path(directory)):
+                result = assistant._read_file("run.log")
+        self.assertIn("trycloudflare", result["content"])
+
+    async def test_a_detached_job_outlives_the_command_that_started_it(self):
+        await assistant._bash("setsid sleep 30 >/dev/null 2>&1 & echo ok")
+        await asyncio.sleep(0.5)
+        found = await assistant._bash("pgrep -f 'sleep 30' | head -1")
+        self.assertTrue(found["output"].strip(), "the detached process did not survive")
+        await assistant._bash("pkill -f 'sleep 30'")

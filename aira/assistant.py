@@ -50,7 +50,9 @@ SEARCH_RESULT_LIMIT = 20
 SEARCH_FILE_LIMIT = 300
 # Secrets and runtime state are readable by the process, never by her.
 BLOCKED_PARTS = {".aira", ".git", ".venv", "__pycache__", "node_modules"}
-READABLE_SUFFIXES = {".py", ".md", ".json", ".txt", ".toml", ".yml", ".yaml", ".sh", ".html"}
+# A log the bot started a command into is the first thing it needs to read back.
+READABLE_SUFFIXES = {".py", ".md", ".json", ".txt", ".toml", ".yml", ".yaml", ".sh", ".html",
+                     ".log", ".csv", ".ini", ".cfg", ".out"}
 
 TOOL_INSTRUCTIONS = (
     "กติกาการทำงาน:\n"
@@ -265,13 +267,18 @@ async def _bash(command: str) -> dict:
     # its files, and the secrets are guarded by the refusal list rather than by a fake home.
     env["HOME"] = str(Path.home())
     env["TMPDIR"] = "/tmp"
+    # Own session: a command that times out takes its own children with it and never the
+    # bot's, while something started with setsid keeps running like a real service.
     process = await asyncio.create_subprocess_shell(
         line, cwd=str(active_root()), env=env, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT)
+        stderr=asyncio.subprocess.STDOUT, start_new_session=True)
     try:
         output, _ = await asyncio.wait_for(process.communicate(), timeout=BASH_TIMEOUT_SECONDS)
     except asyncio.TimeoutError:
-        process.kill()
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
         await process.wait()
         return {"error": f"คำสั่งใช้เวลาเกิน {BASH_TIMEOUT_SECONDS} วินาที"}
     text = _redact(output.decode("utf-8", errors="replace"))
