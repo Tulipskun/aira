@@ -155,7 +155,8 @@ class ShellEnvironmentTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("python", result["output"])
 
     async def test_a_tool_written_home_file_is_kept(self):
-        result = await assistant._bash('echo "$HOME"')
+        with patch.object(assistant, "BASH_USER", ""):
+            result = await assistant._bash('echo "$HOME"')
         self.assertEqual(result["output"].strip(), str(Path.home()))
 
     async def test_the_running_environment_is_visible_to_the_shell(self):
@@ -201,6 +202,7 @@ class ShellAccountTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("no-such-account-here", result["error"])
 
     async def test_the_shell_reports_the_account_it_runs_as(self):
-        result = await assistant._bash("id -un")
+        with patch.object(assistant, "BASH_USER", ""):
+            result = await assistant._bash("id -un")
         self.assertEqual(result["exit_code"], 0)
         self.assertEqual(result["output"].strip(), getpass.getuser())
