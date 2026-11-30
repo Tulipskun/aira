@@ -64,7 +64,9 @@ def _history_before_message(history: list[dict], message: dict) -> tuple[list[di
         if (row.get("role") == "user"
                 and str(row.get("user_id") or "") == str(message.get("user_id") or "")
                 and row.get("timestamp") == current_timestamp):
-            removed = row
+            # The same message can be written twice; keep the copy that knows what it answers.
+            if removed is None or not removed.get("reply_to_message_id"):
+                removed = row
             continue
         kept.append(row)
     return kept, removed
