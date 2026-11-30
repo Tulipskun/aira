@@ -273,7 +273,7 @@ def _reply_target(message: dict, session_key: str) -> dict | None:
     return None
 
 
-RECENT_LINES = 4
+RECENT_LINES = 12
 RECENT_LINE_CHARS = 200
 
 
@@ -282,7 +282,7 @@ def _recent_lines(session_key: str) -> list[str]:
 
     A short tail keeps a follow-up question answerable without a tool call, while the
     full transcript stays out: handed thirty lines, a model answers them instead of the
-    request. Anything older is one recent_messages call away.
+    request. Older lines can be read from the database when they matter.
     """
     rows = store.get_history(RECENT_LINES + 1, session_key)[-RECENT_LINES:]
     lines = []
@@ -300,7 +300,7 @@ def build_question(message: dict) -> str:
 
     The room's transcript is deliberately not pasted in. An assistant that is handed the
     whole conversation answers the transcript instead of the request, so it reads the room
-    with recent_messages only when the request actually needs it.
+    from the database only when the request actually needs it.
     """
     text = str(message.get("text") or "").strip() or "(ไม่มีข้อความ)"
     speaker = str(message.get("user") or "ผู้ใช้")
@@ -316,11 +316,6 @@ def build_question(message: dict) -> str:
     media = str(message.get("media_summary") or "").strip()
     if media:
         lines.append("ไฟล์แนบในคำขอ: " + media)
-    open_tasks = message.get("open_tasks") or []
-    if open_tasks:
-        lines.append("งานที่ยังค้างจากรอบก่อน (ทำต่อหรือปิดด้วย task_done เมื่อเสร็จ):")
-        lines += [f"- [{item['id']}] {item['text']}" for item in open_tasks]
-        lines.append("")
     tail = message.get("recent_lines") or []
     if tail:
         lines.append("บทสนทนาก่อนหน้า (ท้ายห้อง):")
@@ -331,8 +326,7 @@ def build_question(message: dict) -> str:
         text,
         "",
         "ทำตามคำขอนี้แล้วตอบผลลัพธ์เป็นภาษาไทย กระชับ ตรงคำถาม",
-        "อ่านไฟล์หรือค้นโค้ดเมื่อคำขอเกี่ยวกับโค้ด และเรียก recent_messages เฉพาะเมื่อคำขออ้างถึง"
-        "ข้อความก่อนหน้าหรือบทสนทนาในห้อง",
+        "อ่านไฟล์หรือค้นโค้ดด้วย read_file/bash เมื่อคำขอเกี่ยวกับโค้ด",
         "ห้ามเล่าบทสนทนาหรือทวนคำขอโดยไม่ทำงาน",
     ]
     return "\n".join(lines)

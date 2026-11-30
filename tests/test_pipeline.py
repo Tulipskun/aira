@@ -125,7 +125,7 @@ class AssistantTurnTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_only_a_short_tail_reaches_the_assistant(self):
         character = team()[0]
-        for index in range(6):
+        for index in range(16):
             self.store.save_message("user", f"เรื่องเก่า {index}", utc_now(), "group:1", "2", "Bob")
         with patch("aira.assistant.respond", new=AsyncMock(return_value="ทำแล้ว")) as responder:
             await pipeline.process_assistant_turn(

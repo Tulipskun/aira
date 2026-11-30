@@ -50,41 +50,21 @@ READABLE_SUFFIXES = {".py", ".md", ".json", ".txt", ".toml", ".yml", ".yaml", ".
 
 TOOL_INSTRUCTIONS = (
     "กติกาการทำงาน:\n"
-    "1. อ่านคำขอให้จบก่อน แล้วลงมือทำตามหน้าที่ของคุณ ไม่ใช่เล่าหรือทวนคำขอ\n"
-    "2. เรียก tool เท่าที่จำเป็นกับคำขอนั้นจริง ๆ: อ่านไฟล์เมื่อต้องดูโค้ด ใช้ bash เมื่อต้องรันคำสั่ง "
-    "และเรียก recent_messages เฉพาะเมื่อคำขออ้างถึงข้อความก่อนหน้าหรือบทสนทนาในห้อง\n"
-    "3. เรียก tool แล้วตอบจากผลที่ได้ ไม่เดา ไม่แต่งเลขบรรทัด ไม่กุผลลัพธ์\n"
-    "4. เขียนโค้ดด้วย write_file (หรือ bash) ได้เลย รากโปรเจกต์คือ cwd และเขียนได้จริง "
-    "จากนั้นรันเทสต์หรือคำสั่งที่ตรวจได้ก่อนรายงาน\n"
-    "5. รายงานเป็นภาษาไทย กระชับ: ทำอะไรไป ผลเป็นอย่างไร เหลืออะไร ใส่โค้ดใน ``` เมื่อจำเป็น "
-    "ขึ้นต้นด้วยเนื้อหางานเลย ไม่ใช่วลีประจำตัวซ้ำ ๆ ทุกข้อความ\n"
-    "6. ถ้าทำไม่ได้หรือไม่พบข้อมูล ให้บอกตรง ๆ พร้อมสิ่งที่ลองแล้ว\n"
+    "1. อ่านคำขอให้จบ แล้วลงมือทำตามหน้าที่ของคุณ ไม่ใช่เล่าหรือทวนคำขอ\n"
+    "2. ใช้ tool เมื่อจำเป็น: อ่านโค้ดด้วย read_file, เขียน/แก้ด้วย write_file, "
+    "รันคำสั่งหรือเทสต์ด้วย bash, ค้นข้อมูลภายนอกด้วย web_search\n"
+    "3. ตอบจากผลที่ได้จริง ไม่เดา ไม่แต่งเลขบรรทัด ไม่กุผลลัพธ์\n"
+    "4. รายงานเป็นภาษาไทย กระชับ: ทำอะไรไป ผลเป็นอย่างไร ใส่โค้ดใน ``` เมื่อจำเป็น\n"
+    "5. ถ้าทำไม่ได้หรือไม่พบข้อมูล ให้บอกตรง ๆ พร้อมสิ่งที่ลองแล้ว\n"
     "\n"
-    "สภาพแวดล้อมที่ทำงานอยู่จริง:\n"
-    "- เป็น container ที่รันด้วยผู้ใช้ธรรมดา ไม่มี sudo และไม่มี systemd\n"
-    "- Python ของโปรเจกต์คือ .venv/bin/python และรันเทสต์ด้วย .venv/bin/python -m unittest discover -s tests\n"
-    "- ติดตั้งแพ็กเกจระดับระบบไม่ได้ แต่ดาวน์โหลดไฟล์มาไว้ในโปรเจกต์แล้วรันได้ "
-    "(เช่น curl -sL -o tools/cloudflared <url ของไบนารี> แล้ว chmod +x)\n"
-    "- คำสั่ง bash ถูกตัดที่ 20 วินาที และ bash อ่านโฟลเดอร์ .aira ไม่ได้:\n"
-    "  log ของ service ดูด้วย read_service_log เท่านั้น อย่าพยายาม cat/find/tail มันด้วย bash\n"
-    "- ถ้าต้องรันยาว (tunnel, http.server) ใช้ start_service แล้วอ่าน log ด้วย read_service_log\n"
-    "- เสิร์ฟไฟล์ในโปรเจกต์: start_service(\"web\", \"python -m http.server 8000 --directory game\")\n"
-    "  แล้ว tunnel: start_service(\"tunnel\", \"./cloudflared tunnel --url http://127.0.0.1:8000\")\n"
-    "  แล้วเปิด log ด้วย read_service_log เพื่อเอา URL ที่ได้ และปิดด้วย stop_service\n"
-    "- service ที่เปิดไว้จะถูกเปิดใหม่ให้เองเมื่อบอทเริ่มทำงาน (จำคำสั่งไว้)\n"
-    "- งานที่ยังไม่เสร็จให้บันทึกด้วย task_add และปิดด้วย task_done เมื่องานจบ "
-    "เพราะรายการนี้จะกลับมาให้เห็นในคำขอครั้งถัดไปแม้บอทรีสตาร์ท\n"
+    "สภาพแวดล้อม:\n"
+    "- container ผู้ใช้ธรรมดา ไม่มี sudo ไม่มี systemd\n"
+    "- Python ของโปรเจกต์ .venv/bin/python, เทสต์ .venv/bin/python -m unittest discover -s tests\n"
+    "- bash ถูกตัดที่ 20 วินาที และอ่านโฟลเดอร์ .aira ไม่ได้\n"
     "- ห้ามแตะ .aira หรือไฟล์ความลับใด ๆ"
 )
 
 DECLARATIONS = [
-    types.FunctionDeclaration(
-        name="recent_messages",
-        description="อ่านข้อความล่าสุดของห้องแชทนี้ รวมข้อความของตัวละครในห้อง",
-        parameters={"type": "object",
-                    "properties": {"limit": {"type": "integer",
-                                             "description": "จำนวนข้อความล่าสุด (1-50)"}},
-                    "required": ["limit"]}),
     types.FunctionDeclaration(
         name="read_file",
         description="อ่านไฟล์ในโปรเจกต์ เช่น เอกสารหรือโค้ด",
@@ -94,7 +74,7 @@ DECLARATIONS = [
                     "required": ["path"]}),
     types.FunctionDeclaration(
         name="write_file",
-        description="เขียนหรือแก้ไฟล์ในโปรเจกต์ (สร้างโฟลเดอร์ให้ถ้ายังไม่มี) ใช้สร้างโค้ด/เอกสาร",
+        description="เขียนหรือแก้ไฟล์ในโปรเจกต์ (สร้างโฟลเดอร์ให้ถ้ายังไม่มี)",
         parameters={"type": "object",
                     "properties": {"path": {"type": "string",
                                             "description": "พาธเทียบจากรากโปรเจกต์"},
@@ -102,87 +82,19 @@ DECLARATIONS = [
                                                "description": "เนื้อหาไฟล์ทั้งหมดที่จะเขียน"}},
                     "required": ["path", "content"]}),
     types.FunctionDeclaration(
-        name="search_text",
-        description="ค้นข้อความในไฟล์โค้ดและเอกสารของโปรเจกต์",
-        parameters={"type": "object",
-                    "properties": {"text": {"type": "string", "description": "ข้อความที่ต้องการหา"}},
-                    "required": ["text"]}),
-    types.FunctionDeclaration(
         name="bash",
-        description="รันคำสั่งเชลล์ในโฟลเดอร์โปรเจกต์ เช่น ls, grep, git log (สูงสุด 20 วินาที)",
+        description="รันคำสั่งเชลล์ในโฟลเดอร์โปรเจกต์ เช่น ls, grep, git, รันเทสต์ (สูงสุด 20 วินาที)",
         parameters={"type": "object",
                     "properties": {"command": {"type": "string", "description": "คำสั่งที่ต้องการรัน"}},
                     "required": ["command"]}),
     types.FunctionDeclaration(
-        name="start_service",
-        description="เปิดโปรแกรมทำงานเบื้องหลังแบบยาว (เช่น cloudflared tunnel, http.server) "
-                    "ไม่ตายเมื่อคำสั่ง bash ครบ 20 วินาที",
-        parameters={"type": "object",
-                    "properties": {"name": {"type": "string",
-                                            "description": "ชื่อสั้น ๆ ของ service (a-z, 0-9, _, -)"},
-                                   "command": {"type": "string",
-                                               "description": "คำสั่งที่จะรันในรากโปรเจกต์"}},
-                    "required": ["name", "command"]}),
-    types.FunctionDeclaration(
-        name="read_service_log",
-        description="อ่าน log ล่าสุดของ service ที่เปิดไว้ (ใช้หา URL ของ tunnel)",
-        parameters={"type": "object",
-                    "properties": {"name": {"type": "string", "description": "ชื่อ service"}},
-                    "required": ["name"]}),
-    types.FunctionDeclaration(
-        name="stop_service",
-        description="หยุด service ที่เปิดไว้",
-        parameters={"type": "object",
-                    "properties": {"name": {"type": "string", "description": "ชื่อ service"}},
-                    "required": ["name"]}),
-    types.FunctionDeclaration(
         name="web_search",
-        description="ค้นข้อมูลบนเว็บผ่าน Google Search แล้วได้คำตอบพร้อมลิงก์อ้างอิง",
+        description="ค้นข้อมูลบนเว็บผ่าน Google Search",
         parameters={"type": "object",
                     "properties": {"query": {"type": "string", "description": "คำค้น"}},
                     "required": ["query"]}),
-    types.FunctionDeclaration(
-        name="task_add",
-        description="บันทึกงานที่ยังทำไม่เสร็จไว้ ให้ทำต่อได้แม้บอทรีสตาร์ท",
-        parameters={"type": "object",
-                    "properties": {"task": {"type": "string", "description": "งานที่ค้าง"}},
-                    "required": ["task"]}),
-    types.FunctionDeclaration(
-        name="task_done",
-        description="ปิดงานที่บันทึกไว้เมื่องานนั้นเสร็จแล้ว",
-        parameters={"type": "object",
-                    "properties": {"task_id": {"type": "string",
-                                               "description": "id ของงานจาก task_add/task_list"}},
-                    "required": ["task_id"]}),
-    types.FunctionDeclaration(
-        name="task_list",
-        description="ดูงานที่ยังค้างอยู่ทั้งหมด",
-        parameters={"type": "object", "properties": {}}),
-    types.FunctionDeclaration(
-        name="remember",
-        description="จำข้อเท็จจริงหรือข้อสรุปไว้ใช้ครั้งต่อไป",
-        parameters={"type": "object",
-                    "properties": {"note": {"type": "string", "description": "สิ่งที่ต้องจำ"}},
-                    "required": ["note"]}),
-    types.FunctionDeclaration(
-        name="recall",
-        description="ค้นความทรงจำระยะยาวของตัวเองจากสิ่งที่เคยจำไว้",
-        parameters={"type": "object",
-                    "properties": {"query": {"type": "string", "description": "เรื่องที่อยากนึกออก"}},
-                    "required": ["query"]}),
-    types.FunctionDeclaration(
-        name="read_image",
-        description="เปิดดูรูปภาพในโปรเจกต์ด้วยตาของตัวเอง (ไฟล์ .jpg/.png/.webp)",
-        parameters={"type": "object",
-                    "properties": {"path": {"type": "string",
-                                            "description": "พาธของรูปเทียบจากรากโปรเจกต์"}},
-                    "required": ["path"]}),
 ]
 
-def note_session(character) -> str:
-    """Each assistant keeps its own notes; one's memory is not another's."""
-    return f"assistant:{character.id}:notes"
-IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 BASH_TIMEOUT_SECONDS = 20
 BASH_OUTPUT_CHARS = 4000
 REDACTED = "[ตัดออก: ข้อมูลลับ]"
@@ -209,55 +121,7 @@ def _safe_path(raw: str) -> Path | None:
     return candidate
 
 
-async def _fill_from_discord(channel, session_key: str, count: int) -> int:
-    """Read the channel itself for what storage does not have yet.
-
-    Only the messages newer than the newest stored line are fetched, so a channel
-    that has already been read costs nothing.
-    """
-    newest = store.newest_message_time(session_key)
-    kwargs = {"limit": count, "oldest_first": False}
-    if newest:
-        try:
-            kwargs["after"] = datetime.fromisoformat(newest.replace("Z", "+00:00"))
-        except ValueError:
-            pass
-    try:
-        fetched = [message async for message in channel.history(**kwargs)]
-    except Exception as exc:
-        log.warning("Could not read channel history: channel=%s error=%s",
-                    getattr(channel, "id", None), type(exc).__name__)
-        return 0
-    added = 0
-    # Discord answers newest first; storage wants the lines in the order they happened.
-    for message in sorted(fetched, key=lambda item: item.created_at):
-        text = (message.clean_content or "").strip()
-        if not text or message.author.id == getattr(channel.guild.me, "id", None):
-            continue
-        if store.has_message(session_key, str(message.id)):
-            continue
-        store.save_message(
-            "user", text, message.created_at.isoformat(), session_key,
-            str(message.author.id), message.author.display_name, None, None, None,
-            discord_message_id=str(message.id),
-        )
-        added += 1
-    if added:
-        log.info("Assistant read channel history: channel=%s added=%s", channel.id, added)
-    return added
-
-
-async def _recent_messages(limit: int, session_key: str, channel=None) -> dict:
-    count = max(1, min(50, int(limit or 10)))
-    if channel is not None:
-        await _fill_from_discord(channel, session_key, count)
-    names = {item.id: item.name for item in load_characters()}
-    lines = []
-    for row in store.get_history(count, session_key):
-        speaker = (names.get(row.get("character_id")) or row.get("user_name") or "ใครสักคน"
-                   if row.get("role") == "model" else row.get("user_name") or "ผู้ใช้")
-        lines.append(f"{speaker}: {row.get('text') or ''}")
-    return {"messages": lines}
+WRITE_LIMIT_CHARS = 200_000
 
 
 def _read_file(path: str) -> dict:
@@ -272,9 +136,6 @@ def _read_file(path: str) -> dict:
             "truncated": len(text) > READ_LIMIT_CHARS}
 
 
-WRITE_LIMIT_CHARS = 200_000
-
-
 def _write_file(path: str, content: str) -> dict:
     """Write a file inside the project; the secrets directory is never writable."""
     target = _safe_path(path)
@@ -287,33 +148,6 @@ def _write_file(path: str, content: str) -> dict:
     target.write_text(text, "utf-8")
     return {"path": str(target.relative_to(ROOT)), "bytes": len(text.encode("utf-8")),
             "lines": text.count("\n") + 1 if text else 0}
-
-
-def _search_text(text: str) -> dict:
-    needle = str(text or "").strip()
-    if len(needle) < 2:
-        return {"error": "ข้อความค้นหาสั้นเกินไป"}
-    matches = []
-    scanned = 0
-    for path in sorted(ROOT.rglob("*")):
-        if scanned >= SEARCH_FILE_LIMIT or len(matches) >= SEARCH_RESULT_LIMIT:
-            break
-        if not path.is_file() or path.suffix.lower() not in READABLE_SUFFIXES:
-            continue
-        relative = path.relative_to(ROOT)
-        if BLOCKED_PARTS & set(relative.parts):
-            continue
-        scanned += 1
-        try:
-            lines = path.read_text("utf-8", errors="replace").splitlines()
-        except OSError:
-            continue
-        for number, line in enumerate(lines, start=1):
-            if needle.casefold() in line.casefold():
-                matches.append(f"{relative}:{number}: {line.strip()[:160]}")
-                if len(matches) >= SEARCH_RESULT_LIMIT:
-                    break
-    return {"matches": matches or ["ไม่พบข้อความนี้"]}
 
 
 def _redact(text: str) -> str:
@@ -352,11 +186,6 @@ async def _bash(command: str) -> dict:
             "truncated": len(text) > BASH_OUTPUT_CHARS}
 
 
-SERVICE_NAME = re.compile(r"^[a-z0-9_-]{1,32}$")
-SERVICE_DIR = ROOT / ".aira" / "services"
-SERVICE_LOG_CHARS = 4000
-
-
 def _service_paths(name: str) -> tuple[Path, Path] | None:
     if not SERVICE_NAME.fullmatch(str(name or "").strip()):
         return None
@@ -380,110 +209,12 @@ def _service_pid(pid_file: Path) -> int | None:
     return pid
 
 
-async def _start_service(name: str, command: str) -> dict:
-    """Start something that outlives the twenty-second shell, and keep its output."""
-    paths = _service_paths(name)
-    if paths is None:
-        return {"error": "ชื่อ service ต้องเป็น a-z, 0-9, _ หรือ - ไม่เกิน 32 ตัว"}
-    log_file, pid_file = paths
-    line = str(command or "").strip()
-    if not line:
-        return {"error": "ไม่มีคำสั่ง"}
-    refusal = _bash_refusal(line)
-    if refusal:
-        return {"error": refusal}
-    running = _service_pid(pid_file)
-    if running is not None:
-        return {"error": f"service นี้ทำงานอยู่แล้ว pid={running}", "pid": running}
-    SERVICE_DIR.mkdir(parents=True, exist_ok=True)
-    env = {key: os.environ[key] for key in BASH_ENV_KEYS if key in os.environ}
-    env.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
-    env["HOME"] = "/tmp"
-    env["TMPDIR"] = "/tmp"
-    with log_file.open("ab") as sink:
-        process = await asyncio.create_subprocess_shell(
-            line, cwd=str(ROOT), env=env, stdout=sink, stderr=asyncio.subprocess.STDOUT,
-            start_new_session=True)
-    pid_file.write_text(str(process.pid), "utf-8")
-    _service_command_path(name).write_text(line + "\n", "utf-8")
-    await asyncio.sleep(1.5)
-    alive = _service_pid(pid_file) is not None
-    return {"name": name, "pid": process.pid, "alive": alive,
-            "log": str(log_file.relative_to(ROOT)),
-            "tail": _tail(log_file)}
-
-
 def _tail(log_file: Path, limit: int = 1200) -> str:
     try:
         text = log_file.read_text("utf-8", errors="replace")
     except OSError:
         return ""
     return _redact(text[-limit:])
-
-
-def _read_service_log(name: str) -> dict:
-    paths = _service_paths(name)
-    if paths is None:
-        return {"error": "ชื่อ service ไม่ถูกต้อง"}
-    log_file, pid_file = paths
-    if not log_file.is_file():
-        return {"error": "ยังไม่มี log ของ service นี้"}
-    text = log_file.read_text("utf-8", errors="replace")
-    return {"name": name, "running": _service_pid(pid_file) is not None,
-            "output": _redact(text[-SERVICE_LOG_CHARS:]),
-            "truncated": len(text) > SERVICE_LOG_CHARS}
-
-
-async def _stop_service(name: str) -> dict:
-    paths = _service_paths(name)
-    if paths is None:
-        return {"error": "ชื่อ service ไม่ถูกต้อง"}
-    log_file, pid_file = paths
-    pid = _service_pid(pid_file)
-    if pid is None:
-        pid_file.unlink(missing_ok=True)
-        return {"name": name, "stopped": False, "note": "ไม่ได้ทำงานอยู่"}
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except OSError:
-        pass
-    for _ in range(10):
-        await asyncio.sleep(0.3)
-        if _service_pid(pid_file) is None:
-            break
-    else:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except OSError:
-            pass
-    pid_file.unlink(missing_ok=True)
-    _service_command_path(name).unlink(missing_ok=True)
-    return {"name": name, "stopped": True}
-
-
-async def restart_recorded_services() -> list[str]:
-    """Bring back what was running before the restart, in the order it was started."""
-    if not SERVICE_DIR.is_dir():
-        return []
-    started: list[str] = []
-    for command_file in sorted(SERVICE_DIR.glob("*.cmd")):
-        name = command_file.stem
-        if _service_pid(SERVICE_DIR / f"{name}.pid") is not None:
-            continue
-        try:
-            command = command_file.read_text("utf-8").strip()
-        except OSError:
-            continue
-        if not command:
-            continue
-        result = await _start_service(name, command)
-        if result.get("alive"):
-            started.append(name)
-        else:
-            log.warning("Could not restart service %s: %s", name, result.get("error"))
-    if started:
-        log.info("Restarted services after boot: %s", started)
-    return started
 
 
 async def _web_search(query: str) -> dict:
@@ -544,63 +275,8 @@ async def _web_search(query: str) -> dict:
     return {"answer": text[:2000], "links": []}
 
 
-def _task_add(task: str, session_key: str, character) -> dict:
-    text = " ".join(str(task or "").split())[:400]
-    if not text:
-        return {"error": "ไม่มีงานจะบันทึก"}
-    task_id = uuid.uuid4().hex[:8]
-    store.add_task(task_id, session_key, character.id, text, utc_now())
-    return {"task_id": task_id, "task": text}
-
-
-def _task_done(task_id: str) -> dict:
-    value = str(task_id or "").strip()
-    if not value:
-        return {"error": "ต้องระบุ task_id"}
-    return {"task_id": value, "closed": store.complete_task(value, utc_now())}
-
-
-def _task_list(session_key: str) -> dict:
-    return {"tasks": [{"task_id": row["id"], "task": row["text"],
-                       "character_id": row.get("character_id")}
-                      for row in store.open_tasks(session_key)]}
-
-
-async def _remember(note: str, session_key: str, character) -> dict:
-    text = " ".join(str(note or "").split())[:500]
-    if not text:
-        return {"error": "ไม่มีอะไรจะจำ"}
-    from .memory import embed
-    vector = await embed(text, "document")
-    note_id = uuid.uuid4().hex
-    store.save_note(note_id, text, vector, utc_now(), note_session(character),
-                    metadata=json.dumps({"from": session_key}, ensure_ascii=False))
-    return {"remembered": text}
-
-
-async def _recall(query: str, character) -> dict:
-    from .memory import embed, search_memories_by_vector
-    text = str(query or "").strip()
-    if not text:
-        return {"error": "ไม่มีคำค้น"}
-    vector = await embed(text, "query")
-    found = search_memories_by_vector(vector, note_session(character), 5, 0.4)
-    return {"notes": [item["text"] for item in found] or ["ยังไม่มีความทรงจำเรื่องนี้"]}
-
-
 IMAGE_MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
               ".webp": "image/webp", ".gif": "image/gif"}
-
-
-def _mime_of(path: Path) -> str:
-    return IMAGE_MIME.get(path.suffix.lower(), "image/png")
-
-
-def _image_path(raw: str) -> Path | None:
-    target = _safe_path(raw)
-    if target is None or not target.is_file() or target.suffix.lower() not in IMAGE_SUFFIXES:
-        return None
-    return target
 
 
 def describe_tool_call(name: str, arguments: dict) -> str:
@@ -620,39 +296,14 @@ async def run_tool(name: str, arguments: dict, session_key: str, character, chan
                    on_tool=None) -> dict:
     if on_tool is not None:
         await on_tool(character, describe_tool_call(name, arguments))
-    if name == "recent_messages":
-        return await _recent_messages(arguments.get("limit", 10), session_key, channel)
     if name == "read_file":
         return _read_file(arguments.get("path", ""))
     if name == "write_file":
         return _write_file(arguments.get("path", ""), arguments.get("content", ""))
-    if name == "search_text":
-        return _search_text(arguments.get("text", ""))
     if name == "bash":
         return await _bash(arguments.get("command", ""))
-    if name == "start_service":
-        return await _start_service(arguments.get("name", ""), arguments.get("command", ""))
-    if name == "read_service_log":
-        return _read_service_log(arguments.get("name", ""))
-    if name == "stop_service":
-        return await _stop_service(arguments.get("name", ""))
     if name == "web_search":
         return await _web_search(arguments.get("query", ""))
-    if name == "task_add":
-        return _task_add(arguments.get("task", ""), session_key, character)
-    if name == "task_done":
-        return _task_done(arguments.get("task_id", ""))
-    if name == "task_list":
-        return _task_list(session_key)
-    if name == "remember":
-        return await _remember(arguments.get("note", ""), session_key, character)
-    if name == "recall":
-        return await _recall(arguments.get("query", ""), character)
-    if name == "read_image":
-        target = _image_path(arguments.get("path", ""))
-        if target is None:
-            return {"error": "ไม่พบรูปภาพที่อ่านได้ในพาธนี้"}
-        return {"path": str(target.relative_to(ROOT)), "opened": True}
     return {"error": f"ไม่รู้จัก tool {name}"}
 
 

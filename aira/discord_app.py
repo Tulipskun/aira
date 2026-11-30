@@ -417,11 +417,6 @@ class AiraBot(commands.Bot):
 
     async def on_ready(self):
         log.info("Logged in as %s", self.user)
-        from .assistant import restart_recorded_services
-        try:
-            await restart_recorded_services()
-        except Exception:
-            log.exception("Could not restart the recorded services")
         log.info("Response channel: %s", get_response_channel_id() or "not set")
         if self.health_server is None:
             self.health_server = await self.start_health_server()
