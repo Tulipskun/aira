@@ -385,6 +385,7 @@ class AiraBot(commands.Bot):
         self.in_flight = 0
         self.idle_task: asyncio.Task | None = None
         self.last_turn_at = time.time()
+        self._idle_next_at = 0.0
         # One batch is answered at a time, in the order people sent their messages.
         self.batch_lock = asyncio.Lock()
         self.queue_tasks: set[asyncio.Task] = set()
@@ -654,13 +655,17 @@ class AiraBot(commands.Bot):
                 if quiet_hours(now):
                     continue
                 quiet_minutes = self._quiet_minutes(str(channel_id))
-                target = idle_target_minutes(now)
-                if quiet_minutes < target:
+                if quiet_minutes < idle_target_minutes(now):
+                    continue
+                if time.time() < self._idle_next_at:
                     continue
                 channel = self.get_channel(int(channel_id))
                 if not isinstance(channel, (discord.TextChannel, discord.Thread)):
                     continue
                 await self._try_opening(channel, quiet_minutes)
+                # A decision costs a model call: after one, however quiet it was, the room
+                # waits a fresh stretch before being asked again.
+                self._idle_next_at = time.time() + idle_target_minutes(now) * 60
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -688,11 +693,16 @@ class AiraBot(commands.Bot):
         everyone = load_characters()
         session_key = group_session_key(str(channel.id))
         history = self._room_transcript(session_key)
+        tasks = store.open_tasks(session_key, limit=5)
+        work = "\n".join(f"- [{row['status']}] {row['title']}" for row in tasks) or "(ไม่มีงานค้าง)"
         shared_input = "\n".join([
             f"ห้อง Discord เงียบมา {int(quiet_minutes)} นาที",
+            "งานที่ยังค้างอยู่:",
+            work,
             "บทสนทนาล่าสุด:",
             history[-1500:] or "(ยังไม่มี)",
-            "หลักการ: เริ่มพูดเฉพาะเมื่อมีเรื่องที่ค้างหรือน่าสนใจจริง ไม่ต้องพูดเพื่อให้มีเสียง",
+            "หลักการ: เริ่มพูดเมื่อมีงานค้างที่ควรทำต่อ หรือมีเรื่องที่ค้างคาในบทสนทนา "
+            "ถ้าไม่มีอะไรจริง ๆ ให้เงียบ",
         ])
         try:
             chosen = await gemini.decide_opening(
@@ -731,6 +741,7 @@ class AiraBot(commands.Bot):
                                         "idle")
         log.info("Idle opening spoken: character=%s message=%s", speaker.id, sent.id)
         self.last_turn_at = time.time()
+        self._idle_next_at = 0.0
         await self._opening_exchange(channel, speaker, response["text"], session_key)
 
     async def _opening_exchange(self, channel, speaker, spoken: str, session_key: str) -> None:
@@ -814,6 +825,7 @@ class AiraBot(commands.Bot):
             return
         self.in_flight += 1
         self.last_turn_at = time.time()
+        self._idle_next_at = 0.0
         batch_id = messages[-1].get("message_id", "unknown")
         log.info("Processing batch: last_message=%s channel=%s messages=%s",
                  batch_id, messages[-1].get("channel_id"), len(messages))
