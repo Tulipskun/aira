@@ -206,3 +206,64 @@ class ShellAccountTests(unittest.IsolatedAsyncioTestCase):
             result = await assistant._bash("id -un")
         self.assertEqual(result["exit_code"], 0)
         self.assertEqual(result["output"].strip(), getpass.getuser())
+
+
+class LiveInputTests(unittest.IsolatedAsyncioTestCase):
+    """A message that arrives mid-turn joins the turn that is running."""
+
+    async def test_new_text_is_sent_into_the_open_session(self):
+        sent: list[str] = []
+        replies = asyncio.Queue()
+
+        class FakeSession:
+            async def send_client_content(self, turns, turn_complete=True):
+                sent.append(turns.parts[0].text)
+
+            def receive(self):
+                return self
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                return await replies.get()
+
+        class FakeLive:
+            def connect(self, model=None, config=None):
+                session = FakeSession()
+
+                class Cm:
+                    async def __aenter__(self_inner):
+                        return session
+
+                    async def __aexit__(self_inner, *exc):
+                        return False
+                return Cm()
+
+        class FakeClient:
+            aio = type("Aio", (), {"live": FakeLive()})()
+
+        async def produce():
+            await asyncio.sleep(0.05)
+            await replies.put(type("Msg", (), {"server_content": type(
+                "C", (), {"output_transcription": type("T", (), {"text": "ตอบแล้วค่ะ"})()})()})())
+            await replies.put(StopAsyncIteration())
+
+        queue = ["มีข้อความใหม่: ทำไมรันไม่ได้?"]
+
+        def next_input() -> str:
+            return queue.pop() if queue else ""
+
+        with patch.object(assistant.gemini, "live_client", new=lambda *a, **k: FakeClient()), \
+             patch.object(assistant, "INPUT_CHECK_SECONDS", 0.01), \
+             patch.object(assistant, "QUIET_SECONDS", 0.2), \
+             patch.object(assistant, "assistant_token_budget") as budget, \
+             patch.object(assistant.store, "record_usage", new=lambda *a, **k: None):
+            budget.reserve = AsyncMock(return_value=object())
+            budget.settle = AsyncMock()
+            task = asyncio.create_task(produce())
+            reply = await assistant.respond("ทำงานนี้ให้หน่อย", "group:1", writer(),
+                                            next_input=next_input)
+            await task
+        self.assertIn("ทำไมรันไม่ได้", " ".join(sent))
+        self.assertIn("ตอบแล้วค่ะ", reply)

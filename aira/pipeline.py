@@ -445,7 +445,7 @@ async def decide_handoff(request: str, spoken: list[dict],
 
 
 async def process_assistant_turn(message: dict, character: Character,
-                                 on_tool=None) -> dict:
+                                 on_tool=None, next_input=None) -> dict:
     """One assistant answers, with its tools, and nobody starts a conversation alone.
 
     A turn that came from another assistant or from an idle opener returns no text:
@@ -475,13 +475,15 @@ async def process_assistant_turn(message: dict, character: Character,
 
     try:
         reply = await respond(question, base_session, character, message.get("channel"),
-                              note_tool)
+                              note_tool, next_input)
     except Exception:
         log.exception("Assistant turn failed; she stays quiet: character=%s", character.id)
         return empty
     if not reply:
         return empty
-    if tools_used and message.get("request"):
+    from_person = not (message.get("autonomy") or message.get("handoff")
+                       or message.get("opening") or message.get("character_turn"))
+    if tools_used and message.get("request") and from_person:
         _record_work(base_session, message["request"], character, tools_used)
     emotion = await gemini.describe_emotion(reply, character.id)
     row_id = store.save_message(
@@ -516,9 +518,9 @@ def _record_work(session_key: str, request: str, character: Character,
 
 async def process_character_reply(message: dict, character: Character, prepared_media=None,
                                   input_saved: bool = False, superseded=None,
-                                  on_tool=None) -> dict:
+                                  on_tool=None, next_input=None) -> dict:
     """Every character is an assistant now, so every turn takes the tool-using path."""
-    return await process_assistant_turn(message, character, on_tool)
+    return await process_assistant_turn(message, character, on_tool, next_input)
 
 
 async def shutdown_pipeline(timeout: float = 10.0) -> None:

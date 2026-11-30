@@ -498,7 +498,7 @@ class WorkRecordTests(unittest.IsolatedAsyncioTestCase):
     async def test_finished_work_waits_for_a_reviewer(self):
         character = team()[0]
 
-        async def answer(question, session_key, who, channel, on_tool):
+        async def answer(question, session_key, who, channel, on_tool, next_input=None):
             await on_tool("Gemini-chan", "bash(command='ls')")
             return "อ่านโค้ดแล้วค่ะ"
 
@@ -514,7 +514,7 @@ class WorkRecordTests(unittest.IsolatedAsyncioTestCase):
     async def test_the_same_request_is_not_recorded_twice(self):
         character = team()[0]
 
-        async def answer(question, session_key, who, channel, on_tool):
+        async def answer(question, session_key, who, channel, on_tool, next_input=None):
             await on_tool("Gemini-chan", "read_file(path='a.py')")
             return "ทำต่อค่ะ"
 
@@ -629,3 +629,30 @@ class IdleWorkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(worked, "t1")
         self.assertEqual(calls[0][0], True)                 # delivered as an autonomy turn
         self.assertEqual(calls[0][1], "origami")            # the model's pick, not the doer
+
+
+class NoSelfFeedingTests(unittest.IsolatedAsyncioTestCase):
+    """A turn the team started for itself must not create a new task to work on."""
+
+    async def test_an_autonomy_turn_records_no_task(self):
+        import tempfile
+        from pathlib import Path
+        from aira.store import Store
+
+        with tempfile.TemporaryDirectory() as directory:
+            test_store = Store(Path(directory) / "feed.db")
+
+            async def answer(question, session_key, who, channel, on_tool, next_input=None):
+                await on_tool("Gemini-chan", "bash(command='ls')")
+                return "ทำต่อแล้วค่ะ"
+
+            message = {"session_key": "group:9", "request": "งานค้าง x", "speaker": "ทีมผู้ช่วย",
+                       "autonomy": True, "character_turn": True,
+                       "timestamp": "2026-01-01T00:00:00+00:00"}
+            with patch.object(pipeline, "store", test_store), \
+                 patch.object(pipeline.gemini, "describe_emotion",
+                              new=AsyncMock(return_value={})), \
+                 patch("aira.assistant.respond", new=AsyncMock(side_effect=answer)):
+                await pipeline.process_assistant_turn(message, team()[0])
+            self.assertEqual(test_store.open_tasks("group:9"), [])
+            test_store.close()

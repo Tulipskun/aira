@@ -39,7 +39,9 @@ def set_workspace(name: str | None) -> None:
 
 # A tool call arrives a few seconds after the turn completes, so the socket is read
 # until it goes quiet instead of closing when the first turn ends.
-QUIET_SECONDS = 15.0
+QUIET_SECONDS = 15
+# How often a running turn looks for a message that arrived while it was working.
+INPUT_CHECK_SECONDS = 3.0
 SEARCH_QUIET_SECONDS = 20.0
 SEARCH_TIMEOUT_SECONDS = 90.0
 # Every send is bounded too: a wedged socket used to hold the turn (and the room's queue)
@@ -637,7 +639,7 @@ async def _tool_responses(call, session_key: str, character, channel=None,
 
 
 async def respond(question: str, session_key: str, character, channel=None,
-                  on_tool=None) -> str:
+                  on_tool=None, next_input=None) -> str:
     """One open Live session: she reads what she needs, then answers.
 
     The whole turn is on a clock. A socket that stops answering used to hold the room's
@@ -660,12 +662,33 @@ async def respond(question: str, session_key: str, character, channel=None,
                     turn_complete=True),
                 timeout=SEND_TIMEOUT_SECONDS,
             )
+            last_activity = time.monotonic()
             while True:
                 try:
                     message = await asyncio.wait_for(
-                        session.receive().__anext__(), timeout=QUIET_SECONDS)
-                except (asyncio.TimeoutError, StopAsyncIteration):
+                        session.receive().__anext__(), timeout=INPUT_CHECK_SECONDS)
+                except asyncio.TimeoutError:
+                    # Somebody may have spoken while this turn was working: what they said
+                    # belongs in the turn that is running, not in the next one.
+                    fresh = next_input() if next_input is not None else ""
+                    if fresh:
+                        log.info("New message joins the running turn: character=%s chars=%s",
+                                 character.id, len(fresh))
+                        text.clear()
+                        await asyncio.wait_for(
+                            session.send_client_content(
+                                turns=types.Content(
+                                    role="user", parts=[types.Part.from_text(text=fresh)]),
+                                turn_complete=True),
+                            timeout=SEND_TIMEOUT_SECONDS)
+                        last_activity = time.monotonic()
+                        continue
+                    if time.monotonic() - last_activity >= QUIET_SECONDS:
+                        break
+                    continue
+                except StopAsyncIteration:
                     break
+                last_activity = time.monotonic()
                 usage = getattr(message, "usage_metadata", None)
                 if usage is not None:
                     spent.append(usage_tpm_tokens(usage) or 0)

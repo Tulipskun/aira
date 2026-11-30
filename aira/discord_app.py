@@ -839,6 +839,18 @@ class AiraBot(commands.Bot):
                 lines.append(f"{who}: {text}")
         return "\n".join(lines)
 
+    def _fresh_input(self, channel_id: str) -> str:
+        """Whatever people said while the turn was working, as one piece of text."""
+        items = self.scheduler.take_pending(channel_id)
+        if not items:
+            return ""
+        for item in items:
+            _save_incoming_message(item)
+        lines = " ".join(f"{item.get('user_name') or item.get('user_id')}: "
+                         f"{' '.join(str(item.get('text') or '').split())}" for item in items)
+        return ("มีข้อความใหม่จากคนระหว่างที่คุณกำลังทำงาน:\n" + lines[:1500]
+                + "\nทำตามที่เขาบอกต่อจากงานที่กำลังทำอยู่")
+
     async def _autonomy_step(self, channel, session_key: str, last: dict | None = None) -> str:
         """One step of real work on whatever task is ready. Returns the task id, or "".
 
@@ -956,7 +968,8 @@ class AiraBot(commands.Bot):
                     await turn.start()
                     response = await process_character_reply(
                         incoming, character, prepared, input_saved=True,
-                        superseded=superseded, on_tool=turn.note)
+                        superseded=superseded, on_tool=turn.note,
+                        next_input=lambda: self._fresh_input(incoming["channel_id"]))
                     if not response["text"]:
                         await turn.discard()
                         log.info("Character chose silence: message=%s character=%s", batch_id, character.id)
@@ -1001,7 +1014,8 @@ class AiraBot(commands.Bot):
                     try:
                         response = await process_character_reply(
                             handoff_turn, nxt, prepared, input_saved=True,
-                            superseded=superseded, on_tool=card.note)
+                            superseded=superseded, on_tool=card.note,
+                            next_input=lambda: self._fresh_input(incoming["channel_id"]))
                     except Exception:
                         log.exception("Handoff turn failed: character=%s", nxt.id)
                         break
