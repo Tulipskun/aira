@@ -82,6 +82,11 @@ class Config:
     # text model, because the Live model answers with speech rather than fields.
     emotion_model: str = field(default_factory=lambda: str(
         _setting("emotionModel", "gemini-3.5-flash-lite")))
+    # Order matters: the first model that answers wins, the rest are there for the day
+    # the first one is quota-limited or unavailable.
+    assistant_fallback_models: tuple[str, ...] = field(default_factory=lambda: tuple(
+        part.strip() for part in str(os.environ.get("AIRA_ASSISTANT_FALLBACKS", "")).split(",")
+        if part.strip()))
     # Search runs on a model that can be given Google Search grounding.
     web_search_model: str = field(default_factory=lambda: str(
         _setting("webSearchModel", "gemini-2.5-flash-native-audio-latest")))
@@ -90,6 +95,13 @@ class Config:
     sqlite_path: Path = field(default_factory=lambda: _resolve_path(".aira/aira.db"))
     timezone: str = field(default_factory=lambda: str(_setting("timezone", "Asia/Bangkok")))
     health_port: int = 8091
+    # Deployments start at "run commands inside the project" and an owner can open the
+    # higher levels from the environment (AIRA_PERMISSION_LEVEL=1..5).
+    idle_chat: bool = field(default_factory=lambda: os.environ.get(
+        "AIRA_IDLE_CHAT", "true").strip().lower() not in {"0", "false", "no"})
+    permission_level: int = field(default_factory=lambda: int(
+        os.environ.get("AIRA_PERMISSION_LEVEL", "3")))
+    workspace_root: Path = field(default_factory=lambda: _resolve_path("workspaces"))
     images_dir: Path = field(default_factory=lambda: _resolve_path("images"))
     image_base_url: str = field(default_factory=lambda: str(_setting(
         "imageBaseUrl", "https://raw.githubusercontent.com/Tulipskun/aira/main/images")).rstrip("/"))

@@ -110,6 +110,29 @@ class Store:
         return {row["name"] for row in self.db.execute(f"PRAGMA table_info({table})")} if exists else set()
 
     def _initialize(self) -> None:
+        self.db.execute("""CREATE TABLE IF NOT EXISTS idle_wait(
+            session_key TEXT PRIMARY KEY,
+            next_open_at TEXT NOT NULL
+        )""")
+        # Work items with a state machine, so a task survives a restart and can be tracked.
+        self.db.execute("""CREATE TABLE IF NOT EXISTS tasks(
+            id TEXT PRIMARY KEY,
+            session_key TEXT NOT NULL,
+            title TEXT NOT NULL,
+            detail TEXT,
+            status TEXT NOT NULL DEFAULT 'pending',
+            owner_character TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            evidence TEXT
+        )""")
+        # What the team learned about the project itself, kept across restarts.
+        self.db.execute("""CREATE TABLE IF NOT EXISTS project_notes(
+            id TEXT PRIMARY KEY,
+            project TEXT NOT NULL,
+            text TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )""")
         self.db.execute("""CREATE TABLE IF NOT EXISTS messages(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             role TEXT NOT NULL CHECK(role IN ('user','model')),
@@ -408,6 +431,63 @@ class Store:
                 if row.get("id") == int(row_id):
                     row["discord_message_id"] = str(discord_message_id)
                     return
+
+    def idle_wait(self, session_key: str) -> str | None:
+        row = self.db.execute("SELECT next_open_at FROM idle_wait WHERE session_key=?",
+                              (session_key,)).fetchone()
+        return str(row["next_open_at"]) if row else None
+
+    def set_idle_wait(self, session_key: str, when: str) -> None:
+        self.db.execute(
+            """INSERT INTO idle_wait(session_key,next_open_at) VALUES(?,?)
+               ON CONFLICT(session_key) DO UPDATE SET next_open_at=excluded.next_open_at""",
+            (session_key, when))
+
+    TASK_STATES = ("pending", "planning", "assigned", "running", "reviewing",
+                   "completed", "blocked", "failed", "cancelled")
+
+    def add_task(self, task_id: str, session_key: str, title: str, detail: str,
+                 created_at: str) -> None:
+        self.db.execute(
+            """INSERT INTO tasks(id,session_key,title,detail,created_at,updated_at)
+               VALUES(?,?,?,?,?,?)""",
+            (task_id, session_key, title, detail, created_at, created_at))
+
+    def set_task_status(self, task_id: str, status: str, owner: str | None = None,
+                        evidence: str | None = None) -> bool:
+        if status not in self.TASK_STATES:
+            return False
+        cursor = self.db.execute(
+            """UPDATE tasks SET status=?, updated_at=?,
+                      owner_character=COALESCE(?, owner_character),
+                      evidence=COALESCE(?, evidence)
+               WHERE id=?""",
+            (status, utc_now(), owner, evidence, task_id))
+        return cursor.rowcount > 0
+
+    def get_task(self, task_id: str) -> dict | None:
+        row = self.db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+        return dict(row) if row else None
+
+    def open_tasks(self, session_key: str, limit: int = 20) -> list[dict]:
+        rows = self.db.execute(
+            """SELECT * FROM tasks WHERE session_key=?
+               AND status NOT IN ('completed','cancelled','failed')
+               ORDER BY created_at LIMIT ?""",
+            (session_key, limit)).fetchall()
+        return [dict(row) for row in rows]
+
+    def add_project_note(self, note_id: str, project: str, text: str, created_at: str) -> None:
+        self.db.execute(
+            "INSERT INTO project_notes(id,project,text,created_at) VALUES(?,?,?,?)",
+            (note_id, project, text, created_at))
+
+    def project_notes(self, project: str, limit: int = 8) -> list[dict]:
+        rows = self.db.execute(
+            """SELECT id, text, created_at FROM project_notes
+               WHERE project=? ORDER BY created_at DESC LIMIT ?""",
+            (project, limit)).fetchall()
+        return [dict(row) for row in rows]
 
     def save_note(self, note_id: str, text: str, embedding: list[float], timestamp: str,
                   session_key: str, user_id: str | None = None,

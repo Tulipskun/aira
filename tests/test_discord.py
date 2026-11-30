@@ -345,6 +345,7 @@ class BatchPipelineTests(unittest.IsolatedAsyncioTestCase):
                                                       "message_row_id": None})), \
              patch.object(bot, "_character_webhook", new=AsyncMock(return_value=webhook)), \
              patch.object(discord_app.store, "set_discord_message_id"), \
+             patch.object(discord_app.store, "open_tasks", return_value=[]), \
              patch.object(bot, "_mark_batch", new=AsyncMock()):
             await bot._process_batch(batch)
         webhook.send.assert_awaited_once()
@@ -396,6 +397,7 @@ class HandoffChainTests(unittest.IsolatedAsyncioTestCase):
                           new=AsyncMock(side_effect=[reviewer, None])) as decider, \
              patch.object(bot, "_character_webhook", new=AsyncMock(return_value=webhook)), \
              patch.object(discord_app.store, "set_discord_message_id"), \
+             patch.object(discord_app.store, "open_tasks", return_value=[]), \
              patch.object(bot, "_mark_batch", new=AsyncMock()):
             await bot._process_batch(batch)
         self.assertEqual(decider.await_count, 2)

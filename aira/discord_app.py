@@ -21,6 +21,7 @@ from .characters import character_session_key, load_characters, save_character
 from .config import ROOT, config, load_settings, save_settings
 from .media import prepare_attachments
 from .liveness import Liveness
+from .idle import idle_target_minutes, quiet_hours
 from .pipeline import (
     _save_incoming_message, decide_handoff, process_character_reply, room_history,
     select_characters, shutdown_pipeline,
@@ -65,6 +66,8 @@ QUEUE_WORKING = "✅"
 EMBED_COLOR = 0x7C6EE6
 # A chain of handoffs stops here; who answers next is the model's call, not a rule.
 MAX_HANDOFF_HOPS = 4
+# How many extra steps the team may take on an unfinished task in one batch.
+MAX_AUTONOMY_STEPS = 2
 # A turn that stops answering must not hold the room's queue forever.
 TURN_TIMEOUT_SECONDS = 240
 
@@ -371,6 +374,8 @@ class AiraBot(commands.Bot):
         self.scheduler = MessageScheduler(self._flush, debounce_ms=320, max_wait_ms=1500)
         self.tree.add_command(app_commands.Command(name="aira", description="เปิดแผงควบคุมผู้ดูแล Aira", callback=self.open_admin_panel))
         self.in_flight = 0
+        self.idle_task: asyncio.Task | None = None
+        self.last_turn_at = time.time()
         # One batch is answered at a time, in the order people sent their messages.
         self.batch_lock = asyncio.Lock()
         self.queue_tasks: set[asyncio.Task] = set()
@@ -437,6 +442,11 @@ class AiraBot(commands.Bot):
         if self.health_server is None:
             self.health_server = await self.start_health_server()
         self.liveness.start()
+        channel_id = get_response_channel_id()
+        if config.idle_chat and channel_id and self.idle_task is None:
+            self.idle_task = asyncio.create_task(self._run_idle_loop(channel_id),
+                                                 name="aira-idle")
+            log.info("Idle openings enabled: channel=%s", channel_id)
 
     async def start_health_server(self):
         from aiohttp import web
@@ -608,6 +618,81 @@ class AiraBot(commands.Bot):
                 continue
             self._spawn_queue_note(channel, int(message_id), emoji, clear)
 
+    async def _run_idle_loop(self, channel_id: str) -> None:
+        """Let the room speak on its own, but only when the model says there is a reason."""
+        try:
+            while not self._closed:
+                await asyncio.sleep(60)
+                if self.in_flight or self.scheduler.has_pending():
+                    continue
+                now = datetime.now(ZoneInfo(config.timezone))
+                if quiet_hours(now):
+                    continue
+                quiet_minutes = (time.time() - self.last_turn_at) / 60
+                target = idle_target_minutes(now)
+                if quiet_minutes < target:
+                    continue
+                channel = self.get_channel(int(channel_id))
+                if not isinstance(channel, (discord.TextChannel, discord.Thread)):
+                    continue
+                await self._try_opening(channel, quiet_minutes)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Idle loop failed; it will not continue")
+            self.idle_task = None
+
+    async def _try_opening(self, channel, quiet_minutes: float) -> None:
+        everyone = load_characters()
+        session_key = next((key for key in [group_session_key(str(channel.id))]
+                            if key), f"channel:{channel.id}")
+        history = self._room_transcript(session_key)
+        shared_input = "\n".join([
+            f"ห้อง Discord เงียบมา {int(quiet_minutes)} นาที",
+            "บทสนทนาล่าสุด:",
+            history[-1500:] or "(ยังไม่มี)",
+            "หลักการ: เริ่มพูดเฉพาะเมื่อมีเรื่องที่ค้างหรือน่าสนใจจริง ไม่ต้องพูดเพื่อให้มีเสียง",
+        ])
+        try:
+            chosen = await gemini.decide_opening(
+                shared_input, {item.id: item.name for item in everyone})
+        except Exception:
+            log.exception("Opening decision failed; the room stays quiet")
+            return
+        speaker = next((item for item in everyone if item.id == chosen), None)
+        if speaker is None:
+            log.info("Idle opening skipped: nobody had a reason to speak")
+            self.last_turn_at = time.time()
+            return
+        card = CharacterTurn(channel, speaker, self._character_webhook)
+        await card.start()
+        message = {
+            "user_id": "0", "user": "ห้องแชท", "text": "",
+            "timestamp": utc_now(), "session_key": session_key, "speakers": [],
+            "character_turn": True, "opening": True, "channel": channel,
+        }
+        try:
+            response = await asyncio.wait_for(
+                process_character_reply(message, speaker, None, input_saved=True,
+                                        on_tool=card.note),
+                timeout=TURN_TIMEOUT_SECONDS)
+        except Exception:
+            log.exception("Opening turn failed: character=%s", speaker.id)
+            await card.discard()
+            self.last_turn_at = time.time()
+            return
+        if not response.get("text"):
+            await card.discard()
+            self.last_turn_at = time.time()
+            return
+        response["character"] = speaker
+        sent = await self._deliver_turn(channel, speaker, card, response,
+                                        {"channel_id": str(channel.id),
+                                         "user_id": "0", "user": "ห้องแชท"},
+                                        "idle")
+        log.info("Idle opening spoken: character=%s message=%s", speaker.id, sent.id)
+        self.last_turn_at = time.time()
+
     async def _flush(self, messages: list[dict]):
         if not messages or messages[0]["channel_id"] != get_response_channel_id():
             return
@@ -654,6 +739,7 @@ class AiraBot(commands.Bot):
         if not isinstance(channel, (discord.TextChannel, discord.Thread)):
             return
         self.in_flight += 1
+        self.last_turn_at = time.time()
         batch_id = messages[-1].get("message_id", "unknown")
         log.info("Processing batch: last_message=%s channel=%s messages=%s",
                  batch_id, messages[-1].get("channel_id"), len(messages))
@@ -757,6 +843,49 @@ class AiraBot(commands.Bot):
                                    "tools": response.get("tools") or [],
                                    "discord_message_id": str(sent.id)})
 
+            # Unfinished tasks keep the team working without a new instruction from the
+            # person: the open task is handed back with what is still missing.
+            for _step in range(MAX_AUTONOMY_STEPS):
+                open_tasks = store.open_tasks(incoming["session_key"])
+                if not open_tasks:
+                    break
+                task = open_tasks[0]
+                owner = next((item for item in load_characters()
+                              if item.id == task.get("owner_character")), None)
+                if owner is None:
+                    owner = next((item for item in load_characters() if item.assistant), None)
+                if owner is None:
+                    break
+                log.info("Autonomy step: task=%s status=%s owner=%s", task["id"],
+                         task["status"], owner.id)
+                follow_up = {
+                    **incoming,
+                    "text": (f"งานค้าง [{task['id']}] {task['title']} (สถานะ {task['status']})\n"
+                             "ทำขั้นต่อไปให้เสร็จ แล้วอัปเดตสถานะด้วย task_update "
+                             "พร้อมหลักฐานผลรันจริง ถ้าติดที่ต้องขอข้อมูลจากคน ให้ตั้งเป็น blocked"),
+                    "character_turn": True,
+                    "autonomy": True,
+                    "timestamp": utc_now(),
+                    "discord_message_id": str(outputs[-1]["discord_message_id"]) if outputs else None,
+                }
+                card = CharacterTurn(channel, owner, self._character_webhook)
+                await card.start()
+                try:
+                    response = await asyncio.wait_for(
+                        process_character_reply(follow_up, owner, prepared, input_saved=True,
+                                                superseded=superseded, on_tool=card.note),
+                        timeout=TURN_TIMEOUT_SECONDS)
+                except Exception:
+                    log.exception("Autonomy step failed: task=%s", task["id"])
+                    break
+                if not response["text"]:
+                    await card.discard()
+                    break
+                response["character"] = owner
+                sent = await self._deliver_turn(channel, owner, card, response, last, batch_id)
+                outputs.append({**response, "discord_message_id": str(sent.id)})
+                log.info("Autonomy step answered: task=%s character=%s", task["id"], owner.id)
+
             if failed and not outputs and len(failed) == len(selected):
                 raise RuntimeError("All selected characters failed: " + ", ".join(failed))
             if not outputs:
@@ -781,6 +910,10 @@ class AiraBot(commands.Bot):
             return
         self._closed = True
         await self.scheduler.close()
+        if self.idle_task is not None and not self.idle_task.done():
+            self.idle_task.cancel()
+            await asyncio.gather(self.idle_task, return_exceptions=True)
+            self.idle_task = None
         if self.queue_tasks:
             await asyncio.gather(*self.queue_tasks, return_exceptions=True)
         self.queue_tasks.clear()

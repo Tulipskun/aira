@@ -215,3 +215,16 @@ class ToolCapTests(unittest.IsolatedAsyncioTestCase):
             reply = await asyncio.wait_for(assistant.respond("hi", "group:1", writer()), timeout=5)
         self.assertEqual(reply, "")
         self.assertEqual(session.sent, 3)
+
+
+class OpeningToolTests(unittest.IsolatedAsyncioTestCase):
+    async def test_the_room_opens_only_when_the_model_has_a_reason(self):
+        from aira import gemini
+        with patch.object(gemini, "decide_speakers",
+                          new=AsyncMock(return_value={"isla": 0.1, "gemini-chan": 0.05})):
+            self.assertEqual(await gemini.decide_opening("เงียบแล้ว", {"isla": "Isla",
+                                                                     "gemini-chan": "Chan"}), "")
+        with patch.object(gemini, "decide_speakers",
+                          new=AsyncMock(return_value={"isla": 0.9, "gemini-chan": 0.1})):
+            self.assertEqual(await gemini.decide_opening("เงียบแล้ว", {"isla": "Isla",
+                                                                     "gemini-chan": "Chan"}), "isla")

@@ -20,7 +20,7 @@ from pathlib import Path
 
 from google.genai import types
 
-from . import gemini
+from . import gemini, permissions
 from .characters import CHAR_DIR, load_characters
 from .config import ROOT, config
 from .store import store, utc_now
@@ -99,6 +99,39 @@ DECLARATIONS = [
         parameters={"type": "object",
                     "properties": {"query": {"type": "string", "description": "เรื่องที่อยากนึกออก"}},
                     "required": ["query"]}),
+    types.FunctionDeclaration(
+        name="task_create",
+        description="สร้างงานที่ต้องทำต่อ (เก็บสถานะไว้ข้ามการรีสตาร์ท)",
+        parameters={"type": "object",
+                    "properties": {"title": {"type": "string", "description": "ชื่องาน"},
+                                   "detail": {"type": "string", "description": "รายละเอียด"}},
+                    "required": ["title"]}),
+    types.FunctionDeclaration(
+        name="task_update",
+        description="เปลี่ยนสถานะงาน: pending, planning, assigned, running, reviewing, "
+                    "completed, blocked, failed, cancelled พร้อมหลักฐานได้",
+        parameters={"type": "object",
+                    "properties": {"task_id": {"type": "string"},
+                                   "status": {"type": "string"},
+                                   "evidence": {"type": "string",
+                                                "description": "ผลรัน/ลิงก์/ข้อความยืนยัน"}},
+                    "required": ["task_id", "status"]}),
+    types.FunctionDeclaration(
+        name="task_list",
+        description="ดูงานที่ยังไม่จบทั้งหมดพร้อมสถานะ",
+        parameters={"type": "object", "properties": {}}),
+    types.FunctionDeclaration(
+        name="project_remember",
+        description="จดความรู้หรือความคืบหน้าของโปรเจกต์ไว้ใช้ในงานครั้งต่อไป",
+        parameters={"type": "object",
+                    "properties": {"note": {"type": "string", "description": "เรื่องที่ต้องจำ"}},
+                    "required": ["note"]}),
+    types.FunctionDeclaration(
+        name="fetch_url",
+        description="เปิดอ่านหน้าเว็บหนึ่งหน้าและคืนข้อความ (เอกสาร API, issue, บทความ)",
+        parameters={"type": "object",
+                    "properties": {"url": {"type": "string", "description": "URL แบบ https"}},
+                    "required": ["url"]}),
     types.FunctionDeclaration(
         name="web_search",
         description="ค้นข้อมูลบนเว็บผ่าน Google Search",
@@ -229,6 +262,63 @@ def _tail(log_file: Path, limit: int = 1200) -> str:
     return _redact(text[-limit:])
 
 
+def _task_create(title: str, detail: str, session_key: str, character) -> dict:
+    text = " ".join(str(title or "").split())[:200]
+    if not text:
+        return {"error": "ต้องมีชื่องาน"}
+    task_id = uuid.uuid4().hex[:8]
+    store.add_task(task_id, session_key, text,
+                   " ".join(str(detail or "").split())[:2000], utc_now())
+    store.set_task_status(task_id, "running", owner=character.id)
+    return {"task_id": task_id, "title": text, "status": "running"}
+
+
+def _task_update(task_id: str, status: str, evidence: str, character) -> dict:
+    value = str(status or "").strip()
+    if value not in store.TASK_STATES:
+        return {"error": f"สถานะไม่ถูกต้อง: {value}"}
+    done = store.set_task_status(str(task_id).strip(), value, owner=character.id,
+                                 evidence=" ".join(str(evidence or "").split())[:500] or None)
+    if not done:
+        return {"error": "ไม่พบงานนี้"}
+    return {"task_id": task_id, "status": value}
+
+
+FETCH_LIMIT_CHARS = 6000
+
+
+def _project_remember(note: str) -> dict:
+    text = " ".join(str(note or "").split())[:600]
+    if not text:
+        return {"error": "ไม่มีอะไรจะจด"}
+    store.add_project_note(uuid.uuid4().hex[:10], ROOT.name, text, utc_now())
+    return {"saved": text}
+
+
+async def _fetch_url(url: str) -> dict:
+    import re
+    import aiohttp
+
+    target = str(url or "").strip()
+    if not re.match(r"^https://", target):
+        return {"error": "รับเฉพาะ URL แบบ https"}
+    try:
+        timeout = aiohttp.ClientTimeout(total=20, connect=8)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(target, allow_redirects=True) as response:
+                if response.status >= 400:
+                    return {"error": f"ปลายทางตอบ HTTP {response.status}"}
+                raw = await response.read()
+    except Exception as exc:
+        return {"error": f"เปิดหน้าเว็บไม่ได้: {type(exc).__name__}"}
+    html = raw.decode("utf-8", "replace")
+    html = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", html)
+    text = re.sub(r"<[^>]+>", " ", html)
+    text = re.sub(r"\s+", " ", text).strip()
+    return {"url": target, "content": text[:FETCH_LIMIT_CHARS],
+            "truncated": len(text) > FETCH_LIMIT_CHARS}
+
+
 def note_session(character) -> str:
     """Each assistant keeps its own notes; one's memory is not another's."""
     return f"assistant:{character.id}:notes"
@@ -333,6 +423,9 @@ def describe_tool_call(name: str, arguments: dict) -> str:
 
 async def run_tool(name: str, arguments: dict, session_key: str, character, channel=None,
                    on_tool=None) -> dict:
+    refusal = permissions.allowed(name, arguments)
+    if refusal:
+        return {"error": refusal}
     if on_tool is not None:
         await on_tool(character, describe_tool_call(name, arguments))
     if name == "read_file":
@@ -343,6 +436,21 @@ async def run_tool(name: str, arguments: dict, session_key: str, character, chan
         return await _bash(arguments.get("command", ""))
     if name == "web_search":
         return await _web_search(arguments.get("query", ""))
+    if name == "task_create":
+        return _task_create(arguments.get("title", ""), arguments.get("detail", ""),
+                            session_key, character)
+    if name == "task_update":
+        return _task_update(arguments.get("task_id", ""), arguments.get("status", ""),
+                            arguments.get("evidence", ""), character)
+    if name == "task_list":
+        return {"tasks": [{"task_id": row["id"], "title": row["title"],
+                           "status": row["status"], "owner": row.get("owner_character"),
+                           "evidence": row.get("evidence")}
+                          for row in store.open_tasks(session_key)]}
+    if name == "project_remember":
+        return _project_remember(arguments.get("note", ""))
+    if name == "fetch_url":
+        return await _fetch_url(arguments.get("url", ""))
     if name == "remember":
         return await _remember(arguments.get("note", ""), session_key, character)
     if name == "recall":
@@ -397,10 +505,17 @@ async def respond(question: str, session_key: str, character, channel=None,
     calls = 0
     guard = SESSION_TIMEOUT_SECONDS + SEND_TIMEOUT_SECONDS * 3
 
-    async def session_body() -> None:
+    def _model_chain() -> list[str]:
+        chain = [config.assistant_model, *config.assistant_fallback_models]
+        seen: list[str] = []
+        for item in chain:
+            if item and item not in seen:
+                seen.append(item)
+        return seen or [config.assistant_model]
+
+    async def session_body_for(model: str) -> None:
         nonlocal calls
-        async with client.aio.live.connect(model=config.assistant_model,
-                                           config=_live_config(_persona(character))) as session:
+        async with client.aio.live.connect(model=model, config=_live_config(_persona(character))) as session:
             await asyncio.wait_for(
                 session.send_client_content(
                     turns=types.Content(role="user", parts=[types.Part.from_text(text=question)]),
@@ -413,7 +528,6 @@ async def respond(question: str, session_key: str, character, channel=None,
                     message = await asyncio.wait_for(
                         session.receive().__anext__(), timeout=QUIET_SECONDS)
                 except (asyncio.TimeoutError, StopAsyncIteration):
-                    # Nothing more is coming on this connection: she is done.
                     break
                 usage = getattr(message, "usage_metadata", None)
                 if usage is not None:
@@ -422,10 +536,9 @@ async def respond(question: str, session_key: str, character, channel=None,
                 if call:
                     calls += 1
                     if calls > MAX_TOOL_CALLS:
-                        log.warning("Tool calls reached the cap (%s); answering with what "
-                                    "it has: character=%s", MAX_TOOL_CALLS, character.id)
+                        log.warning("Tool calls reached the cap (%s); answering: character=%s",
+                                    MAX_TOOL_CALLS, character.id)
                         break
-                    # What she said before looking things up is not the answer.
                     text.clear()
                     await asyncio.wait_for(
                         session.send_tool_response(
@@ -444,12 +557,21 @@ async def respond(question: str, session_key: str, character, channel=None,
                     break
 
     try:
-        await asyncio.wait_for(session_body(), timeout=guard)
-    except asyncio.TimeoutError:
-        log.warning("Assistant session ran past %ss; answering with what it had: chars=%s",
-                    guard, len(" ".join(text)))
-    except Exception:
-        log.exception("Assistant session failed: character=%s", character.id)
+        for model in _model_chain():
+            try:
+                await asyncio.wait_for(session_body_for(model), timeout=guard)
+                break
+            except asyncio.TimeoutError:
+                log.warning("Assistant session on %s ran past %ss; answering with what it had",
+                            model, guard)
+                break
+            except Exception as exc:
+                log.warning("Assistant model failed: model=%s error=%s", model,
+                            type(exc).__name__)
+                text.clear()
+                calls = 0
+        else:
+            log.error("No assistant model answered: character=%s", character.id)
     finally:
         await assistant_token_budget.settle(reservation, sum(spent) or estimate)
     reply = " ".join(" ".join(text).split())

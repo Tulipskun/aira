@@ -262,6 +262,22 @@ async def decide_speakers(shared_input: str, questions: dict[str, str]) -> dict[
             for key, answer in (getattr(response, "answers", None) or {}).items()}
 
 
+async def decide_opening(shared_input: str, characters: dict[str, str]) -> str:
+    """Whether the quiet room should be opened again, and by whom.
+
+    The same yes/no channel the speaker choice uses: a score above the threshold means the
+    model thinks there is something to say, and the highest score names who says it.
+    """
+    questions = {
+        key: (f"ห้องเงียบมานานแล้ว {name} มีเรื่องที่ควรเริ่มพูดตอนนี้จริง ๆ หรือไม่ "
+              "ถ้าไม่มีอะไรน่าสนใจจริง ให้ตอบไม่")
+        for key, name in characters.items()
+    }
+    scores = await decide_speakers(shared_input, questions)
+    best = max(characters, key=lambda key: scores.get(key, 0.0))
+    return best if scores.get(best, 0.0) >= SPEAKER_THRESHOLD else ""
+
+
 async def decide_speaker(shared_input: str, candidates: dict[str, str]) -> str:
     """Which one of them answers. The question has no "nobody" option on purpose.
 

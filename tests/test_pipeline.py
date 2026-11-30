@@ -357,3 +357,56 @@ class EmotionTests(unittest.IsolatedAsyncioTestCase):
              patch.object(gemini, "_image_names", return_value=["x.png"]):
             emotion = await gemini.describe_emotion("ok", "isla")
         self.assertEqual(emotion["image"], "")
+
+
+class PhaseTests(unittest.IsolatedAsyncioTestCase):
+    """The pieces the platform plan asks for, each on its own."""
+
+    async def asyncSetUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.temp.name) / "phase.db")
+        self.patches = [patch.object(pipeline, "store", self.store)]
+        for item in self.patches:
+            item.start()
+
+    async def asyncTearDown(self):
+        for item in self.patches:
+            item.stop()
+        self.store.close()
+        self.temp.cleanup()
+
+    def test_a_task_keeps_its_state_until_it_is_closed(self):
+        self.store.add_task("t1", "group:1", "host the game", "", utc_now())
+        self.assertTrue(self.store.set_task_status("t1", "running", owner="gemini-chan"))
+        tasks = self.store.open_tasks("group:1")
+        self.assertEqual(tasks[0]["status"], "running")
+        self.store.set_task_status("t1", "completed", evidence="tests pass")
+        self.assertEqual(self.store.open_tasks("group:1"), [])
+        self.assertEqual(self.store.get_task("t1")["evidence"], "tests pass")
+
+    def test_an_unknown_state_is_refused(self):
+        self.store.add_task("t2", "group:1", "x", "", utc_now())
+        self.assertFalse(self.store.set_task_status("t2", "banana"))
+
+    def test_a_task_and_a_project_note_travel_with_the_request(self):
+        self.store.add_task("t3", "group:1", "เพิ่มเทสต์ให้ endpoint", "", utc_now())
+        self.store.add_project_note("n1", "aira", "รันเทสต์ด้วย .venv/bin/python", utc_now())
+        question = pipeline.build_question({
+            "text": "ต่อเลย", "user": "Alice",
+            "open_tasks": self.store.open_tasks("group:1"),
+            "project_notes": self.store.project_notes("aira"),
+        })
+        self.assertIn("เพิ่มเทสต์ให้ endpoint", question)
+        self.assertIn("รันเทสต์ด้วย .venv/bin/python", question)
+
+
+class PermissionTests(unittest.TestCase):
+    def test_a_command_costs_the_level_it_needs(self):
+        from aira import permissions
+        from aira.config import config
+        with patch.object(config, "permission_level", 3):
+            self.assertEqual(permissions.allowed("bash", {"command": "ls"}), "")
+            self.assertIn("ระดับ 4", permissions.allowed("bash", {"command": "git push origin main"}))
+            self.assertIn("ระดับ 5", permissions.allowed("bash", {"command": "pkill -f main.py"}))
+        with patch.object(config, "permission_level", 5):
+            self.assertEqual(permissions.allowed("bash", {"command": "git push origin main"}), "")

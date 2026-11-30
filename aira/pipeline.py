@@ -11,7 +11,7 @@ from .characters import (
     Character, character_session_key, find_mentioned_characters, load_characters,
     load_character_prompt, resolve_character_speakers,
 )
-from .config import config
+from .config import ROOT, config
 from . import gemini
 from .gemini import (
     decide_addressed, decide_speakers, decide_speaker,
@@ -316,6 +316,16 @@ def build_question(message: dict) -> str:
     media = str(message.get("media_summary") or "").strip()
     if media:
         lines.append("ไฟล์แนบในคำขอ: " + media)
+    tasks = message.get("open_tasks") or []
+    if tasks:
+        lines.append("งานที่ยังไม่จบในห้องนี้:")
+        lines += [f"- [{item['id']}] {item['title']} — {item['status']}" for item in tasks]
+        lines.append("")
+    notes = message.get("project_notes") or []
+    if notes:
+        lines.append("สิ่งที่ทีมเรียนรู้เกี่ยวกับโปรเจกต์นี้:")
+        lines += [f"- {item['text']}" for item in notes]
+        lines.append("")
     tail = message.get("recent_lines") or []
     if tail:
         lines.append("บทสนทนาก่อนหน้า (ท้ายห้อง):")
@@ -394,7 +404,9 @@ async def process_assistant_turn(message: dict, character: Character,
     empty = {"character": character, "text": "", "message_row_id": None,
              "character_turn": False, "next_speaker_id": "", "mood": "",
              "color": None, "image": ""}
-    if message.get("ambient") or (message.get("character_turn") and not message.get("handoff")):
+    allowed_turn = (message.get("handoff") or message.get("autonomy")
+                    or message.get("opening"))
+    if message.get("ambient") or (message.get("character_turn") and not allowed_turn):
         log.info("Assistant stays out of this turn: character=%s source=%s", character.id,
                  "handoff" if message.get("handoff") else "not a person")
         return empty
