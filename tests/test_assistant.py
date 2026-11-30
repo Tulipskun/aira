@@ -169,55 +169,6 @@ class TurnDeadlineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply, "")
 
 
-class ToolCapTests(unittest.IsolatedAsyncioTestCase):
-    async def test_the_turn_stops_after_the_call_cap(self):
-        from types import SimpleNamespace as NS
-        from aira.token_budget import SlidingWindowTokenBudget
-
-        call = NS(function_calls=[NS(name="task_list", args={}, id="c1")])
-
-        class Endless:
-            def __init__(self):
-                self.sent = 0
-
-            async def send_client_content(self, **_kwargs):
-                return None
-
-            async def send_tool_response(self, **_kwargs):
-                self.sent += 1
-
-            async def receive(self):
-                while True:
-                    yield NS(tool_call=call)
-
-        session = Endless()
-
-        class Live:
-            def connect(self, **_kwargs):
-                class Ctx:
-                    async def __aenter__(self_inner):
-                        return session
-
-                    async def __aexit__(self_inner, *_exc):
-                        return False
-
-                return Ctx()
-
-        fake = SimpleNamespace(aio=SimpleNamespace(live=Live()))
-        with patch.object(assistant.gemini, "live_client", return_value=fake), \
-             patch.object(assistant, "MAX_TOOL_CALLS", 3), \
-             patch.object(assistant, "QUIET_SECONDS", 0.05), \
-             patch.object(assistant, "store", Store(Path(tempfile.mkdtemp()) / "c.db")), \
-             patch.object(assistant, "assistant_token_budget",
-                          SlidingWindowTokenBudget(limit=10_000_000)), \
-             patch("aira.assistant._tool_responses",
-                   new=AsyncMock(return_value=[])):
-            reply = await asyncio.wait_for(assistant.respond("hi", "group:1", writer()), timeout=5)
-        # the cap answers with a status instead of leaving the room silent
-        self.assertIn("ครบ", reply)
-        self.assertEqual(session.sent, 3)
-
-
 class OpeningToolTests(unittest.IsolatedAsyncioTestCase):
     async def test_the_room_opens_only_when_the_model_has_a_reason(self):
         from aira import gemini

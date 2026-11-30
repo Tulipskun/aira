@@ -44,9 +44,6 @@ SESSION_TIMEOUT_SECONDS = 150.0
 # Every send is bounded too: a wedged socket used to hold the turn (and the room's queue)
 # for as long as the connection lived.
 SEND_TIMEOUT_SECONDS = 20.0
-# A model that cannot see its own service log will try twenty ways of reading it. The
-# cap ends the turn with what it has instead of burning the allowance on retries.
-MAX_TOOL_CALLS = 16
 MAX_TOOL_RESULT_CHARS = 3000
 READ_LIMIT_CHARS = 8000
 SEARCH_RESULT_LIMIT = 20
@@ -640,10 +637,6 @@ async def respond(question: str, session_key: str, character, channel=None,
                 call = getattr(message, "tool_call", None)
                 if call:
                     calls += 1
-                    if calls > MAX_TOOL_CALLS:
-                        log.warning("Tool calls reached the cap (%s); answering: character=%s",
-                                    MAX_TOOL_CALLS, character.id)
-                        break
                     text.clear()
                     await asyncio.wait_for(
                         session.send_tool_response(
@@ -671,10 +664,6 @@ async def respond(question: str, session_key: str, character, channel=None,
         await assistant_token_budget.settle(reservation, sum(spent) or estimate)
         store.record_usage(character.id, config.assistant_model, sum(spent) or estimate)
     reply = " ".join(" ".join(text).split())
-    if not reply and calls >= MAX_TOOL_CALLS:
-        # Never leave the room silent after real work: say what happened instead.
-        reply = (f"ขอโทษค่ะ ฉันใช้เครื่องมือครบ {MAX_TOOL_CALLS} ครั้งแล้วแต่ยังไม่ได้คำตอบ "
-                 "ช่วยบอกให้แคบลงอีกครั้งได้ไหมคะ")
     log.info("Assistant reply: question_chars=%s tool_calls=%s reply_chars=%s input_tokens=%s",
              len(question), calls, len(reply), sum(spent) or estimate)
     return reply
