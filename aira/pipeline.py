@@ -352,8 +352,43 @@ def build_question(message: dict) -> str:
     return "\n".join(lines)
 
 
+def work_summary(session_key: str, limit: int = 5) -> str:
+    """What the room still owes, written the way the decision models read it."""
+    rows = store.open_tasks(session_key, limit=limit)
+    if not rows:
+        return ""
+    return "\n".join(
+        f"- [{row['status']}] {row['title']}"
+        + (f" (ทำโดย {row['owner_character']})" if row.get("owner_character") else "")
+        for row in rows)
+
+
+async def decide_task_owner(task: dict, characters: list[Character]) -> Character | None:
+    """Who moves this task next. The state decides the question, the model decides the who."""
+    if not characters:
+        return None
+    roster = "\n".join(f"{item.id}: {item.name} ({item.role or 'ผู้ช่วย'})" for item in characters)
+    shared_input = "\n".join([
+        "ทีมผู้ช่วย AI:",
+        roster,
+        f"งาน: {task.get('title') or '(ไม่มีชื่อ)'}",
+        f"สถานะ: {task.get('status')}",
+        f"คนที่ทำ: {task.get('owner_character') or '(ยังไม่มี)'}",
+        f"หลักฐานล่าสุด: {str(task.get('evidence') or '')[:300] or '(ไม่มี)'}",
+        "หลักการ: งานที่ยังไม่ผ่านการตรวจและยังไม่มีผลเทสต์จริง ต้องให้คนที่ไม่ได้ทำเป็นคนทำต่อ "
+        "ส่วนงานที่ยังทำไม่เสร็จให้คนที่ทำอยู่ทำต่อ",
+    ])
+    try:
+        picked = await decide_speaker(shared_input, {
+            item.id: f"{item.name} ({item.role or 'ผู้ช่วย'})" for item in characters})
+    except Exception:
+        log.exception("Task owner decision failed; the work waits for a person")
+        return None
+    return next((item for item in characters if item.id == picked), None)
+
+
 async def decide_handoff(request: str, spoken: list[dict],
-                         characters: list[Character]) -> Character | None:
+                         characters: list[Character], work: str = "") -> Character | None:
     """Whether the work should now pass to another assistant, and to whom.
 
     Nothing here maps a request to a role: the decision model reads what was asked and
@@ -372,6 +407,7 @@ async def decide_handoff(request: str, spoken: list[dict],
         ("เครื่องมือที่ใช้ในเทิร์นนี้: " + ", ".join(spoken[-1].get("tools") or []))
         if spoken[-1].get("tools") else "",
         f"คำขอของผู้ใช้: {' '.join(request.split())[:600] or '(ไม่ระบุ)'}",
+        ("งานที่ค้างอยู่ในห้อง:\n" + work) if work else "",
         "ที่คุยกันในเทิร์นนี้ (ล่าสุดอยู่ท้าย):",
         "\n".join(f"{item['character'].name}: {' '.join(item['text'].split())[:600]}"
                    for item in said),

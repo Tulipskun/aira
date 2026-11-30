@@ -23,8 +23,8 @@ from .media import prepare_attachments
 from .liveness import Liveness
 from .idle import idle_target_minutes, quiet_hours
 from .pipeline import (
-    _save_incoming_message, decide_handoff, process_character_reply, room_history,
-    select_characters, shutdown_pipeline,
+    _save_incoming_message, decide_handoff, decide_task_owner, process_character_reply,
+    room_history, select_characters, shutdown_pipeline, work_summary,
 )
 from .scheduler import MessageScheduler
 from .store import group_session_key, store, utc_now
@@ -900,7 +900,8 @@ class AiraBot(commands.Bot):
                 for _hop in range(MAX_HANDOFF_HOPS):
                     previous = spoken[-1]
                     team = load_characters()
-                    nxt = await decide_handoff(incoming["text"], spoken, team)
+                    nxt = await decide_handoff(incoming["text"], spoken, team,
+                                               work_summary(incoming["session_key"]))
                     if nxt is None:
                         break
                     log.info("Handoff: from=%s to=%s hop=%s", previous["character"].id, nxt.id,
@@ -946,11 +947,10 @@ class AiraBot(commands.Bot):
                 task = next((item for item in open_tasks if _task_ready(item)), None)
                 if task is None:
                     break
-                owner = next((item for item in load_characters()
-                              if item.id == task.get("owner_character")), None)
+                everyone = load_characters()
+                owner = await decide_task_owner(task, everyone)
                 if owner is None:
-                    owner = next((item for item in load_characters() if item.assistant), None)
-                if owner is None:
+                    log.info("Autonomy: nobody took task %s; it waits for a person", task["id"])
                     break
                 signature = (task["id"], task["status"])
                 log.info("Autonomy step: task=%s status=%s owner=%s", task["id"],

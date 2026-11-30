@@ -536,3 +536,33 @@ class AutonomyGateTests(unittest.TestCase):
         self.assertFalse(_task_ready({"status": "blocked"}))
         self.assertFalse(_task_ready({"status": "completed"}))
         self.assertFalse(_task_ready({"status": "cancelled"}))
+
+
+class TaskOwnerTests(unittest.IsolatedAsyncioTestCase):
+    """A task moves to whoever the model says, not always to whoever started it."""
+
+    async def asyncSetUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.temp.name) / "owner.db")
+        self.patch = patch.object(pipeline, "store", self.store)
+        self.patch.start()
+
+    async def asyncTearDown(self):
+        self.patch.stop()
+        self.store.close()
+        self.temp.cleanup()
+
+    async def test_the_open_work_is_written_for_the_handoff(self):
+        self.store.add_task("t1", "group:1", "ทำให้เกมโฮสต์ได้", "", utc_now())
+        self.store.set_task_status("t1", "reviewing", owner="gemini-chan")
+        text = pipeline.work_summary("group:1")
+        self.assertIn("reviewing", text)
+        self.assertIn("gemini-chan", text)
+        self.assertEqual(pipeline.work_summary("group:2"), "")
+
+    async def test_the_reviewer_is_who_the_model_names(self):
+        task = {"title": "ทำให้เกมโฮสต์ได้", "status": "reviewing",
+                "owner_character": "gemini-chan", "evidence": "ยังไม่มีผลเทสต์"}
+        with patch.object(pipeline, "decide_speaker", new=AsyncMock(return_value="origami")):
+            owner = await pipeline.decide_task_owner(task, team())
+        self.assertEqual(owner.id, "origami")
