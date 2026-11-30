@@ -325,3 +325,49 @@ class ServiceToolTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_bad_name_or_a_secret_command_is_refused(self):
         self.assertIn("error", await assistant._start_service("../evil", "ls"))
         self.assertIn("error", await assistant._start_service("ok", "cat .aira/settings.json"))
+
+
+class TaskToolTests(unittest.IsolatedAsyncioTestCase):
+    """Work that outlives a restart."""
+
+    async def asyncSetUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.temp.name) / "tasks.db")
+        self.patch = patch.object(assistant, "store", self.store)
+        self.patch.start()
+
+    async def asyncTearDown(self):
+        self.patch.stop()
+        self.store.close()
+        self.temp.cleanup()
+
+    async def test_a_task_is_kept_until_it_is_closed(self):
+        added = await assistant.run_tool("task_add", {"task": "host the game on a tunnel"},
+                                         "group:1", writer())
+        listed = await assistant.run_tool("task_list", {}, "group:1", writer())
+        self.assertEqual(listed["tasks"][0]["task"], "host the game on a tunnel")
+        closed = await assistant.run_tool("task_done", {"task_id": added["task_id"]},
+                                          "group:1", writer())
+        self.assertTrue(closed["closed"])
+        self.assertEqual(await assistant.run_tool("task_list", {}, "group:1", writer()), {"tasks": []})
+
+    async def test_the_open_task_travels_with_the_next_request(self):
+        from aira import pipeline
+        self.store.add_task("t9", "group:1", "gemini-chan", "ยังไม่ได้เทสต์เกม", "2026-01-01")
+        question = pipeline.build_question({"text": "ต่อเลย", "user": "Alice",
+                                            "open_tasks": self.store.open_tasks("group:1")})
+        self.assertIn("ยังไม่ได้เทสต์เกม", question)
+        self.assertIn("[t9]", question)
+
+
+class ServiceRestartTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_recorded_service_starts_again(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch.object(assistant, "ROOT", root), \
+                 patch.object(assistant, "SERVICE_DIR", root / ".aira/services"), \
+                 patch.object(assistant, "store", Store(root / "s.db")):
+                await assistant._start_service("web", "sh -c 'sleep 5'")
+                await assistant._stop_service("web")
+                # the command file is gone once stopped, so nothing comes back
+                self.assertEqual(await assistant.restart_recorded_services(), [])

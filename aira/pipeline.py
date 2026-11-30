@@ -316,6 +316,11 @@ def build_question(message: dict) -> str:
     media = str(message.get("media_summary") or "").strip()
     if media:
         lines.append("ไฟล์แนบในคำขอ: " + media)
+    open_tasks = message.get("open_tasks") or []
+    if open_tasks:
+        lines.append("งานที่ยังค้างจากรอบก่อน (ทำต่อหรือปิดด้วย task_done เมื่อเสร็จ):")
+        lines += [f"- [{item['id']}] {item['text']}" for item in open_tasks]
+        lines.append("")
     tail = message.get("recent_lines") or []
     if tail:
         lines.append("บทสนทนาก่อนหน้า (ท้ายห้อง):")

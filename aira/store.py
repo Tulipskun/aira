@@ -110,6 +110,16 @@ class Store:
         return {row["name"] for row in self.db.execute(f"PRAGMA table_info({table})")} if exists else set()
 
     def _initialize(self) -> None:
+        # Work that outlives a restart: an assistant that was in the middle of a task
+        # reads this back instead of waiting for the person to ask again.
+        self.db.execute("""CREATE TABLE IF NOT EXISTS assistant_tasks(
+            id TEXT PRIMARY KEY,
+            session_key TEXT NOT NULL,
+            character_id TEXT,
+            text TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            done_at TEXT
+        )""")
         self.db.execute("""CREATE TABLE IF NOT EXISTS messages(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             role TEXT NOT NULL CHECK(role IN ('user','model')),
@@ -432,6 +442,27 @@ class Store:
             "SELECT 1 FROM messages WHERE session_key=? AND discord_message_id=? LIMIT 1",
             (session_key, str(discord_message_id))).fetchone()
         return row is not None
+
+    def add_task(self, task_id: str, session_key: str, character_id: str, text: str,
+                 created_at: str) -> None:
+        self.db.execute(
+            """INSERT INTO assistant_tasks(id,session_key,character_id,text,created_at)
+               VALUES(?,?,?,?,?)""",
+            (task_id, session_key, character_id, text, created_at))
+
+    def open_tasks(self, session_key: str, limit: int = 10) -> list[dict]:
+        rows = self.db.execute(
+            """SELECT id, character_id, text, created_at FROM assistant_tasks
+               WHERE session_key=? AND done_at IS NULL
+               ORDER BY created_at LIMIT ?""",
+            (session_key, limit)).fetchall()
+        return [dict(row) for row in rows]
+
+    def complete_task(self, task_id: str, done_at: str) -> bool:
+        cursor = self.db.execute(
+            "UPDATE assistant_tasks SET done_at=? WHERE id=? AND done_at IS NULL",
+            (done_at, task_id))
+        return cursor.rowcount > 0
 
     def get_history(self, limit: int, session_key: str) -> list[dict]:
         cached = self._history_cache.get(session_key)

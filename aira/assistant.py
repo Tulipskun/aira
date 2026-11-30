@@ -64,7 +64,9 @@ TOOL_INSTRUCTIONS = (
     "(เช่น curl -sL -o tools/cloudflared <url ของไบนารี> แล้ว chmod +x)\n"
     "- คำสั่ง bash ถูกตัดที่ 20 วินาที ถ้าต้องรันยาว (tunnel, http.server) ให้ใช้ start_service\n"
     "  แล้วเปิด log ด้วย read_service_log เพื่อเอา URL ที่ได้ และปิดด้วย stop_service\n"
-    "- service ที่เปิดไว้จะหยุดเมื่อ container restart ไม่มี systemd\n"
+    "- service ที่เปิดไว้จะถูกเปิดใหม่ให้เองเมื่อบอทเริ่มทำงาน (จำคำสั่งไว้)\n"
+    "- งานที่ยังไม่เสร็จให้บันทึกด้วย task_add และปิดด้วย task_done เมื่องานจบ "
+    "เพราะรายการนี้จะกลับมาให้เห็นในคำขอครั้งถัดไปแม้บอทรีสตาร์ท\n"
     "- ห้ามแตะ .aira หรือไฟล์ความลับใด ๆ"
 )
 
@@ -132,6 +134,23 @@ DECLARATIONS = [
         parameters={"type": "object",
                     "properties": {"query": {"type": "string", "description": "คำค้น"}},
                     "required": ["query"]}),
+    types.FunctionDeclaration(
+        name="task_add",
+        description="บันทึกงานที่ยังทำไม่เสร็จไว้ ให้ทำต่อได้แม้บอทรีสตาร์ท",
+        parameters={"type": "object",
+                    "properties": {"task": {"type": "string", "description": "งานที่ค้าง"}},
+                    "required": ["task"]}),
+    types.FunctionDeclaration(
+        name="task_done",
+        description="ปิดงานที่บันทึกไว้เมื่องานนั้นเสร็จแล้ว",
+        parameters={"type": "object",
+                    "properties": {"task_id": {"type": "string",
+                                               "description": "id ของงานจาก task_add/task_list"}},
+                    "required": ["task_id"]}),
+    types.FunctionDeclaration(
+        name="task_list",
+        description="ดูงานที่ยังค้างอยู่ทั้งหมด",
+        parameters={"type": "object", "properties": {}}),
     types.FunctionDeclaration(
         name="remember",
         description="จำข้อเท็จจริงหรือข้อสรุปไว้ใช้ครั้งต่อไป",
@@ -338,6 +357,10 @@ def _service_paths(name: str) -> tuple[Path, Path] | None:
     return base.with_suffix(".log"), base.with_suffix(".pid")
 
 
+def _service_command_path(name: str) -> Path:
+    return SERVICE_DIR / f"{name}.cmd"
+
+
 def _service_pid(pid_file: Path) -> int | None:
     try:
         pid = int(pid_file.read_text("utf-8").strip())
@@ -375,6 +398,7 @@ async def _start_service(name: str, command: str) -> dict:
             line, cwd=str(ROOT), env=env, stdout=sink, stderr=asyncio.subprocess.STDOUT,
             start_new_session=True)
     pid_file.write_text(str(process.pid), "utf-8")
+    _service_command_path(name).write_text(line + "\n", "utf-8")
     await asyncio.sleep(1.5)
     alive = _service_pid(pid_file) is not None
     return {"name": name, "pid": process.pid, "alive": alive,
@@ -426,7 +450,33 @@ async def _stop_service(name: str) -> dict:
         except OSError:
             pass
     pid_file.unlink(missing_ok=True)
+    _service_command_path(name).unlink(missing_ok=True)
     return {"name": name, "stopped": True}
+
+
+async def restart_recorded_services() -> list[str]:
+    """Bring back what was running before the restart, in the order it was started."""
+    if not SERVICE_DIR.is_dir():
+        return []
+    started: list[str] = []
+    for command_file in sorted(SERVICE_DIR.glob("*.cmd")):
+        name = command_file.stem
+        if _service_pid(SERVICE_DIR / f"{name}.pid") is not None:
+            continue
+        try:
+            command = command_file.read_text("utf-8").strip()
+        except OSError:
+            continue
+        if not command:
+            continue
+        result = await _start_service(name, command)
+        if result.get("alive"):
+            started.append(name)
+        else:
+            log.warning("Could not restart service %s: %s", name, result.get("error"))
+    if started:
+        log.info("Restarted services after boot: %s", started)
+    return started
 
 
 async def _web_search(query: str) -> dict:
@@ -485,6 +535,28 @@ async def _web_search(query: str) -> dict:
     # The Live path carries no grounding metadata, so there are no links to hand back;
     # the model is asked to name its sources in the answer instead.
     return {"answer": text[:2000], "links": []}
+
+
+def _task_add(task: str, session_key: str, character) -> dict:
+    text = " ".join(str(task or "").split())[:400]
+    if not text:
+        return {"error": "ไม่มีงานจะบันทึก"}
+    task_id = uuid.uuid4().hex[:8]
+    store.add_task(task_id, session_key, character.id, text, utc_now())
+    return {"task_id": task_id, "task": text}
+
+
+def _task_done(task_id: str) -> dict:
+    value = str(task_id or "").strip()
+    if not value:
+        return {"error": "ต้องระบุ task_id"}
+    return {"task_id": value, "closed": store.complete_task(value, utc_now())}
+
+
+def _task_list(session_key: str) -> dict:
+    return {"tasks": [{"task_id": row["id"], "task": row["text"],
+                       "character_id": row.get("character_id")}
+                      for row in store.open_tasks(session_key)]}
 
 
 async def _remember(note: str, session_key: str, character) -> dict:
@@ -559,6 +631,12 @@ async def run_tool(name: str, arguments: dict, session_key: str, character, chan
         return await _stop_service(arguments.get("name", ""))
     if name == "web_search":
         return await _web_search(arguments.get("query", ""))
+    if name == "task_add":
+        return _task_add(arguments.get("task", ""), session_key, character)
+    if name == "task_done":
+        return _task_done(arguments.get("task_id", ""))
+    if name == "task_list":
+        return _task_list(session_key)
     if name == "remember":
         return await _remember(arguments.get("note", ""), session_key, character)
     if name == "recall":
