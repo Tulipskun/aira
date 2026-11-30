@@ -40,7 +40,6 @@ def set_workspace(name: str | None) -> None:
 QUIET_SECONDS = 15.0
 SEARCH_QUIET_SECONDS = 20.0
 SEARCH_TIMEOUT_SECONDS = 90.0
-SESSION_TIMEOUT_SECONDS = 150.0
 # Every send is bounded too: a wedged socket used to hold the turn (and the room's queue)
 # for as long as the connection lived.
 SEND_TIMEOUT_SECONDS = 20.0
@@ -613,7 +612,6 @@ async def respond(question: str, session_key: str, character, channel=None,
     spent: list[int] = []
     text: list[str] = []
     calls = 0
-    guard = SESSION_TIMEOUT_SECONDS + SEND_TIMEOUT_SECONDS * 3
 
     async def session_body_for(model: str) -> None:
         nonlocal calls
@@ -624,8 +622,7 @@ async def respond(question: str, session_key: str, character, channel=None,
                     turn_complete=True),
                 timeout=SEND_TIMEOUT_SECONDS,
             )
-            deadline = time.monotonic() + SESSION_TIMEOUT_SECONDS
-            while time.monotonic() < deadline:
+            while True:
                 try:
                     message = await asyncio.wait_for(
                         session.receive().__anext__(), timeout=QUIET_SECONDS)
@@ -655,9 +652,7 @@ async def respond(question: str, session_key: str, character, channel=None,
                     break
 
     try:
-        await asyncio.wait_for(session_body_for(config.assistant_model), timeout=guard)
-    except asyncio.TimeoutError:
-        log.warning("Assistant session ran past %ss; answering with what it had", guard)
+        await session_body_for(config.assistant_model)
     except Exception:
         log.exception("Assistant session failed: character=%s", character.id)
     finally:

@@ -388,12 +388,19 @@ async def decide_handoff(request: str, spoken: list[dict],
                   "ถ้าครบแล้วให้ตอบไม่")
         for item in candidates
     }
+    # A plan or an opinion is not a work item: the model says whether this is the kind of
+    # subject the others should speak on too, so a discussion can actually happen.
+    questions["discuss"] = ("เรื่องนี้เป็นเรื่องที่ควรให้หลายคนช่วยกันออกความเห็นหรือวางแผนต่อ "
+                            "มากกว่าจะจบในคนเดียวหรือไม่")
     try:
         scores = await decide_speakers(shared_input, questions)
     except Exception:
         log.exception("Handoff decision failed; the turn ends here")
         return None
     best = max(candidates, key=lambda item: scores.get(item.id, 0.0))
+    if scores.get("discuss", 0.0) >= SPEAKER_THRESHOLD:
+        log.info("Handoff continues as a discussion: best=%s", best.id)
+        return best
     chosen = best if scores.get(best.id, 0.0) >= SPEAKER_THRESHOLD else None
     log.info("Handoff decision: scores=%s chosen=%s",
              {item.id: round(scores.get(item.id, 0.0), 2) for item in candidates},

@@ -66,10 +66,9 @@ QUEUE_WORKING = "✅"
 EMBED_COLOR = 0x7C6EE6
 # A chain of handoffs stops here; who answers next is the model's call, not a rule.
 MAX_HANDOFF_HOPS = 4
-# How many extra steps the team may take on an unfinished task in one batch.
-MAX_AUTONOMY_STEPS = 2
-# A turn that stops answering must not hold the room's queue forever.
-TURN_TIMEOUT_SECONDS = 240
+# The team keeps working on an open task while each step changes something. Two steps
+# without progress end the batch and leave the task waiting for a person.
+AUTONOMY_STALL_LIMIT = 2
 
 
 def make_embed(description: str, title: str | None = None,
@@ -698,10 +697,8 @@ class AiraBot(commands.Bot):
             "character_turn": True, "opening": True, "channel": channel,
         }
         try:
-            response = await asyncio.wait_for(
-                process_character_reply(message, speaker, None, input_saved=True,
-                                        on_tool=card.note),
-                timeout=TURN_TIMEOUT_SECONDS)
+            response = await process_character_reply(message, speaker, None, input_saved=True,
+                                                     on_tool=card.note)
         except Exception:
             log.exception("Opening turn failed: character=%s", speaker.id)
             await card.discard()
@@ -739,9 +736,8 @@ class AiraBot(commands.Bot):
             card = CharacterTurn(channel, nxt, self._character_webhook)
             await card.start()
             try:
-                response = await asyncio.wait_for(
-                    process_character_reply(turn, nxt, None, input_saved=True, on_tool=card.note),
-                    timeout=TURN_TIMEOUT_SECONDS)
+                response = await process_character_reply(turn, nxt, None, input_saved=True,
+                                                         on_tool=card.note)
             except Exception:
                 log.exception("Opening exchange failed: character=%s", nxt.id)
                 await card.discard()
@@ -839,12 +835,9 @@ class AiraBot(commands.Bot):
                     # One assistant answers the whole thing: the team does not talk to itself.
                     turn = CharacterTurn(channel, character, self._character_webhook)
                     await turn.start()
-                    response = await asyncio.wait_for(
-                        process_character_reply(
-                            incoming, character, prepared, input_saved=True,
-                            superseded=superseded, on_tool=turn.note),
-                        timeout=TURN_TIMEOUT_SECONDS,
-                    )
+                    response = await process_character_reply(
+                        incoming, character, prepared, input_saved=True,
+                        superseded=superseded, on_tool=turn.note)
                     if not response["text"]:
                         await turn.discard()
                         log.info("Character chose silence: message=%s character=%s", batch_id, character.id)
@@ -886,12 +879,9 @@ class AiraBot(commands.Bot):
                     card = CharacterTurn(channel, nxt, self._character_webhook)
                     await card.start()
                     try:
-                        response = await asyncio.wait_for(
-                            process_character_reply(
-                                handoff_turn, nxt, prepared, input_saved=True,
-                                superseded=superseded, on_tool=card.note),
-                            timeout=TURN_TIMEOUT_SECONDS,
-                        )
+                        response = await process_character_reply(
+                            handoff_turn, nxt, prepared, input_saved=True,
+                            superseded=superseded, on_tool=card.note)
                     except Exception:
                         log.exception("Handoff turn failed: character=%s", nxt.id)
                         break
@@ -907,7 +897,9 @@ class AiraBot(commands.Bot):
 
             # Unfinished tasks keep the team working without a new instruction from the
             # person: the open task is handed back with what is still missing.
-            for _step in range(MAX_AUTONOMY_STEPS):
+            stalls = 0
+            seen_state: dict[str, tuple] = {}
+            while stalls < AUTONOMY_STALL_LIMIT:
                 open_tasks = store.open_tasks(incoming["session_key"])
                 if not open_tasks:
                     break
@@ -920,8 +912,19 @@ class AiraBot(commands.Bot):
                     owner = next((item for item in load_characters() if item.assistant), None)
                 if owner is None:
                     break
+                signature = (task["id"], task["status"], str(task.get("evidence") or ""))
                 log.info("Autonomy step: task=%s status=%s owner=%s", task["id"],
                          task["status"], owner.id)
+                if seen_state.get(task["id"]) == signature:
+                    stalls += 1
+                else:
+                    stalls = 0
+                seen_state[task["id"]] = signature
+                if stalls >= AUTONOMY_STALL_LIMIT:
+                    log.info("Autonomy stopped: task %s made no progress", task["id"])
+                    store.set_task_status(task["id"], "blocked",
+                                          evidence="ไม่มีความคืบหน้าหลังลองต่อเนื่อง")
+                    break
                 if task.get("workspace"):
                     from .assistant import set_workspace
                     set_workspace(str(task["workspace"]))
@@ -938,10 +941,9 @@ class AiraBot(commands.Bot):
                 card = CharacterTurn(channel, owner, self._character_webhook)
                 await card.start()
                 try:
-                    response = await asyncio.wait_for(
-                        process_character_reply(follow_up, owner, prepared, input_saved=True,
-                                                superseded=superseded, on_tool=card.note),
-                        timeout=TURN_TIMEOUT_SECONDS)
+                    response = await process_character_reply(
+                        follow_up, owner, prepared, input_saved=True,
+                        superseded=superseded, on_tool=card.note)
                 except Exception:
                     log.exception("Autonomy step failed: task=%s", task["id"])
                     break

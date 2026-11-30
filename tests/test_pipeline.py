@@ -456,3 +456,20 @@ class TaskGateTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((Path(self.temp.name) / "ws/game").is_dir())
             assistant.set_workspace(None)
             self.assertEqual(assistant.active_root(), assistant.ROOT)
+
+
+class DiscussionTests(unittest.IsolatedAsyncioTestCase):
+    """A plan can become a discussion, and that is the model's call."""
+
+    async def test_a_plan_invites_the_others_to_speak(self):
+        spoken = [{"character": team()[0], "text": "ต้องมีเว็บเซิร์ฟเวอร์กับ tunnel"}]
+        scores = {"isla": 0.1, "origami": 0.2, "discuss": 0.9}
+        with patch.object(pipeline, "decide_speakers", new=AsyncMock(return_value=scores)):
+            nxt = await pipeline.decide_handoff("ช่วยกันวางแผนโฮสต์เกม", spoken, team())
+        self.assertIsNotNone(nxt)
+
+    async def test_work_that_is_done_still_ends_quietly(self):
+        spoken = [{"character": team()[0], "text": "แก้แล้ว เทสต์ผ่าน"}]
+        scores = {"isla": 0.1, "origami": 0.2, "discuss": 0.1}
+        with patch.object(pipeline, "decide_speakers", new=AsyncMock(return_value=scores)):
+            self.assertIsNone(await pipeline.decide_handoff("แก้บั๊ก", spoken, team()))
