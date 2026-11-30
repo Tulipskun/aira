@@ -602,7 +602,7 @@ async def _tool_responses(call, session_key: str, character, channel=None,
 
 
 async def respond(question: str, session_key: str, character, channel=None,
-                  on_tool=None, job: str = "conversation") -> str:
+                  on_tool=None) -> str:
     """One open Live session: she reads what she needs, then answers.
 
     The whole turn is on a clock. A socket that stops answering used to hold the room's
@@ -616,14 +616,6 @@ async def respond(question: str, session_key: str, character, channel=None,
     text: list[str] = []
     calls = 0
     guard = SESSION_TIMEOUT_SECONDS + SEND_TIMEOUT_SECONDS * 3
-
-    def _model_chain() -> list[str]:
-        chain = [config.model_for(job), *config.assistant_fallback_models]
-        seen: list[str] = []
-        for item in chain:
-            if item and item not in seen:
-                seen.append(item)
-        return seen or [config.assistant_model]
 
     async def session_body_for(model: str) -> None:
         nonlocal calls
@@ -669,21 +661,11 @@ async def respond(question: str, session_key: str, character, channel=None,
                     break
 
     try:
-        for model in _model_chain():
-            try:
-                await asyncio.wait_for(session_body_for(model), timeout=guard)
-                break
-            except asyncio.TimeoutError:
-                log.warning("Assistant session on %s ran past %ss; answering with what it had",
-                            model, guard)
-                break
-            except Exception as exc:
-                log.warning("Assistant model failed: model=%s error=%s", model,
-                            type(exc).__name__)
-                text.clear()
-                calls = 0
-        else:
-            log.error("No assistant model answered: character=%s", character.id)
+        await asyncio.wait_for(session_body_for(config.assistant_model), timeout=guard)
+    except asyncio.TimeoutError:
+        log.warning("Assistant session ran past %ss; answering with what it had", guard)
+    except Exception:
+        log.exception("Assistant session failed: character=%s", character.id)
     finally:
         await assistant_token_budget.settle(reservation, sum(spent) or estimate)
         store.record_usage(character.id, config.assistant_model, sum(spent) or estimate)

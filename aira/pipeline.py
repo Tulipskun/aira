@@ -420,9 +420,6 @@ async def process_assistant_turn(message: dict, character: Character,
         log.info("Assistant stays out of this turn: character=%s source=%s", character.id,
                  "handoff" if message.get("handoff") else "not a person")
         return empty
-    job = ("review" if message.get("handoff")
-           else "coding" if (message.get("autonomy") or store.open_tasks(base_session))
-           else "conversation")
     question = (build_handoff_question(message) if message.get("handoff")
                 else build_question({**message, "recent_lines": _recent_lines(base_session),
                                      "reply_target": _reply_target(message, base_session)}))
@@ -435,7 +432,7 @@ async def process_assistant_turn(message: dict, character: Character,
 
     try:
         reply = await respond(question, base_session, character, message.get("channel"),
-                              note_tool, job)
+                              note_tool)
     except Exception:
         log.exception("Assistant turn failed; she stays quiet: character=%s", character.id)
         return empty
