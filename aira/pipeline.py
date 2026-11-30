@@ -427,6 +427,7 @@ async def process_character_reply(message: dict, character: Character, prepared_
         _save_incoming_message(message)
 
     history = room_history(base_session)
+    stored_row: dict | None = None
     if not character_turn:
         history, stored_row = _history_before_message(history, message)
         if stored_row and not message.get("reply_to_message_id"):
@@ -498,7 +499,10 @@ async def process_character_reply(message: dict, character: Character, prepared_
                 f"ผู้ส่งข้อความ: {owner_name} [Discord User ID: {user_id}]",
                 f"ข้อความจาก {owner_name}: {message.get('text') or '(ไม่มีข้อความแนบมา)'}",
             ])
-        context_lines.append(f"ข้อมูลไฟล์แนบ: {media.summary}")
+        # The row already knows what came with this message when the turn is rebuilt from the
+        # database, so the attachment is not lost.
+        attachment_summary = media.summary or str((stored_row or {}).get("media_summary") or "")
+        context_lines.append(f"ข้อมูลไฟล์แนบ: {attachment_summary}")
     if history_lines:
         context_lines.insert(0, "ประวัติบทสนทนา:\n" + "\n".join(history_lines))
     context_lines.extend([
