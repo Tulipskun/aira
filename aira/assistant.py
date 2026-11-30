@@ -22,11 +22,18 @@ from google.genai import types
 
 from . import gemini, permissions
 from .characters import CHAR_DIR, load_characters
+from contextvars import ContextVar
+
 from .config import ROOT, config
 from .store import store, utc_now
 from .token_budget import assistant_token_budget, estimate_tokens, usage_tpm_tokens
 
 log = logging.getLogger("aira.assistant")
+_ACTIVE_WORKSPACE: ContextVar[str | None] = ContextVar("aira_workspace", default=None)
+
+
+def set_workspace(name: str | None) -> None:
+    _ACTIVE_WORKSPACE.set(name or None)
 
 # A tool call arrives a few seconds after the turn completes, so the socket is read
 # until it goes quiet instead of closing when the first turn ends.
@@ -104,7 +111,15 @@ DECLARATIONS = [
         description="สร้างงานที่ต้องทำต่อ (เก็บสถานะไว้ข้ามการรีสตาร์ท)",
         parameters={"type": "object",
                     "properties": {"title": {"type": "string", "description": "ชื่องาน"},
-                                   "detail": {"type": "string", "description": "รายละเอียด"}},
+                                   "detail": {"type": "string", "description": "รายละเอียด"},
+                                   "priority": {"type": "number",
+                                                "description": "1 (ด่วน) ถึง 5 (ช้า)"},
+                                   "deadline": {"type": "string",
+                                                "description": "กำหนดส่ง ISO ถ้ามี"},
+                                   "depends_on": {"type": "string",
+                                                  "description": "task_id ที่ต้องเสร็จก่อน"},
+                                   "workspace": {"type": "string",
+                                                 "description": "workspace ที่งานนี้ใช้"}},
                     "required": ["title"]}),
     types.FunctionDeclaration(
         name="task_update",
@@ -133,6 +148,28 @@ DECLARATIONS = [
                     "properties": {"url": {"type": "string", "description": "URL แบบ https"}},
                     "required": ["url"]}),
     types.FunctionDeclaration(
+        name="use_workspace",
+        description="เลือกโฟลเดอร์ทำงาน (workspaces/<name>) ให้ tool ไฟล์และ shell ใช้ที่นั่น",
+        parameters={"type": "object",
+                    "properties": {"name": {"type": "string",
+                                            "description": "ชื่อ workspace (a-z, 0-9, -, _) หรือ project เพื่อกลับมาที่โปรเจกต์"}},
+                    "required": ["name"]}),
+    types.FunctionDeclaration(
+        name="relationship_update",
+        description="บันทึกความรู้สึกหรือบทเรียนของคุณต่อตัวละครอื่น (ไม่ใช่ตัวเลข)",
+        parameters={"type": "object",
+                    "properties": {"target": {"type": "string", "description": "character id"},
+                                   "text": {"type": "string", "description": "ความรู้สึกสั้น ๆ"}},
+                    "required": ["target", "text"]}),
+    types.FunctionDeclaration(
+        name="check_page",
+        description="เปิด URL แล้วบอกสถานะ HTTP กับข้อความที่พบ (ใช้ตรวจเว็บที่เพิ่งรัน)",
+        parameters={"type": "object",
+                    "properties": {"url": {"type": "string"},
+                                   "expect": {"type": "string",
+                                              "description": "ข้อความที่ต้องมีในหน้า (ไม่บังคับ)"}},
+                    "required": ["url"]}),
+    types.FunctionDeclaration(
         name="web_search",
         description="ค้นข้อมูลบนเว็บผ่าน Google Search",
         parameters={"type": "object",
@@ -157,9 +194,16 @@ def _bash_refusal(command: str) -> str:
     return ""
 
 
+def active_root() -> Path:
+    """The directory tools work in: the task's workspace, or the project itself."""
+    name = _ACTIVE_WORKSPACE.get()
+    return (config.workspace_root / name).resolve() if name else ROOT
+
+
 def _safe_path(raw: str) -> Path | None:
-    candidate = (ROOT / str(raw or "").strip().lstrip("/")).resolve()
-    if candidate != ROOT and ROOT not in candidate.parents:
+    base = active_root()
+    candidate = (base / str(raw or "").strip().lstrip("/")).resolve()
+    if candidate != base and base not in candidate.parents:
         return None
     if BLOCKED_PARTS & set(candidate.relative_to(ROOT).parts):
         return None
@@ -217,7 +261,7 @@ async def _bash(command: str) -> dict:
     env["HOME"] = "/tmp"
     env["TMPDIR"] = "/tmp"
     process = await asyncio.create_subprocess_shell(
-        line, cwd=str(ROOT), env=env, stdout=asyncio.subprocess.PIPE,
+        line, cwd=str(active_root()), env=env, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT)
     try:
         output, _ = await asyncio.wait_for(process.communicate(), timeout=BASH_TIMEOUT_SECONDS)
@@ -228,6 +272,7 @@ async def _bash(command: str) -> dict:
     text = _redact(output.decode("utf-8", errors="replace"))
     return {"exit_code": process.returncode,
             "output": text[-BASH_OUTPUT_CHARS:],
+            "cwd": str(active_root().relative_to(ROOT)),
             "truncated": len(text) > BASH_OUTPUT_CHARS}
 
 
@@ -262,13 +307,21 @@ def _tail(log_file: Path, limit: int = 1200) -> str:
     return _redact(text[-limit:])
 
 
-def _task_create(title: str, detail: str, session_key: str, character) -> dict:
+def _task_create(title: str, detail: str, session_key: str, character, priority: int = 3,
+                 deadline: str | None = None, depends_on: str | None = None,
+                 workspace: str | None = None) -> dict:
+    arguments_priority = max(1, min(5, int(priority or 3)))
+    arguments_deadline = str(deadline or "").strip() or None
+    arguments_depends = str(depends_on or "").strip() or None
+    arguments_workspace = str(workspace or "").strip() or None
     text = " ".join(str(title or "").split())[:200]
     if not text:
         return {"error": "ต้องมีชื่องาน"}
     task_id = uuid.uuid4().hex[:8]
     store.add_task(task_id, session_key, text,
-                   " ".join(str(detail or "").split())[:2000], utc_now())
+                   " ".join(str(detail or "").split())[:2000], utc_now(),
+                   priority=int(arguments_priority), deadline=arguments_deadline,
+                   depends_on=arguments_depends, workspace=arguments_workspace)
     store.set_task_status(task_id, "running", owner=character.id)
     return {"task_id": task_id, "title": text, "status": "running"}
 
@@ -277,14 +330,64 @@ def _task_update(task_id: str, status: str, evidence: str, character) -> dict:
     value = str(status or "").strip()
     if value not in store.TASK_STATES:
         return {"error": f"สถานะไม่ถูกต้อง: {value}"}
+    proof = " ".join(str(evidence or "").split())[:500]
+    if value == "completed" and not proof:
+        return {"error": "จะปิดงานต้องแนบหลักฐานผลรันจริง เช่น ผลเทสต์หรือคำสั่งที่รันแล้ว"}
     done = store.set_task_status(str(task_id).strip(), value, owner=character.id,
-                                 evidence=" ".join(str(evidence or "").split())[:500] or None)
+                                 evidence=proof or None)
     if not done:
         return {"error": "ไม่พบงานนี้"}
     return {"task_id": task_id, "status": value}
 
 
+WORKSPACE_NAME = re.compile(r"^[a-z0-9_-]{1,32}$")
 FETCH_LIMIT_CHARS = 6000
+
+
+def _use_workspace(name: str) -> dict:
+    """Point the file tools and the shell at one directory, or back at the project."""
+    value = str(name or "").strip().lower()
+    if value in {"", "project", "root"}:
+        set_workspace(None)
+        return {"workspace": "project", "path": str(ROOT)}
+    if not WORKSPACE_NAME.fullmatch(value):
+        return {"error": "ชื่อ workspace ต้องเป็น a-z, 0-9, - หรือ _ ไม่เกิน 32 ตัว"}
+    target = (config.workspace_root / value)
+    target.mkdir(parents=True, exist_ok=True)
+    set_workspace(value)
+    return {"workspace": value, "path": str(target)}
+
+
+def _relationship_update(target: str, text: str, character) -> dict:
+    value = " ".join(str(text or "").split())[:300]
+    target_id = str(target or "").strip()
+    if not value or not target_id:
+        return {"error": "ต้องระบุ target และข้อความ"}
+    if target_id == character.id:
+        return {"error": "บันทึกความรู้สึกต่อตัวเองไม่ได้"}
+    store.set_relationship(character.id, target_id, value)
+    return {"saved": {target_id: value}}
+
+
+async def _check_page(url: str, expect: str) -> dict:
+    """Fetch a page and say whether it answers and shows what it should."""
+    import aiohttp
+
+    target = str(url or "").strip()
+    if not re.match(r"^https?://", target):
+        return {"error": "ต้องเป็น URL แบบ http หรือ https"}
+    try:
+        timeout = aiohttp.ClientTimeout(total=20, connect=8)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(target, allow_redirects=True) as response:
+                body = await response.text(errors="replace")
+                status = response.status
+    except Exception as exc:
+        return {"error": f"เปิดหน้าเว็บไม่ได้: {type(exc).__name__}"}
+    needle = str(expect or "").strip()
+    return {"url": target, "status": status, "ok": 200 <= status < 400,
+            "found": (needle in body) if needle else None,
+            "chars": len(body)}
 
 
 def _project_remember(note: str) -> dict:
@@ -434,11 +537,20 @@ async def run_tool(name: str, arguments: dict, session_key: str, character, chan
         return _write_file(arguments.get("path", ""), arguments.get("content", ""))
     if name == "bash":
         return await _bash(arguments.get("command", ""))
+    if name == "use_workspace":
+        return _use_workspace(arguments.get("name", ""))
+    if name == "relationship_update":
+        return _relationship_update(arguments.get("target", ""), arguments.get("text", ""),
+                                    character)
+    if name == "check_page":
+        return await _check_page(arguments.get("url", ""), arguments.get("expect", ""))
     if name == "web_search":
         return await _web_search(arguments.get("query", ""))
     if name == "task_create":
         return _task_create(arguments.get("title", ""), arguments.get("detail", ""),
-                            session_key, character)
+                            session_key, character, arguments.get("priority", 3),
+                            arguments.get("deadline"), arguments.get("depends_on"),
+                            arguments.get("workspace"))
     if name == "task_update":
         return _task_update(arguments.get("task_id", ""), arguments.get("status", ""),
                             arguments.get("evidence", ""), character)
@@ -490,7 +602,7 @@ async def _tool_responses(call, session_key: str, character, channel=None,
 
 
 async def respond(question: str, session_key: str, character, channel=None,
-                  on_tool=None) -> str:
+                  on_tool=None, job: str = "conversation") -> str:
     """One open Live session: she reads what she needs, then answers.
 
     The whole turn is on a clock. A socket that stops answering used to hold the room's
@@ -506,7 +618,7 @@ async def respond(question: str, session_key: str, character, channel=None,
     guard = SESSION_TIMEOUT_SECONDS + SEND_TIMEOUT_SECONDS * 3
 
     def _model_chain() -> list[str]:
-        chain = [config.assistant_model, *config.assistant_fallback_models]
+        chain = [config.model_for(job), *config.assistant_fallback_models]
         seen: list[str] = []
         for item in chain:
             if item and item not in seen:
@@ -574,6 +686,7 @@ async def respond(question: str, session_key: str, character, channel=None,
             log.error("No assistant model answered: character=%s", character.id)
     finally:
         await assistant_token_budget.settle(reservation, sum(spent) or estimate)
+        store.record_usage(character.id, config.assistant_model, sum(spent) or estimate)
     reply = " ".join(" ".join(text).split())
     log.info("Assistant reply: question_chars=%s tool_calls=%s reply_chars=%s input_tokens=%s",
              len(question), calls, len(reply), sum(spent) or estimate)

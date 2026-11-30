@@ -159,6 +159,15 @@ def batch_incoming(messages: list[dict], media_summary: str, channel) -> dict:
     }
 
 
+def _task_ready(task: dict) -> bool:
+    """A task waits for what it depends on; nothing else blocks it."""
+    depends = str(task.get("depends_on") or "").strip()
+    if not depends:
+        return True
+    parent = store.get_task(depends)
+    return bool(parent) and parent.get("status") in {"completed"}
+
+
 class CharacterTurn:
     """One message per turn, sent in the assistant's own name and edited as it works.
 
@@ -373,6 +382,7 @@ class AiraBot(commands.Bot):
         self.owner_id = int(config.owner_id) if config.owner_id.isdigit() else None
         self.scheduler = MessageScheduler(self._flush, debounce_ms=320, max_wait_ms=1500)
         self.tree.add_command(app_commands.Command(name="aira", description="เปิดแผงควบคุมผู้ดูแล Aira", callback=self.open_admin_panel))
+        self.tree.add_command(app_commands.Command(name="task", description="ดูงานที่ทีมกำลังทำและสถานะล่าสุด", callback=self.show_tasks))
         self.in_flight = 0
         self.idle_task: asyncio.Task | None = None
         self.last_turn_at = time.time()
@@ -390,6 +400,21 @@ class AiraBot(commands.Bot):
 
     def is_owner(self, user_id: int) -> bool:
         return self.owner_id is not None and user_id == self.owner_id
+
+    async def show_tasks(self, interaction: discord.Interaction):
+        """Anyone in the room can see what the team is working on."""
+        session_key = group_session_key(str(interaction.channel_id))
+        tasks = store.open_tasks(session_key)
+        if not tasks:
+            await interaction.response.send_message(
+                embed=make_embed("ยังไม่มีงานค้างในห้องนี้"), ephemeral=False)
+            return
+        lines = [f"`{item['id']}` **{item['title']}** — {item['status']}"
+                 + (f" · {item['owner_character']}" if item.get("owner_character") else "")
+                 + (f" · priority {item['priority']}" if item.get("priority") else "")
+                 for item in tasks]
+        await interaction.response.send_message(
+            embed=make_embed("\n".join(lines), title="งานของทีม"), ephemeral=False)
 
     async def open_admin_panel(self, interaction: discord.Interaction):
         if not self.is_owner(interaction.user.id):
@@ -460,6 +485,7 @@ class AiraBot(commands.Bot):
                 "geminiTPM": live_token_budget.snapshot(),
                 "decisionTPM": decision_token_budget.snapshot(),
                 "assistantTPM": assistant_token_budget.snapshot(),
+                "usageToday": store.usage_today(),
                 "queue": {"answering": self.batch_lock.locked(),
                           "waitingBatches": self.scheduler.pending_count()},
             })
@@ -692,6 +718,42 @@ class AiraBot(commands.Bot):
                                         "idle")
         log.info("Idle opening spoken: character=%s message=%s", speaker.id, sent.id)
         self.last_turn_at = time.time()
+        await self._opening_exchange(channel, speaker, response["text"], session_key)
+
+    async def _opening_exchange(self, channel, speaker, spoken: str, session_key: str) -> None:
+        """Let the team answer an opening on its own, exactly as it does for a request."""
+        conversation = [{"character": speaker, "text": spoken}]
+        for _hop in range(MAX_HANDOFF_HOPS):
+            nxt = await decide_handoff("ห้องเงียบและมีคนเริ่มหัวข้อใหม่", conversation,
+                                       load_characters())
+            if nxt is None:
+                return
+            previous = conversation[-1]
+            turn = {
+                "user_id": "0", "user": "ห้องแชท", "text": previous["text"],
+                "request": "ห้องเงียบและมีคนเริ่มหัวข้อใหม่",
+                "speaker": previous["character"].name, "role": nxt.role,
+                "handoff": True, "character_turn": True, "timestamp": utc_now(),
+                "session_key": session_key, "channel": channel,
+            }
+            card = CharacterTurn(channel, nxt, self._character_webhook)
+            await card.start()
+            try:
+                response = await asyncio.wait_for(
+                    process_character_reply(turn, nxt, None, input_saved=True, on_tool=card.note),
+                    timeout=TURN_TIMEOUT_SECONDS)
+            except Exception:
+                log.exception("Opening exchange failed: character=%s", nxt.id)
+                await card.discard()
+                return
+            if not response.get("text"):
+                await card.discard()
+                return
+            response["character"] = nxt
+            await self._deliver_turn(channel, nxt, card, response,
+                                     {"channel_id": str(channel.id), "user_id": "0",
+                                      "user": "ห้องแชท"}, "idle")
+            conversation.append({"character": nxt, "text": response["text"]})
 
     async def _flush(self, messages: list[dict]):
         if not messages or messages[0]["channel_id"] != get_response_channel_id():
@@ -849,7 +911,9 @@ class AiraBot(commands.Bot):
                 open_tasks = store.open_tasks(incoming["session_key"])
                 if not open_tasks:
                     break
-                task = open_tasks[0]
+                task = next((item for item in open_tasks if _task_ready(item)), None)
+                if task is None:
+                    break
                 owner = next((item for item in load_characters()
                               if item.id == task.get("owner_character")), None)
                 if owner is None:
@@ -858,6 +922,9 @@ class AiraBot(commands.Bot):
                     break
                 log.info("Autonomy step: task=%s status=%s owner=%s", task["id"],
                          task["status"], owner.id)
+                if task.get("workspace"):
+                    from .assistant import set_workspace
+                    set_workspace(str(task["workspace"]))
                 follow_up = {
                     **incoming,
                     "text": (f"งานค้าง [{task['id']}] {task['title']} (สถานะ {task['status']})\n"
@@ -885,6 +952,8 @@ class AiraBot(commands.Bot):
                 sent = await self._deliver_turn(channel, owner, card, response, last, batch_id)
                 outputs.append({**response, "discord_message_id": str(sent.id)})
                 log.info("Autonomy step answered: task=%s character=%s", task["id"], owner.id)
+                from .assistant import set_workspace
+                set_workspace(None)
 
             if failed and not outputs and len(failed) == len(selected):
                 raise RuntimeError("All selected characters failed: " + ", ".join(failed))

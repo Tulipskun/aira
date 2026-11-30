@@ -410,3 +410,49 @@ class PermissionTests(unittest.TestCase):
             self.assertIn("ระดับ 5", permissions.allowed("bash", {"command": "pkill -f main.py"}))
         with patch.object(config, "permission_level", 5):
             self.assertEqual(permissions.allowed("bash", {"command": "git push origin main"}), "")
+
+
+class TaskGateTests(unittest.IsolatedAsyncioTestCase):
+    """Closing a task needs proof, and the workspace follows the task."""
+
+    async def asyncSetUp(self):
+        from aira import assistant
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.temp.name) / "gate.db")
+        self.patches = [patch.object(pipeline, "store", self.store),
+                        patch.object(assistant, "store", self.store)]
+        for item in self.patches:
+            item.start()
+
+    async def asyncTearDown(self):
+        for item in self.patches:
+            item.stop()
+        self.store.close()
+        self.temp.cleanup()
+
+    def test_a_task_cannot_be_closed_without_evidence(self):
+        from aira import assistant
+        character = team()[0]
+        created = assistant._task_create("แก้บั๊ก", "", "group:1", character)
+        refused = assistant._task_update(created["task_id"], "completed", "", character)
+        self.assertIn("error", refused)
+        accepted = assistant._task_update(created["task_id"], "completed",
+                                          "python -m unittest: 164 OK", character)
+        self.assertEqual(accepted["status"], "completed")
+
+    def test_priority_orders_the_queue_and_dependencies_hold_a_task(self):
+        self.store.add_task("slow", "group:1", "ช้า", "", utc_now(), priority=5)
+        self.store.add_task("fast", "group:1", "ด่วน", "", utc_now(), priority=1,
+                            depends_on="slow")
+        self.assertEqual([row["id"] for row in self.store.open_tasks("group:1")], ["fast", "slow"])
+        self.assertEqual(self.store.get_task("fast")["depends_on"], "slow")
+
+    def test_a_workspace_can_be_chosen_and_left(self):
+        from aira import assistant
+        from aira.config import config
+        with patch.object(config, "workspace_root", Path(self.temp.name) / "ws"):
+            chosen = assistant._use_workspace("game")
+            self.assertEqual(chosen["workspace"], "game")
+            self.assertTrue((Path(self.temp.name) / "ws/game").is_dir())
+            assistant.set_workspace(None)
+            self.assertEqual(assistant.active_root(), assistant.ROOT)

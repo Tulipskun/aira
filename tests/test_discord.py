@@ -107,7 +107,8 @@ class DiscordTests(unittest.TestCase):
     def test_bot_registers_expected_slash_commands(self):
         bot = AiraBot()
         try:
-            self.assertEqual([command.name for command in bot.tree.get_commands()], ["aira"])
+            self.assertEqual([command.name for command in bot.tree.get_commands()],
+                             ["aira", "task"])
             self.assertEqual(len(PanelView(bot).children), 5)
             self.assertEqual(bot.liveness.state()["shards"], {0: False})
             self.assertFalse(bot.liveness.state()["ok"])

@@ -110,6 +110,25 @@ class Store:
         return {row["name"] for row in self.db.execute(f"PRAGMA table_info({table})")} if exists else set()
 
     def _initialize(self) -> None:
+        # How two characters feel about each other, written by the models, never scored.
+        # How two agents feel about each other, distinct from a character's note about a
+        # person. The older table (character_id, user_id, relationship) stays as it was.
+        self.db.execute("""CREATE TABLE IF NOT EXISTS agent_relationships(
+            character_id TEXT NOT NULL,
+            target_id TEXT NOT NULL,
+            text TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(character_id, target_id)
+        )""")
+        # What each turn cost, so a deployment can watch spending per character and model.
+        self.db.execute("""CREATE TABLE IF NOT EXISTS token_usage(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            day TEXT NOT NULL,
+            character_id TEXT,
+            model TEXT,
+            tokens INTEGER NOT NULL,
+            created_at TEXT NOT NULL
+        )""")
         self.db.execute("""CREATE TABLE IF NOT EXISTS idle_wait(
             session_key TEXT PRIMARY KEY,
             next_open_at TEXT NOT NULL
@@ -124,7 +143,11 @@ class Store:
             owner_character TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
-            evidence TEXT
+            evidence TEXT,
+            priority INTEGER NOT NULL DEFAULT 3,
+            deadline TEXT,
+            depends_on TEXT,
+            workspace TEXT
         )""")
         # What the team learned about the project itself, kept across restarts.
         self.db.execute("""CREATE TABLE IF NOT EXISTS project_notes(
@@ -432,6 +455,35 @@ class Store:
                     row["discord_message_id"] = str(discord_message_id)
                     return
 
+    def set_relationship(self, character_id: str, target_id: str, text: str) -> None:
+        self.db.execute(
+            """INSERT INTO agent_relationships(character_id,target_id,text,updated_at)
+               VALUES(?,?,?,?)
+               ON CONFLICT(character_id,target_id)
+               DO UPDATE SET text=excluded.text, updated_at=excluded.updated_at""",
+            (character_id, target_id, text, utc_now()))
+
+    def relationships_of(self, character_id: str) -> list[dict]:
+        rows = self.db.execute(
+            "SELECT target_id, text FROM agent_relationships WHERE character_id=?",
+            (character_id,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def record_usage(self, character_id: str, model: str, tokens: int) -> None:
+        if tokens <= 0:
+            return
+        self.db.execute(
+            """INSERT INTO token_usage(day,character_id,model,tokens,created_at)
+               VALUES(?,?,?,?,?)""",
+            (utc_now()[:10], character_id, model, int(tokens), utc_now()))
+
+    def usage_today(self) -> dict[str, int]:
+        rows = self.db.execute(
+            """SELECT character_id, SUM(tokens) AS total FROM token_usage
+               WHERE day=? GROUP BY character_id""",
+            (utc_now()[:10],)).fetchall()
+        return {str(row["character_id"] or "unknown"): int(row["total"] or 0) for row in rows}
+
     def idle_wait(self, session_key: str) -> str | None:
         row = self.db.execute("SELECT next_open_at FROM idle_wait WHERE session_key=?",
                               (session_key,)).fetchone()
@@ -447,11 +499,14 @@ class Store:
                    "completed", "blocked", "failed", "cancelled")
 
     def add_task(self, task_id: str, session_key: str, title: str, detail: str,
-                 created_at: str) -> None:
+                 created_at: str, priority: int = 3, deadline: str | None = None,
+                 depends_on: str | None = None, workspace: str | None = None) -> None:
         self.db.execute(
-            """INSERT INTO tasks(id,session_key,title,detail,created_at,updated_at)
-               VALUES(?,?,?,?,?,?)""",
-            (task_id, session_key, title, detail, created_at, created_at))
+            """INSERT INTO tasks(id,session_key,title,detail,created_at,updated_at,
+                          priority,deadline,depends_on,workspace)
+               VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            (task_id, session_key, title, detail, created_at, created_at,
+             int(priority), deadline, depends_on, workspace))
 
     def set_task_status(self, task_id: str, status: str, owner: str | None = None,
                         evidence: str | None = None) -> bool:
@@ -473,7 +528,7 @@ class Store:
         rows = self.db.execute(
             """SELECT * FROM tasks WHERE session_key=?
                AND status NOT IN ('completed','cancelled','failed')
-               ORDER BY created_at LIMIT ?""",
+               ORDER BY priority, created_at LIMIT ?""",
             (session_key, limit)).fetchall()
         return [dict(row) for row in rows]
 

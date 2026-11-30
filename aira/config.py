@@ -82,6 +82,12 @@ class Config:
     # text model, because the Live model answers with speech rather than fields.
     emotion_model: str = field(default_factory=lambda: str(
         _setting("emotionModel", "gemini-3.5-flash-lite")))
+    coding_model: str = field(default_factory=lambda: str(
+        os.environ.get("AIRA_MODEL_CODING", "")).strip() or str(
+        _setting("codingModel", "gemini-3.8-live")))
+    review_model: str = field(default_factory=lambda: str(
+        os.environ.get("AIRA_MODEL_REVIEW", "")).strip() or str(
+        _setting("reviewModel", "gemini-3.8-live-extended-thinking")))
     # Order matters: the first model that answers wins, the rest are there for the day
     # the first one is quota-limited or unavailable.
     assistant_fallback_models: tuple[str, ...] = field(default_factory=lambda: tuple(
@@ -114,6 +120,14 @@ class Config:
     episode_gap_minutes: int = field(default_factory=lambda: int(_setting("episodeGapMinutes", 30)))
     debug_payload: bool = field(default_factory=lambda: bool(_setting("debugPayload", False)))
     debug_payload_file: Path = field(default_factory=lambda: _resolve_path(".aira/logs/gemini-payload.json"))
+    def model_for(self, job: str) -> str:
+        """Which model a piece of work deserves."""
+        if job == "coding":
+            return self.coding_model or self.assistant_model
+        if job == "review":
+            return self.review_model or self.assistant_model
+        return self.assistant_model
+
     def validate(self) -> None:
         if not self.discord_token: raise RuntimeError("Discord token is missing; start main.py and enter it in the console")
         self.sqlite_path.parent.mkdir(parents=True, exist_ok=True)
@@ -129,4 +143,5 @@ def save_settings(settings: dict) -> None:
     temporary.replace(path)
     try: path.chmod(0o600)
     except OSError: pass
+
 config = Config()

@@ -316,6 +316,16 @@ def build_question(message: dict) -> str:
     media = str(message.get("media_summary") or "").strip()
     if media:
         lines.append("ไฟล์แนบในคำขอ: " + media)
+    relations = message.get("relationships") or []
+    if relations:
+        lines.append("ความรู้สึกของคุณต่อคนอื่นในทีม (ของคุณคนเดียว):")
+        lines += [f"- {item['target_id']}: {item['text']}" for item in relations]
+        lines.append("")
+    structure = message.get("project_structure") or ""
+    if structure:
+        lines.append("โครงสร้างโปรเจกต์ตอนนี้:")
+        lines.append(structure)
+        lines.append("")
     tasks = message.get("open_tasks") or []
     if tasks:
         lines.append("งานที่ยังไม่จบในห้องนี้:")
@@ -410,6 +420,9 @@ async def process_assistant_turn(message: dict, character: Character,
         log.info("Assistant stays out of this turn: character=%s source=%s", character.id,
                  "handoff" if message.get("handoff") else "not a person")
         return empty
+    job = ("review" if message.get("handoff")
+           else "coding" if (message.get("autonomy") or store.open_tasks(base_session))
+           else "conversation")
     question = (build_handoff_question(message) if message.get("handoff")
                 else build_question({**message, "recent_lines": _recent_lines(base_session),
                                      "reply_target": _reply_target(message, base_session)}))
@@ -422,7 +435,7 @@ async def process_assistant_turn(message: dict, character: Character,
 
     try:
         reply = await respond(question, base_session, character, message.get("channel"),
-                              note_tool)
+                              note_tool, job)
     except Exception:
         log.exception("Assistant turn failed; she stays quiet: character=%s", character.id)
         return empty
