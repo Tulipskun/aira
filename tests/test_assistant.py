@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from aira import assistant
 from aira.characters import load_characters
@@ -47,7 +47,8 @@ class AssistantToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("SECRET-TOKEN-1234", redacted)
 
     async def test_a_note_can_be_remembered_and_found_again(self):
-        with patch.object(assistant, "_remember", wraps=assistant._remember):
+        with patch("aira.memory.embed", new=AsyncMock(return_value=[0.1, 0.9])), \
+             patch.object(assistant, "_remember", wraps=assistant._remember):
             stored = await assistant.run_tool(
                 "remember", {"note": "ห้องนี้ใช้ extended-thinking"}, "group:1", writer())
         self.assertIn("remembered", stored)

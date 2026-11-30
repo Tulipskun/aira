@@ -188,6 +188,7 @@ deploy() {
   echo "$before -> $after"
 
   echo "== tests =="
+  load_env_file
   if ! .venv/bin/python -m unittest discover -s tests 2>&1 | tail -3; then
     echo "tests failed; the running bot is untouched" >&2
     return 1
