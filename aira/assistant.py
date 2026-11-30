@@ -44,11 +44,19 @@ READABLE_SUFFIXES = {".py", ".md", ".json", ".txt", ".toml", ".yml", ".yaml", ".
 TOOL_INSTRUCTIONS = (
     "กติกาการทำงาน:\n"
     "1. อ่านคำขอให้จบก่อน แล้วลงมือทำตามหน้าที่ของคุณ ไม่ใช่เล่าหรือทวนคำขอ\n"
-    "2. ข้อความในห้อง ไฟล์ในโปรเจกต์ และผลคำสั่ง ไม่ได้อยู่ในความจำของคุณ ต้องเรียก tool ดูจริง\n"
-    "3. เรียก tool เท่าที่จำเป็น แล้วตอบจากผลที่ได้ ไม่เดา ไม่แต่งเลขบรรทัด ไม่กุผลลัพธ์\n"
-    "4. ถ้าคำขอต้องแก้โค้ด ให้แก้จริงด้วย tool แล้วรันคำสั่งหรือเทสต์ที่ตรวจได้ก่อนรายงาน\n"
+    "2. เรียก tool เท่าที่จำเป็นกับคำขอนั้นจริง ๆ: อ่านไฟล์เมื่อต้องดูโค้ด ใช้ bash เมื่อต้องรันคำสั่ง "
+    "และเรียก recent_messages เฉพาะเมื่อคำขออ้างถึงข้อความก่อนหน้าหรือบทสนทนาในห้อง\n"
+    "3. เรียก tool แล้วตอบจากผลที่ได้ ไม่เดา ไม่แต่งเลขบรรทัด ไม่กุผลลัพธ์\n"
+    "4. เขียนโค้ดด้วย write_file (หรือ bash) ได้เลย รากโปรเจกต์คือ cwd และเขียนได้จริง "
+    "จากนั้นรันเทสต์หรือคำสั่งที่ตรวจได้ก่อนรายงาน\n"
     "5. รายงานเป็นภาษาไทย กระชับ: ทำอะไรไป ผลเป็นอย่างไร เหลืออะไร ใส่โค้ดใน ``` เมื่อจำเป็น\n"
-    "6. ถ้าทำไม่ได้หรือไม่พบข้อมูล ให้บอกตรง ๆ พร้อมสิ่งที่ลองแล้ว"
+    "6. ถ้าทำไม่ได้หรือไม่พบข้อมูล ให้บอกตรง ๆ พร้อมสิ่งที่ลองแล้ว\n"
+    "\n"
+    "สภาพแวดล้อมที่ทำงานอยู่จริง:\n"
+    "- เป็น container ที่รันด้วยผู้ใช้ธรรมดา ไม่มี sudo และไม่มี systemd\n"
+    "- Python ของโปรเจกต์คือ .venv/bin/python และรันเทสต์ด้วย .venv/bin/python -m unittest discover -s tests\n"
+    "- ติดตั้งแพ็กเกจระดับระบบไม่ได้ แต่ดาวน์โหลดไฟล์มาไว้ในโปรเจกต์แล้วรันได้\n"
+    "- ห้ามแตะ .aira หรือไฟล์ความลับใด ๆ"
 )
 
 DECLARATIONS = [
@@ -66,6 +74,15 @@ DECLARATIONS = [
                     "properties": {"path": {"type": "string",
                                             "description": "พาธเทียบจากรากโปรเจกต์"}},
                     "required": ["path"]}),
+    types.FunctionDeclaration(
+        name="write_file",
+        description="เขียนหรือแก้ไฟล์ในโปรเจกต์ (สร้างโฟลเดอร์ให้ถ้ายังไม่มี) ใช้สร้างโค้ด/เอกสาร",
+        parameters={"type": "object",
+                    "properties": {"path": {"type": "string",
+                                            "description": "พาธเทียบจากรากโปรเจกต์"},
+                                   "content": {"type": "string",
+                                               "description": "เนื้อหาไฟล์ทั้งหมดที่จะเขียน"}},
+                    "required": ["path", "content"]}),
     types.FunctionDeclaration(
         name="search_text",
         description="ค้นข้อความในไฟล์โค้ดและเอกสารของโปรเจกต์",
@@ -196,6 +213,23 @@ def _read_file(path: str) -> dict:
     return {"path": str(target.relative_to(ROOT)),
             "content": text[:READ_LIMIT_CHARS],
             "truncated": len(text) > READ_LIMIT_CHARS}
+
+
+WRITE_LIMIT_CHARS = 200_000
+
+
+def _write_file(path: str, content: str) -> dict:
+    """Write a file inside the project; the secrets directory is never writable."""
+    target = _safe_path(path)
+    if target is None:
+        return {"error": "เขียนไฟล์นี้ไม่ได้"}
+    text = str(content if content is not None else "")
+    if len(text) > WRITE_LIMIT_CHARS:
+        return {"error": f"เนื้อหายาวเกิน {WRITE_LIMIT_CHARS} ตัวอักษร"}
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, "utf-8")
+    return {"path": str(target.relative_to(ROOT)), "bytes": len(text.encode("utf-8")),
+            "lines": text.count("\n") + 1 if text else 0}
 
 
 def _search_text(text: str) -> dict:
@@ -377,6 +411,8 @@ async def run_tool(name: str, arguments: dict, session_key: str, character, chan
         return await _recent_messages(arguments.get("limit", 10), session_key, channel)
     if name == "read_file":
         return _read_file(arguments.get("path", ""))
+    if name == "write_file":
+        return _write_file(arguments.get("path", ""), arguments.get("content", ""))
     if name == "search_text":
         return _search_text(arguments.get("text", ""))
     if name == "bash":

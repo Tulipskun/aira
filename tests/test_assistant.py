@@ -205,3 +205,39 @@ class ShellGuardTests(unittest.IsolatedAsyncioTestCase):
         result = await assistant.run_tool("bash", {"command": "cat sample.txt"}, "group:1", writer())
         self.assertEqual(result["exit_code"], 0)
         self.assertIn("hello", result["output"])
+
+
+class WriteFileTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.temp.name) / "write.db")
+        self.patches = [
+            patch.object(assistant, "store", self.store),
+            patch.object(assistant, "ROOT", Path(self.temp.name)),
+        ]
+        for item in self.patches:
+            item.start()
+
+    async def asyncTearDown(self):
+        for item in reversed(self.patches):
+            item.stop()
+        self.store.close()
+        self.temp.cleanup()
+
+    async def test_a_file_can_be_created_with_its_folders(self):
+        result = await assistant.run_tool(
+            "write_file", {"path": "game/index.html", "content": "<h1>hi</h1>\n"}, "group:1",
+            writer())
+        self.assertEqual(result["bytes"], len("<h1>hi</h1>\n"))
+        self.assertEqual((Path(self.temp.name) / "game/index.html").read_text(), "<h1>hi</h1>\n")
+
+    async def test_the_secrets_directory_cannot_be_written(self):
+        result = await assistant.run_tool(
+            "write_file", {"path": ".aira/settings.json", "content": "{}"}, "group:1", writer())
+        self.assertIn("error", result)
+        self.assertFalse((Path(self.temp.name) / ".aira/settings.json").exists())
+
+    async def test_a_path_outside_the_project_is_refused(self):
+        result = await assistant.run_tool(
+            "write_file", {"path": "../../etc/x", "content": "x"}, "group:1", writer())
+        self.assertIn("error", result)
