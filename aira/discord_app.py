@@ -694,7 +694,10 @@ class AiraBot(commands.Bot):
         session_key = group_session_key(str(channel.id))
         history = self._room_transcript(session_key)
         tasks = store.open_tasks(session_key, limit=5)
-        work = "\n".join(f"- [{row['status']}] {row['title']}" for row in tasks) or "(ไม่มีงานค้าง)"
+        work = "\n".join(
+            f"- [{row['status']}] {row['title']}"
+            + (f" (ทำโดย {row['owner_character']})" if row.get("owner_character") else "")
+            for row in tasks) or "(ไม่มีงานค้าง)"
         shared_input = "\n".join([
             f"ห้อง Discord เงียบมา {int(quiet_minutes)} นาที",
             "งานที่ยังค้างอยู่:",

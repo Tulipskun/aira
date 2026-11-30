@@ -445,6 +445,8 @@ async def process_assistant_turn(message: dict, character: Character,
         return empty
     if not reply:
         return empty
+    if tools_used and message.get("request"):
+        _record_work(base_session, message["request"], character, tools_used)
     emotion = await gemini.describe_emotion(reply, character.id)
     row_id = store.save_message(
         "model", reply, utc_now(), base_session, None, character.name, None, None,
@@ -453,6 +455,27 @@ async def process_assistant_turn(message: dict, character: Character,
     return {**empty, "text": reply, "message_row_id": row_id, "tools": tools_used,
             "mood": emotion.get("mood", ""), "color": emotion.get("color"),
             "image": emotion.get("image", "")}
+
+
+def _record_work(session_key: str, request: str, character: Character,
+                 tools_used: list[str]) -> None:
+    """A turn that touched real files or commands leaves work behind to be finished.
+
+    Without this the room forgets the job the moment the answer is posted, and no teammate
+    can review it or pick it up again: the task is the only thing that outlives a turn.
+    """
+    title = " ".join(request.split())[:200]
+    for row in store.open_tasks(session_key, limit=20):
+        if row["title"] == title:
+            log.info("Work continues on task %s: owner=%s", row["id"], character.id)
+            return
+    task_id = uuid.uuid4().hex[:8]
+    store.add_task(task_id, session_key, title, "", utc_now(), priority=3)
+    store.set_task_status(task_id, "reviewing", owner=character.id,
+                          evidence="ทำงานด้วยเครื่องมือ: "
+                          + ", ".join(sorted(set(tools_used))))
+    log.info("Work recorded as task %s for review: character=%s tools=%s", task_id,
+             character.id, sorted(set(tools_used)))
 
 
 async def process_character_reply(message: dict, character: Character, prepared_media=None,

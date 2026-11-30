@@ -473,3 +473,54 @@ class DiscussionTests(unittest.IsolatedAsyncioTestCase):
         scores = {"isla": 0.1, "origami": 0.2, "discuss": 0.1}
         with patch.object(pipeline, "decide_speakers", new=AsyncMock(return_value=scores)):
             self.assertIsNone(await pipeline.decide_handoff("แก้บั๊ก", spoken, team()))
+
+
+class WorkRecordTests(unittest.IsolatedAsyncioTestCase):
+    """A turn that used a tool leaves a task for a teammate to review."""
+
+    async def asyncSetUp(self):
+        from aira import pipeline as pipeline_module
+        self.pipeline = pipeline_module
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.temp.name) / "work.db")
+        self.patches = [patch.object(pipeline, "store", self.store),
+                        patch.object(pipeline.gemini, "describe_emotion",
+                                     new=AsyncMock(return_value={}))]
+        for item in self.patches:
+            item.start()
+
+    async def asyncTearDown(self):
+        for item in self.patches:
+            item.stop()
+        self.store.close()
+        self.temp.cleanup()
+
+    async def test_finished_work_waits_for_a_reviewer(self):
+        character = team()[0]
+
+        async def answer(question, session_key, who, channel, on_tool):
+            await on_tool("Gemini-chan", "bash(command='ls')")
+            return "อ่านโค้ดแล้วค่ะ"
+
+        message = {"session_key": "group:1", "request": "ช่วยทำให้เกมโฮสต์ออนไลน์",
+                   "speaker": "Alice", "timestamp": "2026-01-01T00:00:00+00:00"}
+        with patch("aira.assistant.respond", new=AsyncMock(side_effect=answer)):
+            await self.pipeline.process_assistant_turn(message, character)
+        tasks = self.store.open_tasks("group:1")
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(tasks[0]["status"], "reviewing")
+        self.assertEqual(tasks[0]["owner_character"], character.id)
+
+    async def test_the_same_request_is_not_recorded_twice(self):
+        character = team()[0]
+
+        async def answer(question, session_key, who, channel, on_tool):
+            await on_tool("Gemini-chan", "read_file(path='a.py')")
+            return "ทำต่อค่ะ"
+
+        message = {"session_key": "group:2", "request": "แก้บั๊กในไฟล์ a",
+                   "speaker": "Alice", "timestamp": "2026-01-01T00:00:00+00:00"}
+        with patch("aira.assistant.respond", new=AsyncMock(side_effect=answer)):
+            await self.pipeline.process_assistant_turn(message, character)
+            await self.pipeline.process_assistant_turn(message, character)
+        self.assertEqual(len(self.store.open_tasks("group:2")), 1)
