@@ -267,3 +267,75 @@ class LiveInputTests(unittest.IsolatedAsyncioTestCase):
             await task
         self.assertIn("ทำไมรันไม่ได้", " ".join(sent))
         self.assertIn("ตอบแล้วค่ะ", reply)
+
+
+class SlowToolInputTests(unittest.IsolatedAsyncioTestCase):
+    """A message that arrives while a tool runs joins the turn, not the queue."""
+
+    async def test_text_is_sent_while_the_tool_is_still_running(self):
+        sent: list[str] = []
+        replies = asyncio.Queue()
+
+        class FakeSession:
+            async def send_client_content(self, turns, turn_complete=True):
+                sent.append(turns.parts[0].text)
+
+            async def send_tool_response(self, function_responses):
+                sent.append("tool-response")
+
+            def receive(self):
+                return self
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                return await replies.get()
+
+        class FakeLive:
+            def connect(self, model=None, config=None):
+                session = FakeSession()
+
+                class Cm:
+                    async def __aenter__(self_inner):
+                        return session
+
+                    async def __aexit__(self_inner, *exc):
+                        return False
+                return Cm()
+
+        class FakeClient:
+            aio = type("Aio", (), {"live": FakeLive()})()
+
+        async def slow_tool(*args, **kwargs):
+            await asyncio.sleep(0.3)
+            return []
+
+        async def produce():
+            await asyncio.sleep(0.02)
+            call = type("Call", (), {"function_calls": []})()
+            await replies.put(type("Msg", (), {"tool_call": call})())
+            await asyncio.sleep(0.5)
+            await replies.put(type("Msg", (), {"server_content": type(
+                "C", (), {"output_transcription": type("T", (), {"text": "เสร็จแล้ว"})()})()})())
+            await replies.put(StopAsyncIteration())
+
+        queue = ["เพิ่ม: ทำไมยังไม่เสร็จ?"]
+
+        def next_input() -> str:
+            return queue.pop() if queue else ""
+
+        with patch.object(assistant.gemini, "live_client", new=lambda *a, **k: FakeClient()), \
+             patch.object(assistant, "_tool_responses", new=slow_tool), \
+             patch.object(assistant, "INPUT_CHECK_SECONDS", 0.02), \
+             patch.object(assistant, "QUIET_SECONDS", 0.2), \
+             patch.object(assistant, "assistant_token_budget") as budget, \
+             patch.object(assistant.store, "record_usage", new=lambda *a, **k: None):
+            budget.reserve = AsyncMock(return_value=object())
+            budget.settle = AsyncMock()
+            task = asyncio.create_task(produce())
+            await assistant.respond("ทำงานนี้", "group:1", writer(), next_input=next_input)
+            await task
+        self.assertTrue(any("ทำไมยังไม่เสร็จ" in item for item in sent))
+        self.assertLess(sent.index(next(i for i in sent if "ทำไมยังไม่เสร็จ" in i)),
+                        sent.index("tool-response"))

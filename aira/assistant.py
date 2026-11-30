@@ -699,12 +699,27 @@ async def respond(question: str, session_key: str, character, channel=None,
                 if call:
                     calls += 1
                     text.clear()
+                    # A tool may run for a minute. The turn must still notice what people say
+                    # while it runs, otherwise the queue waits for the slowest command.
+                    work = asyncio.create_task(
+                        _tool_responses(call, session_key, character, channel, on_tool))
+                    while not work.done():
+                        await asyncio.wait({work}, timeout=INPUT_CHECK_SECONDS)
+                        fresh = next_input() if next_input is not None else ""
+                        if fresh:
+                            log.info("New message joins the running turn: character=%s chars=%s",
+                                     character.id, len(fresh))
+                            await asyncio.wait_for(
+                                session.send_client_content(
+                                    turns=types.Content(
+                                        role="user", parts=[types.Part.from_text(text=fresh)]),
+                                    turn_complete=True),
+                                timeout=SEND_TIMEOUT_SECONDS)
                     await asyncio.wait_for(
-                        session.send_tool_response(
-                            function_responses=await _tool_responses(call, session_key, character,
-                                                                     channel, on_tool)),
+                        session.send_tool_response(function_responses=work.result()),
                         timeout=SEND_TIMEOUT_SECONDS,
                     )
+                    last_activity = time.monotonic()
                     continue
                 content = getattr(message, "server_content", None)
                 if content and content.output_transcription:
