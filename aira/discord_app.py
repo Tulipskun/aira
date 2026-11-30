@@ -681,8 +681,8 @@ class AiraBot(commands.Bot):
             # The team passes the work on by itself: each answer may open a turn for
             # another assistant, and the chain ends when the decision model says so.
             if outputs:
-                spoken = [{"character": item["character"], "text": item["text"]}
-                          for item in outputs]
+                spoken = [{"character": item["character"], "text": item["text"],
+                           "tools": item.get("tools") or []} for item in outputs]
                 for _hop in range(MAX_HANDOFF_HOPS):
                     previous = spoken[-1]
                     team = load_characters()
@@ -721,6 +721,7 @@ class AiraBot(commands.Bot):
                     response["character"] = nxt
                     sent = await self._deliver_turn(channel, nxt, card, response, last, batch_id)
                     spoken.append({"character": nxt, "text": response["text"],
+                                   "tools": response.get("tools") or [],
                                    "discord_message_id": str(sent.id)})
 
             if failed and not outputs and len(failed) == len(selected):

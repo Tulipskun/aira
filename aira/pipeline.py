@@ -355,6 +355,8 @@ async def decide_handoff(request: str, spoken: list[dict],
     roster = ", ".join(f"{item.id} ({item.name} — {item.role or 'ผู้ช่วย'})" for item in characters)
     shared_input = "\n".join([
         f"ทีมผู้ช่วย AI: {roster}",
+        ("เครื่องมือที่ใช้ในเทิร์นนี้: " + ", ".join(spoken[-1].get("tools") or []))
+        if spoken[-1].get("tools") else "",
         f"คำขอของผู้ใช้: {' '.join(request.split())[:600] or '(ไม่ระบุ)'}",
         "ที่คุยกันในเทิร์นนี้ (ล่าสุดอยู่ท้าย):",
         "\n".join(f"{item['character'].name}: {' '.join(item['text'].split())[:600]}"
@@ -404,9 +406,16 @@ async def process_assistant_turn(message: dict, character: Character,
     question = (build_handoff_question(message) if message.get("handoff")
                 else build_question({**message, "recent_lines": _recent_lines(base_session),
                                      "reply_target": _reply_target(message, base_session)}))
+    tools_used: list[str] = []
+
+    async def note_tool(user, call: str) -> None:
+        tools_used.append(call.split("(", 1)[0])
+        if on_tool is not None:
+            await on_tool(user, call)
+
     try:
         reply = await respond(question, base_session, character, message.get("channel"),
-                              on_tool)
+                              note_tool)
     except Exception:
         log.exception("Assistant turn failed; she stays quiet: character=%s", character.id)
         return empty
@@ -416,7 +425,7 @@ async def process_assistant_turn(message: dict, character: Character,
         "model", reply, utc_now(), base_session, None, character.name, None, None,
         character.id, reply_to_message_id=str(message.get("discord_message_id") or "") or None,
     )
-    return {**empty, "text": reply, "message_row_id": row_id}
+    return {**empty, "text": reply, "message_row_id": row_id, "tools": tools_used}
 
 
 async def process_character_reply(message: dict, character: Character, prepared_media=None,

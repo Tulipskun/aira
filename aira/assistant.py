@@ -37,6 +37,9 @@ SESSION_TIMEOUT_SECONDS = 150.0
 # Every send is bounded too: a wedged socket used to hold the turn (and the room's queue)
 # for as long as the connection lived.
 SEND_TIMEOUT_SECONDS = 20.0
+# A model that cannot see its own service log will try twenty ways of reading it. The
+# cap ends the turn with what it has instead of burning the allowance on retries.
+MAX_TOOL_CALLS = 10
 MAX_TOOL_RESULT_CHARS = 3000
 READ_LIMIT_CHARS = 8000
 SEARCH_RESULT_LIMIT = 20
@@ -62,7 +65,11 @@ TOOL_INSTRUCTIONS = (
     "- Python ของโปรเจกต์คือ .venv/bin/python และรันเทสต์ด้วย .venv/bin/python -m unittest discover -s tests\n"
     "- ติดตั้งแพ็กเกจระดับระบบไม่ได้ แต่ดาวน์โหลดไฟล์มาไว้ในโปรเจกต์แล้วรันได้ "
     "(เช่น curl -sL -o tools/cloudflared <url ของไบนารี> แล้ว chmod +x)\n"
-    "- คำสั่ง bash ถูกตัดที่ 20 วินาที ถ้าต้องรันยาว (tunnel, http.server) ให้ใช้ start_service\n"
+    "- คำสั่ง bash ถูกตัดที่ 20 วินาที และ bash อ่านโฟลเดอร์ .aira ไม่ได้:\n"
+    "  log ของ service ดูด้วย read_service_log เท่านั้น อย่าพยายาม cat/find/tail มันด้วย bash\n"
+    "- ถ้าต้องรันยาว (tunnel, http.server) ใช้ start_service แล้วอ่าน log ด้วย read_service_log\n"
+    "- เสิร์ฟไฟล์ในโปรเจกต์: start_service(\"web\", \"python -m http.server 8000 --directory game\")\n"
+    "  แล้ว tunnel: start_service(\"tunnel\", \"./cloudflared tunnel --url http://127.0.0.1:8000\")\n"
     "  แล้วเปิด log ด้วย read_service_log เพื่อเอา URL ที่ได้ และปิดด้วย stop_service\n"
     "- service ที่เปิดไว้จะถูกเปิดใหม่ให้เองเมื่อบอทเริ่มทำงาน (จำคำสั่งไว้)\n"
     "- งานที่ยังไม่เสร็จให้บันทึกด้วย task_add และปิดด้วย task_done เมื่องานจบ "
@@ -720,6 +727,10 @@ async def respond(question: str, session_key: str, character, channel=None,
                 call = getattr(message, "tool_call", None)
                 if call:
                     calls += 1
+                    if calls > MAX_TOOL_CALLS:
+                        log.warning("Tool calls reached the cap (%s); answering with what "
+                                    "it has: character=%s", MAX_TOOL_CALLS, character.id)
+                        break
                     # What she said before looking things up is not the answer.
                     text.clear()
                     await asyncio.wait_for(
