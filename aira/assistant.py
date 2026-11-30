@@ -93,7 +93,7 @@ DECLARATIONS = [
                     "required": ["path", "content"]}),
     types.FunctionDeclaration(
         name="bash",
-        description="รันคำสั่งเชลล์ในโฟลเดอร์โปรเจกต์ เช่น ls, grep, git, รันเทสต์ (สูงสุด 20 วินาที)",
+        description="รันคำสั่งเชลล์ในโฟลเดอร์โปรเจกต์ เช่น ls, grep, git, รันเทสต์ (สูงสุด 60 วินาที)",
         parameters={"type": "object",
                     "properties": {"command": {"type": "string", "description": "คำสั่งที่ต้องการรัน"}},
                     "required": ["command"]}),
@@ -180,7 +180,10 @@ DECLARATIONS = [
                     "required": ["query"]}),
 ]
 
-BASH_TIMEOUT_SECONDS = 20
+# Real commands do not finish in twenty seconds: a tunnel prints its address after fifteen,
+# a test run takes longer, an install takes longer still. The cap is only there so a wedged
+# command cannot hold the turn for ever.
+BASH_TIMEOUT_SECONDS = 60
 BASH_OUTPUT_CHARS = 4000
 REDACTED = "[ตัดออก: ข้อมูลลับ]"
 # A shell is not given the process environment: anything the bot holds would be one
