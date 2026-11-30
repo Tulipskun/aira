@@ -152,7 +152,8 @@ class Store:
         task_columns = self._columns("tasks")
         for name, ddl in (("priority", "INTEGER NOT NULL DEFAULT 3"), ("deadline", "TEXT"),
                           ("depends_on", "TEXT"), ("workspace", "TEXT"),
-                          ("evidence", "TEXT"), ("owner_character", "TEXT")):
+                          ("evidence", "TEXT"), ("owner_character", "TEXT"),
+                          ("attempts", "INTEGER NOT NULL DEFAULT 0"), ("last_attempt_at", "TEXT")):
             if name not in task_columns:
                 self.db.execute(f"ALTER TABLE tasks ADD COLUMN {name} {ddl}")
         # What the team learned about the project itself, kept across restarts.
@@ -513,6 +514,14 @@ class Store:
                VALUES(?,?,?,?,?,?,?,?,?,?)""",
             (task_id, session_key, title, detail, created_at, created_at,
              int(priority), deadline, depends_on, workspace))
+
+    def bump_task_attempt(self, task_id: str) -> int:
+        """Count one more try at a task, so a retry cannot become a loop."""
+        self.db.execute(
+            """UPDATE tasks SET attempts=COALESCE(attempts,0)+1, last_attempt_at=?, updated_at=?
+               WHERE id=?""", (utc_now(), utc_now(), task_id))
+        row = self.db.execute("SELECT attempts FROM tasks WHERE id=?", (task_id,)).fetchone()
+        return int(row["attempts"]) if row else 0
 
     def set_task_status(self, task_id: str, status: str, owner: str | None = None,
                         evidence: str | None = None) -> bool:

@@ -158,15 +158,33 @@ def batch_incoming(messages: list[dict], media_summary: str, channel) -> dict:
     }
 
 
-# A task in one of these states is still the team's to move. Blocked means it stopped and
-# waits for a person, so the team must not keep picking it up on its own.
+# A task in one of these states is still the team's to move.
 AUTONOMY_STATES = {"pending", "planning", "assigned", "running", "reviewing"}
+# Blocked work is not dead: the reason it stopped may no longer hold, so it gets a few more
+# attempts, spaced out, and then stays with a person for good.
+TASK_RETRY_LIMIT = 3
+TASK_RETRY_COOLDOWN_MINUTES = 10.0
 
 
-def _task_ready(task: dict) -> bool:
-    """A task the team may work on now: not stopped, and its dependency is finished."""
-    if str(task.get("status") or "") not in AUTONOMY_STATES:
-        return False
+def _task_ready(task: dict, now: datetime | None = None) -> bool:
+    """A task the team may work on now: live, or blocked but worth another try."""
+    status = str(task.get("status") or "")
+    if status not in AUTONOMY_STATES:
+        if status != "blocked":
+            return False
+        if int(task.get("attempts") or 0) >= TASK_RETRY_LIMIT:
+            return False
+        last = str(task.get("last_attempt_at") or "")
+        if last:
+            try:
+                moment = datetime.fromisoformat(last.replace("Z", "+00:00"))
+                if moment.tzinfo is None:
+                    moment = moment.replace(tzinfo=timezone.utc)
+                waited = ((now or datetime.now(timezone.utc)) - moment).total_seconds() / 60
+                if waited < TASK_RETRY_COOLDOWN_MINUTES:
+                    return False
+            except ValueError:
+                log.warning("Unreadable attempt time on task %s: %s", task.get("id"), last)
     depends = str(task.get("depends_on") or "").strip()
     if not depends:
         return True
@@ -952,6 +970,7 @@ class AiraBot(commands.Bot):
                 if owner is None:
                     log.info("Autonomy: nobody took task %s; it waits for a person", task["id"])
                     break
+                store.bump_task_attempt(task["id"])
                 signature = (task["id"], task["status"])
                 log.info("Autonomy step: task=%s status=%s owner=%s", task["id"],
                          task["status"], owner.id)
