@@ -722,6 +722,8 @@ class AiraBot(commands.Bot):
         work = "\n".join(
             f"- [{row['status']}] {row['title']}"
             + (f" (ทำโดย {row['owner_character']})" if row.get("owner_character") else "")
+            + (f" (ลองแล้ว {row.get('attempts') or 0} ครั้ง)" if row.get("status") == "blocked"
+               else "")
             for row in tasks) or "(ไม่มีงานค้าง)"
         shared_input = "\n".join([
             f"ห้อง Discord เงียบมา {int(quiet_minutes)} นาที",
@@ -731,6 +733,8 @@ class AiraBot(commands.Bot):
             history[-1500:] or "(ยังไม่มี)",
             "หลักการ: งานที่สถานะ reviewing คือยังไม่มีใครตรวจและยังไม่มีผลเทสต์จริง "
             "คนที่ไม่ใช่คนที่ทำต้องเป็นคนตรวจ ถ้ามีงานแบบนี้ถือว่ามีเรื่องต้องพูดเสมอ",
+            "งานที่สถานะ blocked คือเคยหยุดเพราะเหตุที่อาจหมดไปแล้ว (เครื่องมือเปลี่ยน) "
+            "ถ้ายังมีสิทธิ์ลองซ้ำ ถือว่าควรพูดและลงมือต่อ",
             "ถ้าไม่มีงานค้างและไม่มีเรื่องค้างคาในบทสนทนาจริง ๆ ให้เงียบ",
         ])
         try:
