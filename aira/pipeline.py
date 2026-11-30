@@ -273,6 +273,28 @@ def _reply_target(message: dict, session_key: str) -> dict | None:
     return None
 
 
+RECENT_LINES = 4
+RECENT_LINE_CHARS = 200
+
+
+def _recent_lines(session_key: str) -> list[str]:
+    """The last few lines of the room, short enough to place a request in context.
+
+    A short tail keeps a follow-up question answerable without a tool call, while the
+    full transcript stays out: handed thirty lines, a model answers them instead of the
+    request. Anything older is one recent_messages call away.
+    """
+    rows = store.get_history(RECENT_LINES + 1, session_key)[-RECENT_LINES:]
+    lines = []
+    for row in rows:
+        text = " ".join(str(row.get("text") or "").split())[:RECENT_LINE_CHARS]
+        if not text:
+            continue
+        who = row.get("character_id") or row.get("user_name") or row.get("role")
+        lines.append(f"{who}: {text}")
+    return lines
+
+
 def build_question(message: dict) -> str:
     """What the assistant is asked: the request itself, with the little it needs to place it.
 
@@ -294,6 +316,11 @@ def build_question(message: dict) -> str:
     media = str(message.get("media_summary") or "").strip()
     if media:
         lines.append("ไฟล์แนบในคำขอ: " + media)
+    tail = message.get("recent_lines") or []
+    if tail:
+        lines.append("บทสนทนาก่อนหน้า (ท้ายห้อง):")
+        lines += tail
+        lines.append("")
     lines += [
         f"คำขอจาก {speaker}:",
         text,
@@ -371,7 +398,8 @@ async def process_assistant_turn(message: dict, character: Character,
                  "handoff" if message.get("handoff") else "not a person")
         return empty
     question = (build_handoff_question(message) if message.get("handoff")
-                else build_question({**message, "reply_target": _reply_target(message, base_session)}))
+                else build_question({**message, "recent_lines": _recent_lines(base_session),
+                                     "reply_target": _reply_target(message, base_session)}))
     try:
         reply = await respond(question, base_session, character, message.get("channel"),
                               on_tool)

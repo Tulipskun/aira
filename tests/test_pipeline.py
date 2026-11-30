@@ -123,16 +123,18 @@ class AssistantTurnTests(unittest.IsolatedAsyncioTestCase):
         for key in ("mood", "color", "image", "rps"):
             self.assertNotIn(key, response)
 
-    async def test_only_the_request_reaches_the_assistant(self):
+    async def test_only_a_short_tail_reaches_the_assistant(self):
         character = team()[0]
-        self.store.save_message("user", "เรื่องเก่าเมื่อวาน", utc_now(), "group:1", "2", "Bob")
+        for index in range(6):
+            self.store.save_message("user", f"เรื่องเก่า {index}", utc_now(), "group:1", "2", "Bob")
         with patch("aira.assistant.respond", new=AsyncMock(return_value="ทำแล้ว")) as responder:
             await pipeline.process_assistant_turn(
                 {"text": "รันเทสต์ให้หน่อย", "session_key": "group:1",
                  "user_id": "1", "user": "Alice"}, character)
         question = responder.await_args.args[0]
         self.assertIn("รันเทสต์ให้หน่อย", question)
-        self.assertNotIn("เรื่องเก่าเมื่อวาน", question)
+        self.assertIn("เรื่องเก่า 5", question)
+        self.assertNotIn("เรื่องเก่า 0", question)
 
     async def test_a_failing_answer_leaves_the_room_silent(self):
         with patch("aira.assistant.respond", new=AsyncMock(side_effect=RuntimeError("live down"))):
@@ -165,6 +167,18 @@ class QuestionTests(unittest.TestCase):
         })
         self.assertIn("Alice", question)
         self.assertIn("Bob", question)
+
+    def test_a_short_tail_of_the_room_rides_along(self):
+        question = pipeline.build_question({
+            "text": "ต่อจากเมื่อกี้", "user": "Alice",
+            "recent_lines": ["Isla: ตั้งค่าเสร็จแล้ว", "Bob: โอเค"],
+        })
+        self.assertIn("Isla: ตั้งค่าเสร็จแล้ว", question)
+        self.assertIn("Bob: โอเค", question)
+
+    def test_no_tail_no_section(self):
+        question = pipeline.build_question({"text": "เริ่มใหม่", "user": "Alice"})
+        self.assertNotIn("บทสนทนาก่อนหน้า", question)
 
     def test_an_attached_file_is_named(self):
         question = pipeline.build_question({
