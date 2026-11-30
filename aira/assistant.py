@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import sys
 import signal
 import time
 import uuid
@@ -254,8 +255,15 @@ async def _bash(command: str) -> dict:
     if refusal:
         return {"error": refusal}
     env = {key: os.environ[key] for key in BASH_ENV_KEYS if key in os.environ}
-    env.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
-    env["HOME"] = "/tmp"
+    # The shell runs the project's own interpreter and tools first, so "pip install" and
+    # "python" mean the same thing they mean to the bot instead of the system copies.
+    interpreters = [str(Path(sys.executable).parent), "/usr/local/bin", "/usr/bin", "/bin"]
+    env["PATH"] = os.pathsep.join(dict.fromkeys(
+        [*(env.get("PATH", "").split(os.pathsep)), *interpreters]))
+    env["VIRTUAL_ENV"] = str(Path(sys.executable).parent.parent)
+    # HOME stays the real one: a command that installs a tool or writes a config must keep
+    # its files, and the secrets are guarded by the refusal list rather than by a fake home.
+    env["HOME"] = str(Path.home())
     env["TMPDIR"] = "/tmp"
     process = await asyncio.create_subprocess_shell(
         line, cwd=str(active_root()), env=env, stdout=asyncio.subprocess.PIPE,

@@ -1,5 +1,6 @@
 import asyncio
 import tempfile
+import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -142,3 +143,20 @@ class OpeningToolTests(unittest.IsolatedAsyncioTestCase):
                           new=AsyncMock(return_value={"isla": 0.9, "gemini-chan": 0.1})):
             self.assertEqual(await gemini.decide_opening("เงียบแล้ว", {"isla": "Isla",
                                                                      "gemini-chan": "Chan"}), "isla")
+
+
+class ShellEnvironmentTests(unittest.IsolatedAsyncioTestCase):
+    """The shell is the bot's own shell, not a stranger's."""
+
+    async def test_the_project_interpreter_comes_first_on_the_path(self):
+        result = await assistant._bash("command -v python")
+        self.assertEqual(result["exit_code"], 0)
+        self.assertIn("python", result["output"])
+
+    async def test_a_tool_written_home_file_is_kept(self):
+        result = await assistant._bash('echo "$HOME"')
+        self.assertEqual(result["output"].strip(), str(Path.home()))
+
+    async def test_the_running_environment_is_visible_to_the_shell(self):
+        result = await assistant._bash('echo "$VIRTUAL_ENV"')
+        self.assertEqual(result["output"].strip(), str(Path(sys.executable).parent.parent))
