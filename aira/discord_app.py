@@ -158,8 +158,15 @@ def batch_incoming(messages: list[dict], media_summary: str, channel) -> dict:
     }
 
 
+# A task in one of these states is still the team's to move. Blocked means it stopped and
+# waits for a person, so the team must not keep picking it up on its own.
+AUTONOMY_STATES = {"pending", "planning", "assigned", "running", "reviewing"}
+
+
 def _task_ready(task: dict) -> bool:
-    """A task waits for what it depends on; nothing else blocks it."""
+    """A task the team may work on now: not stopped, and its dependency is finished."""
+    if str(task.get("status") or "") not in AUTONOMY_STATES:
+        return False
     depends = str(task.get("depends_on") or "").strip()
     if not depends:
         return True
@@ -945,7 +952,7 @@ class AiraBot(commands.Bot):
                     owner = next((item for item in load_characters() if item.assistant), None)
                 if owner is None:
                     break
-                signature = (task["id"], task["status"], str(task.get("evidence") or ""))
+                signature = (task["id"], task["status"])
                 log.info("Autonomy step: task=%s status=%s owner=%s", task["id"],
                          task["status"], owner.id)
                 if seen_state.get(task["id"]) == signature:

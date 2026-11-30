@@ -524,3 +524,15 @@ class WorkRecordTests(unittest.IsolatedAsyncioTestCase):
             await self.pipeline.process_assistant_turn(message, character)
             await self.pipeline.process_assistant_turn(message, character)
         self.assertEqual(len(self.store.open_tasks("group:2")), 1)
+
+
+class AutonomyGateTests(unittest.TestCase):
+    """A blocked task is waiting for a person, so the team must not spin on it."""
+
+    def test_blocked_and_finished_tasks_are_not_worked_on(self):
+        from aira.discord_app import _task_ready
+        self.assertTrue(_task_ready({"status": "reviewing"}))
+        self.assertTrue(_task_ready({"status": "running"}))
+        self.assertFalse(_task_ready({"status": "blocked"}))
+        self.assertFalse(_task_ready({"status": "completed"}))
+        self.assertFalse(_task_ready({"status": "cancelled"}))
