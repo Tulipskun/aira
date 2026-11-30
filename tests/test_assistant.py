@@ -1,3 +1,4 @@
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
@@ -241,3 +242,41 @@ class WriteFileTests(unittest.IsolatedAsyncioTestCase):
         result = await assistant.run_tool(
             "write_file", {"path": "../../etc/x", "content": "x"}, "group:1", writer())
         self.assertIn("error", result)
+
+
+class TurnDeadlineTests(unittest.IsolatedAsyncioTestCase):
+    """A stuck socket answers with what it has instead of holding the room."""
+
+    async def test_a_wedged_session_returns_instead_of_hanging(self):
+        from aira.token_budget import SlidingWindowTokenBudget
+
+        class HangingSession:
+            async def send_client_content(self, **_kwargs):
+                return None
+
+            async def receive(self):
+                await asyncio.sleep(3600)
+                yield  # pragma: no cover
+
+        class HangingLive:
+            def connect(self, **_kwargs):
+                outer = self
+
+                class Ctx:
+                    async def __aenter__(self_inner):
+                        return HangingSession()
+
+                    async def __aexit__(self_inner, *_exc):
+                        return False
+
+                return Ctx()
+
+        fake_client = SimpleNamespace(aio=SimpleNamespace(live=HangingLive()))
+        with patch.object(assistant.gemini, "live_client", return_value=fake_client), \
+             patch.object(assistant, "SESSION_TIMEOUT_SECONDS", 0.05), \
+             patch.object(assistant, "QUIET_SECONDS", 0.05), \
+             patch.object(assistant, "SEND_TIMEOUT_SECONDS", 0.05), \
+             patch.object(assistant, "assistant_token_budget",
+                          SlidingWindowTokenBudget(limit=1_000_000)):
+            reply = await asyncio.wait_for(assistant.respond("hi", "group:1", writer()), timeout=3)
+        self.assertEqual(reply, "")

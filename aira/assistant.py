@@ -33,6 +33,9 @@ QUIET_SECONDS = 15.0
 SEARCH_QUIET_SECONDS = 20.0
 SEARCH_TIMEOUT_SECONDS = 90.0
 SESSION_TIMEOUT_SECONDS = 150.0
+# Every send is bounded too: a wedged socket used to hold the turn (and the room's queue)
+# for as long as the connection lived.
+SEND_TIMEOUT_SECONDS = 20.0
 MAX_TOOL_RESULT_CHARS = 3000
 READ_LIMIT_CHARS = 8000
 SEARCH_RESULT_LIMIT = 20
@@ -464,19 +467,29 @@ async def _tool_responses(call, session_key: str, character, channel=None,
 
 async def respond(question: str, session_key: str, character, channel=None,
                   on_tool=None) -> str:
-    """One open Live session: she reads what she needs, then answers."""
+    """One open Live session: she reads what she needs, then answers.
+
+    The whole turn is on a clock. A socket that stops answering used to hold the room's
+    queue for as long as the connection lived, so connecting, sending and the final wait
+    are all bounded and a slow turn answers with whatever it managed to say.
+    """
     client = gemini.live_client("gemini1")
     estimate = estimate_tokens(question) + 2000
     reservation = await assistant_token_budget.reserve(estimate, label="assistant_live")
     spent: list[int] = []
     text: list[str] = []
     calls = 0
-    try:
+    guard = SESSION_TIMEOUT_SECONDS + SEND_TIMEOUT_SECONDS * 3
+
+    async def session_body() -> None:
+        nonlocal calls
         async with client.aio.live.connect(model=config.assistant_model,
                                            config=_live_config(_persona(character))) as session:
-            await session.send_client_content(
-                turns=types.Content(role="user", parts=[types.Part.from_text(text=question)]),
-                turn_complete=True,
+            await asyncio.wait_for(
+                session.send_client_content(
+                    turns=types.Content(role="user", parts=[types.Part.from_text(text=question)]),
+                    turn_complete=True),
+                timeout=SEND_TIMEOUT_SECONDS,
             )
             deadline = time.monotonic() + SESSION_TIMEOUT_SECONDS
             while time.monotonic() < deadline:
@@ -494,9 +507,12 @@ async def respond(question: str, session_key: str, character, channel=None,
                     calls += 1
                     # What she said before looking things up is not the answer.
                     text.clear()
-                    await session.send_tool_response(
-                        function_responses=await _tool_responses(call, session_key, character,
-                                                                 channel, on_tool))
+                    await asyncio.wait_for(
+                        session.send_tool_response(
+                            function_responses=await _tool_responses(call, session_key, character,
+                                                                     channel, on_tool)),
+                        timeout=SEND_TIMEOUT_SECONDS,
+                    )
                     continue
                 content = getattr(message, "server_content", None)
                 if content and content.output_transcription:
@@ -506,6 +522,14 @@ async def respond(question: str, session_key: str, character, channel=None,
                 if getattr(message, "go_away", None):
                     log.warning("Assistant session received go_away; stopping")
                     break
+
+    try:
+        await asyncio.wait_for(session_body(), timeout=guard)
+    except asyncio.TimeoutError:
+        log.warning("Assistant session ran past %ss; answering with what it had: chars=%s",
+                    guard, len(" ".join(text)))
+    except Exception:
+        log.exception("Assistant session failed: character=%s", character.id)
     finally:
         await assistant_token_budget.settle(reservation, sum(spent) or estimate)
     reply = " ".join(" ".join(text).split())

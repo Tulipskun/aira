@@ -64,6 +64,8 @@ QUEUE_WORKING = "✅"
 EMBED_COLOR = 0x7C6EE6
 # A chain of handoffs stops here; who answers next is the model's call, not a rule.
 MAX_HANDOFF_HOPS = 4
+# A turn that stops answering must not hold the room's queue forever.
+TURN_TIMEOUT_SECONDS = 240
 
 
 def make_embed(description: str, title: str | None = None,
@@ -651,9 +653,11 @@ class AiraBot(commands.Bot):
                     # One assistant answers the whole thing: the team does not talk to itself.
                     turn = CharacterTurn(channel, character, self._character_webhook)
                     await turn.start()
-                    response = await process_character_reply(
-                        incoming, character, prepared, input_saved=True, superseded=superseded,
-                        on_tool=turn.note,
+                    response = await asyncio.wait_for(
+                        process_character_reply(
+                            incoming, character, prepared, input_saved=True,
+                            superseded=superseded, on_tool=turn.note),
+                        timeout=TURN_TIMEOUT_SECONDS,
                     )
                     if not response["text"]:
                         await turn.discard()
@@ -697,9 +701,11 @@ class AiraBot(commands.Bot):
                     card = CharacterTurn(channel, nxt, self._character_webhook)
                     await card.start()
                     try:
-                        response = await process_character_reply(
-                            handoff_turn, nxt, prepared, input_saved=True, superseded=superseded,
-                            on_tool=card.note,
+                        response = await asyncio.wait_for(
+                            process_character_reply(
+                                handoff_turn, nxt, prepared, input_saved=True,
+                                superseded=superseded, on_tool=card.note),
+                            timeout=TURN_TIMEOUT_SECONDS,
                         )
                     except Exception:
                         log.exception("Handoff turn failed: character=%s", nxt.id)
