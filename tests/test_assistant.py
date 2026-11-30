@@ -280,3 +280,48 @@ class TurnDeadlineTests(unittest.IsolatedAsyncioTestCase):
                           SlidingWindowTokenBudget(limit=1_000_000)):
             reply = await asyncio.wait_for(assistant.respond("hi", "group:1", writer()), timeout=3)
         self.assertEqual(reply, "")
+
+
+class ServiceToolTests(unittest.IsolatedAsyncioTestCase):
+    """A long-running program can be started, read and stopped."""
+
+    async def asyncSetUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.temp.name) / "services.db")
+        self.patches = [
+            patch.object(assistant, "store", self.store),
+            patch.object(assistant, "ROOT", Path(self.temp.name)),
+            patch.object(assistant, "SERVICE_DIR", Path(self.temp.name) / ".aira/services"),
+        ]
+        for item in self.patches:
+            item.start()
+
+    async def asyncTearDown(self):
+        for item in reversed(self.patches):
+            item.stop()
+        self.store.close()
+        self.temp.cleanup()
+
+    async def test_a_service_runs_behind_the_shell_limit_and_its_log_is_readable(self):
+        started = await assistant.run_tool(
+            "start_service", {"name": "demo", "command": "sh -c 'echo started-ok; sleep 5'"},
+            "group:1", writer())
+        self.assertTrue(started["alive"])
+        self.assertIn("started-ok", started["tail"])
+        log = assistant._read_service_log("demo")
+        self.assertIn("started-ok", log["output"])
+        self.assertTrue(log["running"])
+        stopped = await assistant._stop_service("demo")
+        self.assertTrue(stopped["stopped"])
+        self.assertFalse(assistant._read_service_log("demo")["running"])
+
+    async def test_the_same_service_is_not_started_twice(self):
+        await assistant.run_tool(
+            "start_service", {"name": "dup", "command": "sh -c 'sleep 5'"}, "group:1", writer())
+        again = await assistant._start_service("dup", "sh -c 'sleep 5'")
+        self.assertIn("error", again)
+        await assistant._stop_service("dup")
+
+    async def test_a_bad_name_or_a_secret_command_is_refused(self):
+        self.assertIn("error", await assistant._start_service("../evil", "ls"))
+        self.assertIn("error", await assistant._start_service("ok", "cat .aira/settings.json"))

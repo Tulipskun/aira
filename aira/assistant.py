@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import signal
 import time
 import uuid
 from datetime import datetime
@@ -58,7 +59,11 @@ TOOL_INSTRUCTIONS = (
     "สภาพแวดล้อมที่ทำงานอยู่จริง:\n"
     "- เป็น container ที่รันด้วยผู้ใช้ธรรมดา ไม่มี sudo และไม่มี systemd\n"
     "- Python ของโปรเจกต์คือ .venv/bin/python และรันเทสต์ด้วย .venv/bin/python -m unittest discover -s tests\n"
-    "- ติดตั้งแพ็กเกจระดับระบบไม่ได้ แต่ดาวน์โหลดไฟล์มาไว้ในโปรเจกต์แล้วรันได้\n"
+    "- ติดตั้งแพ็กเกจระดับระบบไม่ได้ แต่ดาวน์โหลดไฟล์มาไว้ในโปรเจกต์แล้วรันได้ "
+    "(เช่น curl -sL -o tools/cloudflared <url ของไบนารี> แล้ว chmod +x)\n"
+    "- คำสั่ง bash ถูกตัดที่ 20 วินาที ถ้าต้องรันยาว (tunnel, http.server) ให้ใช้ start_service\n"
+    "  แล้วเปิด log ด้วย read_service_log เพื่อเอา URL ที่ได้ และปิดด้วย stop_service\n"
+    "- service ที่เปิดไว้จะหยุดเมื่อ container restart ไม่มี systemd\n"
     "- ห้ามแตะ .aira หรือไฟล์ความลับใด ๆ"
 )
 
@@ -98,6 +103,28 @@ DECLARATIONS = [
         parameters={"type": "object",
                     "properties": {"command": {"type": "string", "description": "คำสั่งที่ต้องการรัน"}},
                     "required": ["command"]}),
+    types.FunctionDeclaration(
+        name="start_service",
+        description="เปิดโปรแกรมทำงานเบื้องหลังแบบยาว (เช่น cloudflared tunnel, http.server) "
+                    "ไม่ตายเมื่อคำสั่ง bash ครบ 20 วินาที",
+        parameters={"type": "object",
+                    "properties": {"name": {"type": "string",
+                                            "description": "ชื่อสั้น ๆ ของ service (a-z, 0-9, _, -)"},
+                                   "command": {"type": "string",
+                                               "description": "คำสั่งที่จะรันในรากโปรเจกต์"}},
+                    "required": ["name", "command"]}),
+    types.FunctionDeclaration(
+        name="read_service_log",
+        description="อ่าน log ล่าสุดของ service ที่เปิดไว้ (ใช้หา URL ของ tunnel)",
+        parameters={"type": "object",
+                    "properties": {"name": {"type": "string", "description": "ชื่อ service"}},
+                    "required": ["name"]}),
+    types.FunctionDeclaration(
+        name="stop_service",
+        description="หยุด service ที่เปิดไว้",
+        parameters={"type": "object",
+                    "properties": {"name": {"type": "string", "description": "ชื่อ service"}},
+                    "required": ["name"]}),
     types.FunctionDeclaration(
         name="web_search",
         description="ค้นข้อมูลบนเว็บผ่าน Google Search แล้วได้คำตอบพร้อมลิงก์อ้างอิง",
@@ -298,6 +325,109 @@ async def _bash(command: str) -> dict:
             "truncated": len(text) > BASH_OUTPUT_CHARS}
 
 
+SERVICE_NAME = re.compile(r"^[a-z0-9_-]{1,32}$")
+SERVICE_DIR = ROOT / ".aira" / "services"
+SERVICE_LOG_CHARS = 4000
+
+
+def _service_paths(name: str) -> tuple[Path, Path] | None:
+    if not SERVICE_NAME.fullmatch(str(name or "").strip()):
+        return None
+    base = SERVICE_DIR / name
+    return base.with_suffix(".log"), base.with_suffix(".pid")
+
+
+def _service_pid(pid_file: Path) -> int | None:
+    try:
+        pid = int(pid_file.read_text("utf-8").strip())
+    except (OSError, ValueError):
+        return None
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return None
+    return pid
+
+
+async def _start_service(name: str, command: str) -> dict:
+    """Start something that outlives the twenty-second shell, and keep its output."""
+    paths = _service_paths(name)
+    if paths is None:
+        return {"error": "ชื่อ service ต้องเป็น a-z, 0-9, _ หรือ - ไม่เกิน 32 ตัว"}
+    log_file, pid_file = paths
+    line = str(command or "").strip()
+    if not line:
+        return {"error": "ไม่มีคำสั่ง"}
+    refusal = _bash_refusal(line)
+    if refusal:
+        return {"error": refusal}
+    running = _service_pid(pid_file)
+    if running is not None:
+        return {"error": f"service นี้ทำงานอยู่แล้ว pid={running}", "pid": running}
+    SERVICE_DIR.mkdir(parents=True, exist_ok=True)
+    env = {key: os.environ[key] for key in BASH_ENV_KEYS if key in os.environ}
+    env.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
+    env["HOME"] = "/tmp"
+    env["TMPDIR"] = "/tmp"
+    with log_file.open("ab") as sink:
+        process = await asyncio.create_subprocess_shell(
+            line, cwd=str(ROOT), env=env, stdout=sink, stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True)
+    pid_file.write_text(str(process.pid), "utf-8")
+    await asyncio.sleep(1.5)
+    alive = _service_pid(pid_file) is not None
+    return {"name": name, "pid": process.pid, "alive": alive,
+            "log": str(log_file.relative_to(ROOT)),
+            "tail": _tail(log_file)}
+
+
+def _tail(log_file: Path, limit: int = 1200) -> str:
+    try:
+        text = log_file.read_text("utf-8", errors="replace")
+    except OSError:
+        return ""
+    return _redact(text[-limit:])
+
+
+def _read_service_log(name: str) -> dict:
+    paths = _service_paths(name)
+    if paths is None:
+        return {"error": "ชื่อ service ไม่ถูกต้อง"}
+    log_file, pid_file = paths
+    if not log_file.is_file():
+        return {"error": "ยังไม่มี log ของ service นี้"}
+    text = log_file.read_text("utf-8", errors="replace")
+    return {"name": name, "running": _service_pid(pid_file) is not None,
+            "output": _redact(text[-SERVICE_LOG_CHARS:]),
+            "truncated": len(text) > SERVICE_LOG_CHARS}
+
+
+async def _stop_service(name: str) -> dict:
+    paths = _service_paths(name)
+    if paths is None:
+        return {"error": "ชื่อ service ไม่ถูกต้อง"}
+    log_file, pid_file = paths
+    pid = _service_pid(pid_file)
+    if pid is None:
+        pid_file.unlink(missing_ok=True)
+        return {"name": name, "stopped": False, "note": "ไม่ได้ทำงานอยู่"}
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
+    for _ in range(10):
+        await asyncio.sleep(0.3)
+        if _service_pid(pid_file) is None:
+            break
+    else:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    pid_file.unlink(missing_ok=True)
+    return {"name": name, "stopped": True}
+
+
 async def _web_search(query: str) -> dict:
     """Search with the grounded native-audio model and keep everything it says.
 
@@ -420,6 +550,12 @@ async def run_tool(name: str, arguments: dict, session_key: str, character, chan
         return _search_text(arguments.get("text", ""))
     if name == "bash":
         return await _bash(arguments.get("command", ""))
+    if name == "start_service":
+        return await _start_service(arguments.get("name", ""), arguments.get("command", ""))
+    if name == "read_service_log":
+        return _read_service_log(arguments.get("name", ""))
+    if name == "stop_service":
+        return await _stop_service(arguments.get("name", ""))
     if name == "web_search":
         return await _web_search(arguments.get("query", ""))
     if name == "remember":
