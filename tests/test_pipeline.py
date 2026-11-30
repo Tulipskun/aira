@@ -417,13 +417,14 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_character_history_carries_the_reply_arrow(self):
         session = "group:9"
+        stamp = utc_now()
         card = self.store.save_message("model", "ชาอุ่น ๆ ค่ะ", utc_now(), session, None, "Rem",
                                        None, None, "rem", discord_message_id="card-1")
         self.assertIsNotNone(card)
-        self.store.save_message("user", "ขอบใจนะ", utc_now(), session, "1", "Yuuta", None, None,
+        self.store.save_message("user", "ขอบใจนะ", stamp, session, "1", "Yuuta", None, None,
                                 reply_to_message_id="card-1", media_summary="ภาพถ้วยชา")
         message = {"user_id": "1", "user": "Yuuta", "text": "ขอบใจนะ", "session_key": session,
-                   "timestamp": utc_now()}
+                   "timestamp": stamp}
         character = Character("isla", "Isla", ("Isla",), Path("isla.md"))
         with patch.object(pipeline, "load_characters", return_value=[character]), \
              patch.object(pipeline, "load_character_prompt", return_value="prompt"):
