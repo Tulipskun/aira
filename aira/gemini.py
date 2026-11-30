@@ -606,8 +606,30 @@ def _normalize_image(value: str | None, character_id: str | None = None) -> str:
     return value if value in _image_names(character_id) else ""
 
 
-def _image_catalog_prompt(character_id: str | None = None) -> str:
-    entries = [f"- {name}" for name in _image_names(character_id)]
+def _image_descriptions(character_id: str | None = None) -> dict[str, str]:
+    directory = _character_image_dir(character_id)
+    manifest = directory / "manifest.json"
+    if not manifest.is_file():
+        return {}
+    try:
+        data = json.loads(manifest.read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {str(key): str(value) for key, value in data.items()} if isinstance(data, dict) else {}
+
+
+def _image_catalog_prompt(character_id: str | None = None,
+                          exclude: tuple[str, ...] = ()) -> str:
+    """The catalogue with what each frame actually shows, minus what was just used.
+
+    A list of file names made every calm answer land on the same file: the model had nothing to
+    choose by except the word in the name, and nothing stopped it choosing it again.
+    """
+    described = _image_descriptions(character_id)
+    names = [name for name in _image_names(character_id) if name not in exclude]
+    if not names:
+        names = _image_names(character_id)
+    entries = [f"- {name}: {described.get(name, '(ไม่มีคำอธิบาย)')}" for name in names]
     return "\n".join(entries) if entries else "(ไม่มีรูปภาพให้ใช้ — ส่ง none เสมอ)"
 
 
@@ -618,7 +640,17 @@ EMOTION_INSTRUCTION = (
 )
 
 
-async def describe_emotion(text: str, character_id: str, model: str | None = None) -> dict:
+def _pick_image(value, character_id: str | None, exclude: tuple[str, ...]) -> str:
+    """The frame the model chose, or the one that has gone unused the longest."""
+    chosen = _normalize_image(str(value or ""), character_id)
+    if chosen and chosen not in exclude:
+        return chosen
+    fresh = [name for name in _image_names(character_id) if name not in exclude]
+    return fresh[0] if fresh else (chosen or "")
+
+
+async def describe_emotion(text: str, character_id: str, model: str | None = None,
+                           exclude: tuple[str, ...] = ()) -> dict:
     """What a reply feels like, read off the reply itself.
 
     The Live model answers with speech, not with fields, so the emotion and the frame are
@@ -627,7 +659,7 @@ async def describe_emotion(text: str, character_id: str, model: str | None = Non
     spoken = str(text or "").strip()
     if not spoken:
         return {"mood": "", "color": None, "image": ""}
-    catalog = _image_catalog_prompt(character_id)
+    catalog = _image_catalog_prompt(character_id, exclude)
     client = _live_client("gemini1")
     prompt = "\n".join([
         EMOTION_INSTRUCTION,
@@ -648,7 +680,7 @@ async def describe_emotion(text: str, character_id: str, model: str | None = Non
     return {
         "mood": str(parsed.get("mood") or "").strip()[:60],
         "color": normalize_color(parsed.get("color")),
-        "image": _normalize_image(str(parsed.get("image") or ""), character_id),
+        "image": _pick_image(parsed.get("image"), character_id, exclude),
     }
 
 

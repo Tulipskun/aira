@@ -345,7 +345,7 @@ class EmotionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(emotion["color"], 0x9B7BE8)
         self.assertEqual(emotion["image"], "gemini-chan_02.png")
 
-    async def test_a_frame_outside_the_catalogue_is_dropped(self):
+    async def test_a_frame_outside_the_catalogue_becomes_the_least_used_one(self):
         from aira import gemini
 
         class FakeModels:
@@ -356,7 +356,7 @@ class EmotionTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(gemini, "_live_client", return_value=client), \
              patch.object(gemini, "_image_names", return_value=["x.png"]):
             emotion = await gemini.describe_emotion("ok", "isla")
-        self.assertEqual(emotion["image"], "")
+        self.assertEqual(emotion["image"], "x.png")
 
 
 class PhaseTests(unittest.IsolatedAsyncioTestCase):
@@ -656,3 +656,37 @@ class NoSelfFeedingTests(unittest.IsolatedAsyncioTestCase):
                 await pipeline.process_assistant_turn(message, team()[0])
             self.assertEqual(test_store.open_tasks("group:9"), [])
             test_store.close()
+
+
+class ImageVarietyTests(unittest.IsolatedAsyncioTestCase):
+    """The catalogue says what each frame shows, and a face does not repeat immediately."""
+
+    async def test_the_catalogue_carries_the_description(self):
+        import tempfile
+        from pathlib import Path
+        from aira import gemini
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / "isla"
+            folder.mkdir()
+            (folder / "isla_calm_01.jpg").write_bytes(b"x")
+            (folder / "isla_angry_02.jpg").write_bytes(b"x")
+            (folder / "manifest.json").write_text(
+                '{"isla_calm_01.jpg": "ยิ้มสงบ", "isla_angry_02.jpg": "โกรธ"}', "utf-8")
+            with patch.object(gemini, "_character_image_dir", return_value=folder):
+                text = gemini._image_catalog_prompt("isla")
+        self.assertIn("ยิ้มสงบ", text)
+        self.assertIn("โกรธ", text)
+
+    async def test_recent_frames_are_left_out_of_the_catalogue(self):
+        import tempfile
+        from pathlib import Path
+        from aira import gemini
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / "isla"
+            folder.mkdir()
+            for name in ("a.jpg", "b.jpg", "c.jpg"):
+                (folder / name).write_bytes(b"x")
+            with patch.object(gemini, "_character_image_dir", return_value=folder):
+                text = gemini._image_catalog_prompt("isla", ("a.jpg", "b.jpg"))
+        self.assertIn("c.jpg", text)
+        self.assertNotIn("a.jpg", text)

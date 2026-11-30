@@ -489,7 +489,10 @@ async def process_assistant_turn(message: dict, character: Character,
                        or message.get("opening") or message.get("character_turn"))
     if tools_used and message.get("request") and from_person:
         _record_work(base_session, message["request"], character, tools_used)
-    emotion = await gemini.describe_emotion(reply, character.id)
+    emotion = await gemini.describe_emotion(
+        reply, character.id, exclude=tuple(store.recent_images(character.id)))
+    if emotion.get("image"):
+        store.remember_image(character.id, emotion["image"])
     row_id = store.save_message(
         "model", reply, utc_now(), base_session, None, character.name, None, None,
         character.id, reply_to_message_id=str(message.get("discord_message_id") or "") or None,

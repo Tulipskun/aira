@@ -121,6 +121,11 @@ class Store:
             PRIMARY KEY(character_id, target_id)
         )""")
         # What each turn cost, so a deployment can watch spending per character and model.
+        self.db.execute("""CREATE TABLE IF NOT EXISTS image_usage(
+            character_id TEXT NOT NULL,
+            image TEXT NOT NULL,
+            used_at TEXT NOT NULL
+        )""")
         self.db.execute("""CREATE TABLE IF NOT EXISTS token_usage(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             day TEXT NOT NULL,
@@ -425,6 +430,19 @@ class Store:
                 (session_key, user_id, character_id, timestamp, utc_now()))
         return {"profile": profile, "duplicate": False,
                 "facts_added": len(fresh), "nicknames_added": len(fresh_names)}
+
+    def remember_image(self, character_id: str, image: str) -> None:
+        """Note that this frame was just shown, so the same face does not come back at once."""
+        if not image:
+            return
+        self.db.execute("INSERT INTO image_usage(character_id, image, used_at) VALUES(?,?,?)",
+                        (character_id, image, utc_now()))
+
+    def recent_images(self, character_id: str, limit: int = 12) -> list[str]:
+        rows = self.db.execute(
+            """SELECT image FROM image_usage WHERE character_id=?
+               ORDER BY used_at DESC LIMIT ?""", (character_id, limit)).fetchall()
+        return [row["image"] for row in rows]
 
     def save_message(self, role: str, text: str, timestamp: str, session_key: str,
                      user_id: str | None = None, user_name: str | None = None,
