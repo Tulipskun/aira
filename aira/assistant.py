@@ -37,6 +37,14 @@ _ACTIVE_WORKSPACE: ContextVar[str | None] = ContextVar("aira_workspace", default
 def set_workspace(name: str | None) -> None:
     _ACTIVE_WORKSPACE.set(name or None)
 
+
+_OUTBOX: ContextVar[list | None] = ContextVar("aira_outbox", default=None)
+
+
+def set_outbox(box: list | None) -> None:
+    """Where a file the bot wants to hand over is collected for this turn."""
+    _OUTBOX.set(box)
+
 # A tool call arrives a few seconds after the turn completes, so the socket is read
 # until it goes quiet instead of closing when the first turn ends.
 QUIET_SECONDS = 15
@@ -91,6 +99,13 @@ DECLARATIONS = [
                                    "content": {"type": "string",
                                                "description": "เนื้อหาไฟล์ทั้งหมดที่จะเขียน"}},
                     "required": ["path", "content"]}),
+    types.FunctionDeclaration(
+        name="send_file",
+        description="ส่งไฟล์ให้ผู้ใช้เป็นไฟล์แนบ (ใช้เมื่อแก้โค้ดหรือรีวิวเสร็จแล้ว)",
+        parameters={"type": "object",
+                    "properties": {"path": {"type": "string",
+                                            "description": "พาธไฟล์ที่ต้องการส่ง"}},
+                    "required": ["path"]}),
     types.FunctionDeclaration(
         name="bash",
         description="รันคำสั่งเชลล์ในโฟลเดอร์โปรเจกต์ เช่น ls, grep, git, รันเทสต์ (สูงสุด 60 วินาที)",
@@ -221,6 +236,23 @@ def _safe_path(raw: str) -> Path | None:
 
 
 WRITE_LIMIT_CHARS = 200_000
+
+
+DELIVER_LIMIT_BYTES = 8 * 1024 * 1024
+
+
+def _send_file(path: str) -> dict:
+    """Hand a file to the person: it is attached to the answer instead of being described."""
+    target = _safe_path(path)
+    if target is None or not target.is_file():
+        return {"error": "ไม่พบไฟล์ที่จะส่ง (ต้องอยู่ในโปรเจกต์)"}
+    if target.stat().st_size > DELIVER_LIMIT_BYTES:
+        return {"error": "ไฟล์ใหญ่เกิน 8 MB"}
+    box = _OUTBOX.get()
+    if box is None:
+        return {"error": "ส่งไฟล์ได้เฉพาะในเทิร์นที่กำลังตอบอยู่"}
+    box.append(target)
+    return {"sent": str(target.relative_to(ROOT)), "bytes": target.stat().st_size}
 
 
 def _read_file(path: str) -> dict:
@@ -575,6 +607,8 @@ async def run_tool(name: str, arguments: dict, session_key: str, character, chan
         return _read_file(arguments.get("path", ""))
     if name == "write_file":
         return _write_file(arguments.get("path", ""), arguments.get("content", ""))
+    if name == "send_file":
+        return _send_file(arguments.get("path", ""))
     if name == "bash":
         return await _bash(arguments.get("command", ""))
     if name == "use_workspace":

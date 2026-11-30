@@ -339,3 +339,35 @@ class SlowToolInputTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("ทำไมยังไม่เสร็จ" in item for item in sent))
         self.assertLess(sent.index(next(i for i in sent if "ทำไมยังไม่เสร็จ" in i)),
                         sent.index("tool-response"))
+
+
+class SendFileTests(unittest.IsolatedAsyncioTestCase):
+    """A finished file travels with the answer instead of being described."""
+
+    async def test_a_project_file_is_collected_for_the_reply(self):
+        box: list = []
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "fixed.py"
+            target.write_text("print('ok')\n", "utf-8")
+            with patch.object(assistant, "ROOT", Path(directory)):
+                assistant.set_outbox(box)
+                result = assistant._send_file("fixed.py")
+                assistant.set_outbox(None)
+        self.assertEqual(result["sent"], "fixed.py")
+        self.assertEqual([path.name for path in box], ["fixed.py"])
+
+    async def test_a_missing_file_is_refused(self):
+        with patch.object(assistant, "ROOT", Path("/tmp")):
+            assistant.set_outbox([])
+            result = assistant._send_file("no-such-file.py")
+            assistant.set_outbox(None)
+        self.assertIn("error", result)
+
+    async def test_outside_the_turn_there_is_nowhere_to_put_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "a.py"
+            target.write_text("", "utf-8")
+            with patch.object(assistant, "ROOT", Path(directory)):
+                assistant.set_outbox(None)
+                result = assistant._send_file("a.py")
+        self.assertIn("error", result)

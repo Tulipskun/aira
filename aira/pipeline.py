@@ -451,7 +451,7 @@ async def process_assistant_turn(message: dict, character: Character,
     A turn that came from another assistant or from an idle opener returns no text:
     the team answers people, it does not talk to itself.
     """
-    from .assistant import respond
+    from .assistant import respond, set_outbox
 
     base_session = str(message["session_key"])
     empty = {"character": character, "text": "", "message_row_id": None,
@@ -467,6 +467,8 @@ async def process_assistant_turn(message: dict, character: Character,
                 else build_question({**message, "recent_lines": _recent_lines(base_session),
                                      "reply_target": _reply_target(message, base_session)}))
     tools_used: list[str] = []
+    outbox: list = []
+    set_outbox(outbox)
 
     async def note_tool(user, call: str) -> None:
         tools_used.append(call.split("(", 1)[0])
@@ -479,6 +481,8 @@ async def process_assistant_turn(message: dict, character: Character,
     except Exception:
         log.exception("Assistant turn failed; she stays quiet: character=%s", character.id)
         return empty
+    finally:
+        set_outbox(None)
     if not reply:
         return empty
     from_person = not (message.get("autonomy") or message.get("handoff")
@@ -492,7 +496,8 @@ async def process_assistant_turn(message: dict, character: Character,
     )
     return {**empty, "text": reply, "message_row_id": row_id, "tools": tools_used,
             "mood": emotion.get("mood", ""), "color": emotion.get("color"),
-            "image": emotion.get("image", "")}
+            "image": emotion.get("image", ""),
+            "files": [str(item.relative_to(ROOT)) for item in outbox]}
 
 
 def _record_work(session_key: str, request: str, character: Character,

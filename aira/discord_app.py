@@ -230,17 +230,21 @@ class CharacterTurn:
             await self._write(embed)
 
     async def finish(self, text: str, mood: str = "", color: int | None = None,
-                     image: str = "") -> discord.WebhookMessage:
+                     image: str = "", files: list[str] | None = None) -> discord.WebhookMessage:
         embed = make_embed(text, color=color if color is not None else self.character.color)
         if mood:
             embed.set_footer(text=f"อารมณ์: {mood[:60]}")
-        file = None
+        attachments: list[discord.File] = []
         if image:
             path = config.images_dir / self.character.id / Path(image).name
             if path.is_file():
-                file = discord.File(path, filename=path.name)
+                attachments.append(discord.File(path, filename=path.name))
                 embed.set_image(url=f"attachment://{path.name}")
-        return await self._write(embed, file)
+        for item in files or []:
+            path = ROOT / item
+            if path.is_file():
+                attachments.append(discord.File(path, filename=path.name))
+        return await self._write(embed, attachments)
 
     async def discard(self) -> None:
         """Nothing to say after all: take the placeholder back out of the room."""
@@ -255,22 +259,22 @@ class CharacterTurn:
             self.message = None
 
     async def _write(self, embed: discord.Embed,
-                     file: discord.File | None = None) -> discord.WebhookMessage:
+                     files: list[discord.File] | None = None) -> discord.WebhookMessage:
         if self.webhook is None:
             self.webhook = await self.webhook_factory(self.channel, self.character)
         if self.message is None:
             send_kwargs = {"username": self.character.name, "wait": True, "embed": embed}
             if isinstance(self.channel, discord.Thread):
                 send_kwargs["thread"] = self.channel
-            if file is not None:
-                send_kwargs["file"] = file
+            if files:
+                send_kwargs["files"] = files
             self.message = await self.webhook.send(**send_kwargs)
             if self.message is None:
                 raise RuntimeError(f"Discord did not return the sent message for {self.character.id}")
             return self.message
         edit_kwargs = {"embed": embed}
-        if file is not None:
-            edit_kwargs["attachments"] = [file]
+        if files:
+            edit_kwargs["attachments"] = list(files)
         self.message = await self.webhook.edit_message(int(self.message.id), **edit_kwargs)
         return self.message
 
@@ -909,7 +913,8 @@ class AiraBot(commands.Bot):
                             last: dict, batch_id: str):
         """Send the answer, editing the work log the turn already posted when it exists."""
         sent = await turn.finish(response["text"], response.get("mood", ""),
-                                 response.get("color"), response.get("image", ""))
+                                 response.get("color"), response.get("image", ""),
+                                 response.get("files"))
         if response.get("message_row_id"):
             store.set_discord_message_id(int(response["message_row_id"]), str(sent.id))
         log.info("Discord webhook send succeeded: message=%s channel=%s character=%s sent_message=%s "
