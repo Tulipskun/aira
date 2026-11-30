@@ -333,39 +333,38 @@ def build_question(message: dict) -> str:
     return "\n".join(lines)
 
 
-async def decide_handoff(request: str, spoken: list[dict], characters: list[Character],
-                         session_key: str) -> Character | None:
+async def decide_handoff(request: str, spoken: list[dict],
+                         characters: list[Character]) -> Character | None:
     """Whether the work should now pass to another assistant, and to whom.
 
     Nothing here maps a request to a role: the decision model reads what was asked and
-    what has been said so far and reports who, if anyone, still has work to do.
+    what has been said and reports who, if anyone, still has work to do. The room's
+    chatter is deliberately left out; with it in view the model judged every answer
+    finished and no one ever reviewed the work.
     """
     if not spoken:
         return None
     said = [item for item in spoken if item.get("text")]
     if not said:
         return None
-    history = room_history(session_key)
-    names = {item.id: item.name for item in characters}
-    lines, _, _ = _transcript_with_replies(history, names)
     roster = ", ".join(f"{item.id} ({item.name} — {item.role or 'ผู้ช่วย'})" for item in characters)
     shared_input = "\n".join([
         f"ทีมผู้ช่วย AI: {roster}",
         f"คำขอของผู้ใช้: {' '.join(request.split())[:600] or '(ไม่ระบุ)'}",
         "ที่คุยกันในเทิร์นนี้ (ล่าสุดอยู่ท้าย):",
-        "\n".join(f"{item['character'].name}: {' '.join(item['text'].split())[:400]}"
+        "\n".join(f"{item['character'].name}: {' '.join(item['text'].split())[:600]}"
                    for item in said),
-        "ห้องคุยกันล่าสุด:",
-        "\n".join(lines[-12:]) or "(ไม่มี)",
-        "หลักการ: ให้คนต่อไปทำงานต่อก็ต่อเมื่อยังมีงานค้างที่ตรงกับหน้าที่ของเขา หรือเมื่อคำตอบก่อนหน้า"
-        "ยังผิด/ไม่ครบและเขาต้องตอบโต้ ถ้างานจบแล้วหรือไม่มีใครได้ประโยชน์ ให้ไม่มีใครตอบ",
+        "หลักการ: ให้คนต่อไปทำงานต่อเมื่อยังมีส่วนของคำขอที่หน้าที่ของเขายังไม่ได้ทำ "
+        "หรือมีข้อผิดพลาดที่เขาควรจับได้ ถ้าคำขอถูกทำครบและไม่มีอะไรต้องตรวจแล้ว ให้ไม่มีใครตอบ",
     ])
     done = {item["character"].id for item in said}
     candidates = [item for item in characters if item.id not in done]
     if not candidates:
         return None
     questions = {
-        item.id: f"ตอนนี้ควรให้ {item.name} ({item.role or 'ผู้ช่วย'}) ทำงานต่อหรือตอบโต้หรือไม่"
+        item.id: (f"งานของ {item.name} ({item.role or 'ผู้ช่วย'}) ในคำขอนี้ยังไม่ถูกทำ "
+                  "หรือยังไม่ได้ตรวจหรือไม่ ถ้ามีส่วนที่ค้างหรือมีข้อผิดพลาดที่เขาควรจับ ให้ตอบใช่ "
+                  "ถ้าครบแล้วให้ตอบไม่")
         for item in candidates
     }
     try:

@@ -681,8 +681,7 @@ class AiraBot(commands.Bot):
                 for _hop in range(MAX_HANDOFF_HOPS):
                     previous = spoken[-1]
                     team = load_characters()
-                    nxt = await decide_handoff(incoming["text"], spoken, team,
-                                               incoming["session_key"])
+                    nxt = await decide_handoff(incoming["text"], spoken, team)
                     if nxt is None:
                         break
                     log.info("Handoff: from=%s to=%s hop=%s", previous["character"].id, nxt.id,

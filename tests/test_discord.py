@@ -338,6 +338,8 @@ class BatchPipelineTests(unittest.IsolatedAsyncioTestCase):
              patch.object(discord_app, "_save_incoming_message"), \
              patch.object(discord_app, "select_characters",
                           new=AsyncMock(return_value=[character])), \
+             patch.object(discord_app, "decide_handoff",
+                          new=AsyncMock(return_value=None)), \
              patch.object(discord_app, "process_character_reply",
                           new=AsyncMock(return_value={"character": character, "text": "ได้เลย",
                                                       "message_row_id": None})), \

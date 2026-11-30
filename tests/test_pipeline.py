@@ -253,14 +253,14 @@ class HandoffTests(unittest.IsolatedAsyncioTestCase):
         spoken = [{"character": team()[0], "text": "เขียนเสร็จแล้ว"}]
         with patch.object(pipeline, "decide_speakers",
                           new=AsyncMock(return_value={"isla": 0.1, "origami": 0.9})):
-            nxt = await pipeline.decide_handoff("ทำฟีเจอร์นี้", spoken, team(), "group:1")
+            nxt = await pipeline.decide_handoff("ทำฟีเจอร์นี้", spoken, team())
         self.assertEqual(nxt.id, "origami")
 
     async def test_the_chain_ends_when_nobody_is_wanted(self):
         spoken = [{"character": team()[0], "text": "จบแล้ว"}]
         with patch.object(pipeline, "decide_speakers",
                           new=AsyncMock(return_value={"isla": 0.1, "origami": 0.2})):
-            self.assertIsNone(await pipeline.decide_handoff("ทำฟีเจอร์นี้", spoken, team(), "group:1"))
+            self.assertIsNone(await pipeline.decide_handoff("ทำฟีเจอร์นี้", spoken, team()))
 
     async def test_the_one_who_just_spoke_is_not_asked_again(self):
         spoken = [{"character": team()[1], "text": "ตอบแล้ว"}]
@@ -271,13 +271,13 @@ class HandoffTests(unittest.IsolatedAsyncioTestCase):
             return {"gemini-chan": 0.0, "origami": 0.0}
 
         with patch.object(pipeline, "decide_speakers", new=fake):
-            await pipeline.decide_handoff("ขอ", spoken, team(), "group:1")
+            await pipeline.decide_handoff("ขอ", spoken, team())
         self.assertNotIn("isla", captured)
 
     async def test_a_failing_decision_ends_the_chain(self):
         spoken = [{"character": team()[0], "text": "ตอบแล้ว"}]
         with patch.object(pipeline, "decide_speakers", new=AsyncMock(side_effect=RuntimeError("x"))):
-            self.assertIsNone(await pipeline.decide_handoff("ขอ", spoken, team(), "group:1"))
+            self.assertIsNone(await pipeline.decide_handoff("ขอ", spoken, team()))
 
     def test_a_handoff_question_carries_the_request_and_the_answer(self):
         question = pipeline.build_handoff_question({
@@ -300,3 +300,21 @@ class HandoffTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(answered["text"], "รีวิวแล้ว")
         self.assertIn("เพิ่มฟังก์ชัน", responder.await_args.args[0])
         self.assertEqual(refused["text"], "")
+
+
+class HandoffInputTests(unittest.IsolatedAsyncioTestCase):
+    async def test_the_handoff_question_carries_no_room_chatter(self):
+        captured = {}
+
+        async def fake(shared, questions):
+            captured["shared"] = shared
+            return {"isla": 0.0, "origami": 0.0}
+
+        spoken = [{"character": team()[0], "text": "เขียน endpoint เสร็จแล้ว"}]
+        with patch.object(pipeline, "decide_speakers", new=fake), \
+             patch.object(pipeline, "room_history",
+                          side_effect=AssertionError("the room is not needed here")):
+            await pipeline.decide_handoff("เพิ่ม endpoint /ping", spoken, team())
+        self.assertIn("เพิ่ม endpoint /ping", captured["shared"])
+        self.assertIn("เขียน endpoint เสร็จแล้ว", captured["shared"])
+        self.assertNotIn("ห้องคุยกันล่าสุด", captured["shared"])
