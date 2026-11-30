@@ -1,4 +1,5 @@
 import asyncio
+import getpass
 import tempfile
 import sys
 import unittest
@@ -188,3 +189,18 @@ class ShellSignalTests(unittest.IsolatedAsyncioTestCase):
         result = await assistant._bash("kill -TERM $$")
         self.assertEqual(result["killed_by"], "SIGTERM")
         self.assertIn("SIGTERM", result["output"])
+
+
+class ShellAccountTests(unittest.IsolatedAsyncioTestCase):
+    """The shell runs as the account it was told to, never as the bot's own by accident."""
+
+    async def test_a_missing_account_is_refused(self):
+        with patch.object(assistant, "BASH_USER", "no-such-account-here"):
+            result = await assistant._bash("echo hi")
+        self.assertIn("error", result)
+        self.assertIn("no-such-account-here", result["error"])
+
+    async def test_the_shell_reports_the_account_it_runs_as(self):
+        result = await assistant._bash("id -un")
+        self.assertEqual(result["exit_code"], 0)
+        self.assertEqual(result["output"].strip(), getpass.getuser())

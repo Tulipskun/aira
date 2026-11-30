@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import pwd
 import re
 import sys
 import signal
@@ -182,7 +183,11 @@ BASH_OUTPUT_CHARS = 4000
 REDACTED = "[ตัดออก: ข้อมูลลับ]"
 # A shell is not given the process environment: anything the bot holds would be one
 # `echo $VAR` away otherwise.
-BASH_ENV_KEYS = ("PATH", "LANG", "LC_ALL", "TZ")
+BASH_ENV_KEYS = ("PATH", "LANG", "LC_ALL", "TZ", "AIRA_BASH_USER")
+# The shell must not be the bot's own account: a command that goes wrong should not be able to
+# touch the secrets, the database or the system. Set the account name here; empty means the
+# process's own account, which is only right on a machine where that account is unprivileged.
+BASH_USER = os.environ.get("AIRA_BASH_USER", "").strip()
 # Secrets live under .aira and in the environment, so the shell may not touch either.
 BASH_DENIED = re.compile(r"\.aira\b|\.aira\.env\b|aira\.env\b|/proc/(?:self|\d+)/environ"
                          r"|\bprintenv\b|^\s*env\s*$",
@@ -263,15 +268,26 @@ async def _bash(command: str) -> dict:
     env["PATH"] = os.pathsep.join(dict.fromkeys(
         [*(env.get("PATH", "").split(os.pathsep)), *interpreters]))
     env["VIRTUAL_ENV"] = str(Path(sys.executable).parent.parent)
-    # HOME stays the real one: a command that installs a tool or writes a config must keep
-    # its files, and the secrets are guarded by the refusal list rather than by a fake home.
-    env["HOME"] = str(Path.home())
+    # HOME belongs to the account the shell runs as, so an install keeps its files there.
+    account = None
+    if BASH_USER:
+        try:
+            account = pwd.getpwnam(BASH_USER)
+        except KeyError:
+            return {"error": f"ไม่พบบัญชีผู้ใช้ {BASH_USER} สำหรับ shell"}
+        env["HOME"] = account.pw_dir
+        env["USER"] = account.pw_name
+        env["LOGNAME"] = account.pw_name
+    else:
+        env["HOME"] = str(Path.home())
     env["TMPDIR"] = "/tmp"
     # Own session: a command that times out takes its own children with it and never the
     # bot's, while something started with setsid keeps running like a real service.
     process = await asyncio.create_subprocess_shell(
         line, cwd=str(active_root()), env=env, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT, start_new_session=True)
+        stderr=asyncio.subprocess.STDOUT, start_new_session=True,
+        user=account.pw_name if account else None,
+        group=account.pw_gid if account else None)
     try:
         output, _ = await asyncio.wait_for(process.communicate(), timeout=BASH_TIMEOUT_SECONDS)
     except asyncio.TimeoutError:
