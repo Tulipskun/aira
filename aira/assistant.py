@@ -14,8 +14,10 @@ import os
 import pwd
 import re
 import sys
+import shutil
 import signal
 import time
+import zipfile
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -61,9 +63,16 @@ SEARCH_RESULT_LIMIT = 20
 SEARCH_FILE_LIMIT = 300
 # Secrets and runtime state are readable by the process, never by her.
 BLOCKED_PARTS = {".aira", ".git", ".venv", "__pycache__", "node_modules"}
+# A package the person sent is opened in .aira/work and its result packed in .aira/outbox, so
+# the file tools may reach exactly those two places and nothing else under the private folder.
+WORK_PARTS = {("work",), ("outbox",), ("inbox",)}
 # A log the bot started a command into is the first thing it needs to read back.
 READABLE_SUFFIXES = {".py", ".md", ".json", ".txt", ".toml", ".yml", ".yaml", ".sh", ".html",
-                     ".log", ".csv", ".ini", ".cfg", ".out"}
+                     ".log", ".csv", ".ini", ".cfg", ".out",
+                     # what comes out of a package the person sent
+                     ".xml", ".java", ".kt", ".smali", ".gradle", ".properties", ".js", ".ts",
+                     ".css", ".sql", ".c", ".h", ".cpp", ".rs", ".go", ".swift", ".php", ".rb",
+                     ".plist", ".strings", ".env"}
 
 TOOL_INSTRUCTIONS = (
     "กติกาการทำงาน:\n"
@@ -99,6 +108,22 @@ DECLARATIONS = [
                                    "content": {"type": "string",
                                                "description": "เนื้อหาไฟล์ทั้งหมดที่จะเขียน"}},
                     "required": ["path", "content"]}),
+    types.FunctionDeclaration(
+        name="unpack",
+        description="แตกไฟล์ zip/apk/jar ที่ผู้ใช้ส่งมา ลงโฟลเดอร์งานของตัวเอง (ไม่รันโค้ด)",
+        parameters={"type": "object",
+                    "properties": {"path": {"type": "string", "description": "ไฟล์ที่จะแตก"},
+                                   "name": {"type": "string",
+                                            "description": "ชื่อโฟลเดอร์งาน (a-z 0-9 - _)"}},
+                    "required": ["path", "name"]}),
+    types.FunctionDeclaration(
+        name="pack",
+        description="ประกอบโฟลเดอร์งานกลับเป็นไฟล์เดียว เพื่อส่งคืนผู้ใช้",
+        parameters={"type": "object",
+                    "properties": {"path": {"type": "string", "description": "โฟลเดอร์งาน"},
+                                   "name": {"type": "string",
+                                            "description": "ชื่อไฟล์ผลลัพธ์ (.zip/.apk/.jar)"}},
+                    "required": ["path", "name"]}),
     types.FunctionDeclaration(
         name="send_file",
         description="ส่งไฟล์ให้ผู้ใช้เป็นไฟล์แนบ (ใช้เมื่อแก้โค้ดหรือรีวิวเสร็จแล้ว)",
@@ -230,8 +255,10 @@ def _safe_path(raw: str) -> Path | None:
     candidate = (base / str(raw or "").strip().lstrip("/")).resolve()
     if candidate != base and base not in candidate.parents:
         return None
-    if BLOCKED_PARTS & set(candidate.relative_to(ROOT).parts):
-        return None
+    parts = candidate.relative_to(ROOT).parts
+    if BLOCKED_PARTS & set(parts):
+        if not (len(parts) > 2 and parts[0] == ".aira" and (parts[1],) in WORK_PARTS):
+            return None
     return candidate
 
 
@@ -289,6 +316,74 @@ def _redact(text: str) -> str:
         if isinstance(value, str) and len(value) >= 8:
             text = text.replace(value, REDACTED)
     return text
+
+
+
+# The sandbox is allowed, but the model never gets a shell: it can look inside a package, edit
+# the files that came out of it, and put them back together. Nothing here executes anything.
+UNPACK_LIMIT_FILES = 400
+UNPACK_LIMIT_BYTES = 64 * 1024 * 1024
+
+
+def _work_dir(name: str) -> Path:
+    safe = re.sub(r"[^a-z0-9_-]+", "-", str(name or "").lower()).strip("-")[:40] or "work"
+    target = ROOT / ".aira" / "work" / safe
+    target.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def _unpack(path: str, name: str) -> dict:
+    """Extract an archive or package the person sent into a work folder of its own."""
+    source = _safe_path(path)
+    if source is None or not source.is_file():
+        return {"error": "ไม่พบไฟล์นี้ในโปรเจกต์"}
+    destination = _work_dir(name or source.stem)
+    try:
+        with zipfile.ZipFile(source) as archive:
+            members = archive.infolist()
+            if len(members) > UNPACK_LIMIT_FILES:
+                return {"error": f"ไฟล์มีสมาชิกเกิน {UNPACK_LIMIT_FILES} รายการ"}
+            total = sum(item.file_size for item in members)
+            if total > UNPACK_LIMIT_BYTES:
+                return {"error": "ขนาดที่แตกออกมาใหญ่เกิน 64 MB"}
+            extracted: list[str] = []
+            for item in members:
+                target = (destination / item.filename).resolve()
+                if destination.resolve() not in target.parents:
+                    continue
+                if item.is_dir():
+                    target.mkdir(parents=True, exist_ok=True)
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with archive.open(item) as handle, target.open("wb") as out:
+                    shutil.copyfileobj(handle, out)
+                extracted.append(str(target.relative_to(ROOT)))
+    except zipfile.BadZipFile:
+        return {"error": "ไฟล์นี้ไม่ใช่ zip/apk ที่อ่านได้"}
+    log.info("Unpacked %s into %s (%s files)", source.name, destination.name, len(extracted))
+    return {"dir": str(destination.relative_to(ROOT)), "files": extracted[:200],
+            "count": len(extracted), "total_bytes": total}
+
+
+def _pack(path: str, name: str) -> dict:
+    """Put a work folder back together as one file, ready to be sent."""
+    source = _safe_path(path)
+    if source is None or not source.is_dir():
+        return {"error": "ไม่พบโฟลเดอร์นี้ในโปรเจกต์"}
+    label = re.sub(r"[^A-Za-z0-9._-]+", "_", str(name or source.name))[:60] or "output.zip"
+    if not label.lower().endswith((".zip", ".apk", ".jar")):
+        label += ".zip"
+    destination = ROOT / ".aira" / "outbox" / label
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    count = 0
+    with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:
+        for item in sorted(source.rglob("*")):
+            if item.is_file():
+                archive.write(item, item.relative_to(source))
+                count += 1
+    log.info("Packed %s files from %s into %s", count, source.name, destination.name)
+    return {"file": str(destination.relative_to(ROOT)), "files": count,
+            "bytes": destination.stat().st_size}
 
 
 async def _bash(command: str) -> dict:
@@ -596,6 +691,13 @@ def describe_tool_call(name: str, arguments: dict) -> str:
     return f'{name}("{value}")'
 
 
+def declarations() -> list:
+    """The tools this deployment offers: the shell is not among them in tools mode."""
+    if config.answer_mode == "tools":
+        return [item for item in DECLARATIONS if item.name != "bash"]
+    return DECLARATIONS
+
+
 async def run_tool(name: str, arguments: dict, session_key: str, character, channel=None,
                    on_tool=None) -> dict:
     refusal = permissions.allowed(name, arguments)
@@ -607,9 +709,15 @@ async def run_tool(name: str, arguments: dict, session_key: str, character, chan
         return _read_file(arguments.get("path", ""))
     if name == "write_file":
         return _write_file(arguments.get("path", ""), arguments.get("content", ""))
+    if name == "unpack":
+        return _unpack(arguments.get("path", ""), arguments.get("name", ""))
+    if name == "pack":
+        return _pack(arguments.get("path", ""), arguments.get("name", ""))
     if name == "send_file":
         return _send_file(arguments.get("path", ""))
     if name == "bash":
+        if config.answer_mode == "tools":
+            return {"error": "โหมดนี้ไม่ให้รันคำสั่ง ใช้ tool ที่มีเท่านั้น"}
         return await _bash(arguments.get("command", ""))
     if name == "use_workspace":
         return _use_workspace(arguments.get("name", ""))
@@ -658,7 +766,7 @@ def _live_config(persona: str) -> types.LiveConnectConfig:
         output_audio_transcription=types.AudioTranscriptionConfig(),
         input_audio_transcription=types.AudioTranscriptionConfig(),
         system_instruction="\n\n".join([persona, TOOL_INSTRUCTIONS]),
-        tools=[types.Tool(function_declarations=DECLARATIONS)],
+        tools=[types.Tool(function_declarations=declarations())],
     )
 
 

@@ -371,3 +371,51 @@ class SendFileTests(unittest.IsolatedAsyncioTestCase):
                 assistant.set_outbox(None)
                 result = assistant._send_file("a.py")
         self.assertIn("error", result)
+
+
+class PackageToolTests(unittest.IsolatedAsyncioTestCase):
+    """The model works on a package through tools only: no shell, no execution."""
+
+    async def test_a_package_is_unpacked_into_its_own_work_folder(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".aira").mkdir()
+            package = root / "app.apk"
+            with zipfile.ZipFile(package, "w") as archive:
+                archive.writestr("AndroidManifest.xml", "<manifest/>")
+                archive.writestr("classes.dex", b"\x00\x01\x02")
+            with patch.object(assistant, "ROOT", root):
+                assistant.set_workspace(None)
+                result = assistant._unpack("app.apk", "app")
+                self.assertEqual(result["count"], 2)
+                self.assertTrue((root / ".aira/work/app/AndroidManifest.xml").is_file())
+                readback = assistant._read_file(".aira/work/app/AndroidManifest.xml")
+                self.assertIn("manifest", readback["content"])
+
+    async def test_a_work_folder_is_packed_back_into_one_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            folder = root / ".aira/work/app"
+            folder.mkdir(parents=True)
+            (folder / "a.txt").write_text("hi", "utf-8")
+            with patch.object(assistant, "ROOT", root):
+                assistant.set_workspace(None)
+                result = assistant._pack(".aira/work/app", "app.apk")
+                self.assertTrue((root / result["file"]).is_file())
+                self.assertEqual(result["files"], 1)
+
+    async def test_tools_mode_offers_no_shell(self):
+        from aira.config import config
+        with patch.object(config, "answer_mode", "tools"):
+            names = [item.name for item in assistant.declarations()]
+        self.assertNotIn("bash", names)
+        self.assertIn("unpack", names)
+        self.assertIn("pack", names)
+        self.assertIn("send_file", names)
+
+    async def test_the_shell_is_refused_in_tools_mode(self):
+        from aira.config import config
+        with patch.object(config, "answer_mode", "tools"):
+            result = await assistant.run_tool("bash", {"command": "ls"}, "group:1", writer())
+        self.assertIn("error", result)

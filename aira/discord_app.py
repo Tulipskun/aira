@@ -941,7 +941,9 @@ class AiraBot(commands.Bot):
             attachments = [attachment for item in messages for attachment in item.get("attachments", [])]
             raw_content = "\n".join(item.get("raw_content", item.get("text", "")) for item in messages)
             embeds = [embed for item in messages for embed in item.get("embeds", [])]
-            prepared = await prepare_attachments(attachments, content=raw_content, embeds=embeds)
+            inbox = ROOT / ".aira" / "inbox" / str(messages[-1].get("message_id", "batch"))
+            prepared = await prepare_attachments(attachments, content=raw_content, embeds=embeds,
+                                                 inbox=inbox)
             incoming = batch_incoming(messages, prepared.summary, channel)
             last = messages[-1]
             # Keep one row per Discord message so the transcript shows who said what and

@@ -89,6 +89,10 @@ class Config:
     embedding_dimension: int = field(default_factory=lambda: int(_setting("embeddingDimension", 768)))
     sqlite_path: Path = field(default_factory=lambda: _resolve_path(".aira/aira.db"))
     timezone: str = field(default_factory=lambda: str(_setting("timezone", "Asia/Bangkok")))
+    # "tools" means the model acts only through the declared tools: no shell, no execution.
+    # "sandbox" additionally allows bash on this machine.
+    answer_mode: str = field(default_factory=lambda: str(
+        os.environ.get("AIRA_MODE", "").strip() or _setting("answerMode", "sandbox")))
     health_port: int = 8091
     # Deployments start at "run commands inside the project" and an owner can open the
     # higher levels from the environment (AIRA_PERMISSION_LEVEL=1..5).
