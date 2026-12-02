@@ -252,7 +252,7 @@ class CharacterTurn:
 class ModelModal(discord.ui.Modal, title="Gemini Model Settings"):
     gemini1 = discord.ui.TextInput(label="Gemini 1 Live model", max_length=100)
     gemini2 = discord.ui.TextInput(label="Gemini 2 Live model", max_length=100)
-    decision = discord.ui.TextInput(label="Speaker decision model", max_length=100)
+    decision = discord.ui.TextInput(label="Assistant routing model", max_length=100)
     embedding = discord.ui.TextInput(label="Embedding model", max_length=100)
 
     def __init__(self):
