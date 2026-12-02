@@ -380,9 +380,9 @@ class CharacterExchangeTests(unittest.IsolatedAsyncioTestCase):
             async def discard(self): pass
         async def generate(*_args, **_kwargs):
             return responses.pop(0)
-        with patch.object(discord_app, "load_characters", return_value=[isla, rem, origami]), \\
-             patch.object(discord_app, "CharacterTurn", FakeTurn), \\
-             patch.object(discord_app, "process_character_reply", new=AsyncMock(side_effect=generate)) as process, \\
+        with patch.object(discord_app, "load_characters", return_value=[isla, rem, origami]), \
+             patch.object(discord_app, "CharacterTurn", FakeTurn), \
+             patch.object(discord_app, "process_character_reply", new=AsyncMock(side_effect=generate)) as process, \
              patch.object(bot, "_deliver_turn", new=AsyncMock()) as deliver:
             spoken = await bot._continue_character_exchange(
                 channel, rem, {"text": "เธอคิดยังไง", "next_speaker_id": "origami"},
@@ -398,7 +398,7 @@ class CharacterExchangeTests(unittest.IsolatedAsyncioTestCase):
         channel = MagicMock(spec=discord.TextChannel)
         isla = Character("isla", "Isla", ("Isla",), Path("isla.md"))
         rem = Character("rem", "Rem", ("Rem",), Path("rem.md"))
-        with patch.object(discord_app, "load_characters", return_value=[isla, rem]), \\
+        with patch.object(discord_app, "load_characters", return_value=[isla, rem]), \
              patch.object(discord_app, "process_character_reply", new=AsyncMock()) as process:
             spoken = await bot._continue_character_exchange(
                 channel, isla, {"text": "จบแล้ว", "next_speaker_id": "isla"},
