@@ -43,6 +43,7 @@ READ_LIMIT_LINES = 300
 LIST_LIMIT_FILES = 200
 IGNORED_WORKSPACE_DIRS = {".git", ".aira", ".venv", "venv", "node_modules", "__pycache__",
                           ".pytest_cache", ".mypy_cache", ".ruff_cache", "dist", "build"}
+VISIBLE_HIDDEN_DIRS = {".github"}
 SEARCH_RESULT_LIMIT = 20
 SEARCH_FILE_LIMIT = 300
 # A log the bot started a command into is the first thing it needs to read back.
@@ -209,7 +210,7 @@ def _list_files(path: str = "", recursive: bool = True, limit: int = LIST_LIMIT_
     for current, dirs, files in os.walk(target, followlinks=False):
         dirs[:] = sorted(name for name in dirs
                          if name not in IGNORED_WORKSPACE_DIRS
-                         and not name.startswith(".")
+                         and (not name.startswith(".") or name in VISIBLE_HIDDEN_DIRS)
                          and not (Path(current) / name).is_symlink())
         for name in sorted(files):
             item = Path(current) / name
