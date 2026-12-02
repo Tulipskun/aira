@@ -75,7 +75,7 @@ def _discord_row(message) -> dict | None:
         parts = []
         for embed in getattr(message, "embeds", []) or []:
             description = str(getattr(embed, "description", "") or "").strip()
-            if not description or description.startswith(("💭", "✍️")):
+            if not description or description.startswith(("💭", "✍️", "💬")):
                 continue
             if str(getattr(embed, "title", "") or "").startswith("🔧"):
                 continue
@@ -216,7 +216,7 @@ class CharacterTurn:
     """
 
     LIMIT = 12
-    TYPING = "✍️ กำลังพิมพ์…"
+    TYPING = "💬 กำลังพิมพ์…"
 
     def __init__(self, channel, character, webhook_factory, fallback_text: str = "กำลังทำงาน"):
         self.channel = channel
