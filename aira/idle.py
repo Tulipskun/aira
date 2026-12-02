@@ -14,7 +14,6 @@ FRESH_MIN_MINUTES = 10.0
 FRESH_MAX_MINUTES = 30.0
 QUIET_START_HOUR = 2
 QUIET_END_HOUR = 5
-DEAD_ROOM_MINUTES = 12 * 60
 
 
 def part_of_day(now: datetime) -> str:
@@ -43,11 +42,8 @@ def idle_target_minutes(now: datetime, rng: random.Random | None = None) -> floa
 
 
 def should_start(now: datetime, quiet_minutes: float, target_minutes: float) -> bool:
-    """Whether the wait is over. Chance decides the wait, never whether to speak.
+    """Whether the wait is over. The drawn wait is the only condition besides the night.
 
-    A room that has been dead for half a day stays quiet: reviving it would be a
-    performance for an empty room, not a scene between people.
+    However long the room has been quiet, the scene is due once the wait has passed.
     """
-    if quiet_minutes < target_minutes:
-        return False
-    return quiet_minutes <= DEAD_ROOM_MINUTES
+    return quiet_minutes >= target_minutes

@@ -27,9 +27,9 @@ class IdlePacingTests(unittest.TestCase):
                 wait = idle.idle_target_minutes(now, random.Random(seed))
                 self.assertTrue(idle.should_start(now, wait + 0.5, wait))
 
-    def test_the_room_stays_quiet_when_it_has_been_dead_for_hours(self):
+    def test_a_room_that_was_quiet_all_day_still_gets_its_scene(self):
         now = datetime(2026, 2, 1, 20, 0)
-        self.assertFalse(idle.should_start(now, idle.DEAD_ROOM_MINUTES + 1, 10))
+        self.assertTrue(idle.should_start(now, 30 * 60, 10))
 
     def test_the_room_keeps_talking_while_the_allowance_pays_for_it(self):
         now = datetime(2026, 2, 1, 20, 0)
