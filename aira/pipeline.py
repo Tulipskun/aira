@@ -5,7 +5,6 @@ import json
 import logging
 import re
 import time
-import uuid
 from datetime import datetime, timezone
 
 from .characters import (
@@ -27,12 +26,6 @@ from .store import store, utc_now
 from .token_budget import HISTORY_WINDOW_TOKENS, IMAGE_TOKENS, estimate_tokens
 
 from . import assistant as assistant
-from . import assistant_pipeline
-from .assistant_pipeline import (
-    build_handoff_question, build_question, decide_handoff, decide_task_owner,
-    process_assistant_turn, work_summary,
-)
-
 log = logging.getLogger("aira.pipeline")
 _background: set[asyncio.Task] = set()
 
@@ -509,25 +502,6 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
             "ตอบในฐานะตัวคุณเองเหมือนคุยกับคนในห้องเดียวกัน ให้ตอบต่อเมื่อมีสิ่งที่อยากพูดจริง ๆ "
             "ไม่จำเป็นต้องยืดบทสนทนา และสามารถเลือกจบได้",
         ])
-        if message.get("handoff"):
-            request = " ".join(str(message.get("request") or "").split())
-            context_lines.extend([
-                f"กำลังรับช่วงงานในบทบาท: {message.get('role') or character.role or 'ผู้ช่วย'}",
-                f"คำขอเดิมจากผู้ใช้: {request or '(ไม่มีคำขอเดิม)'}",
-            ])
-            tasks = store.open_tasks(base_session, limit=8)
-            if tasks:
-                context_lines.append("งานที่ทีมกำลังติดตาม (ต้องตรวจสถานะจริงก่อนสรุป):")
-                context_lines.extend(
-                    f"- [{task['id']}] {task['title']} — {task['status']} · "
-                    f"หลักฐานล่าสุด: {str(task.get('evidence') or 'ยังไม่มี')[:240]}"
-                    for task in tasks
-                )
-            context_lines.append(
-                "ตรวจงานจากไฟล์และหลักฐานจริงก่อน ถ้าทำต่อให้ใช้ update_task เปลี่ยนเป็น running; "
-                "ถ้าตรวจครบแล้วให้ completed พร้อมหลักฐาน; ถ้าติดปัญหาให้ blocked พร้อมเหตุผล "
-                "ห้ามปิดงานเพียงเพราะอ่านคำตอบของเพื่อนแล้วดูเหมือนเสร็จ"
-            )
     else:
         # Which message this one answers belongs with the message itself, otherwise the reply
         # arrow the room shows is invisible to the model.
@@ -711,10 +685,6 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
         log.error("Character answer was not readable; nothing is sent: character=%s", character.id)
         raise ValueError("Gemini returned an unreadable character answer; raw output was not sent")
     text = result["reply"]
-    if set(tools_used).intersection({"write_file", "edit_file", "unpack", "pack", "curl"}) \
-            and not (character_turn or ambient):
-        assistant_pipeline._record_work(base_session, str(message.get("text") or ""),
-                                        character, tools_used, store_instance=store)
     if text and (character_turn or ambient) and any(
             overlap_ratio(text, line) >= 0.6 for line in own_recent):
         log.info("Character repeated its own recent line and stays silent: character=%s", character.id)
