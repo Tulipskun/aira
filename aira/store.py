@@ -136,29 +136,6 @@ class Store:
             session_key TEXT PRIMARY KEY,
             next_open_at TEXT NOT NULL
         )""")
-        # Work items with a state machine, so a task survives a restart and can be tracked.
-        self.db.execute("""CREATE TABLE IF NOT EXISTS tasks(
-            id TEXT PRIMARY KEY,
-            session_key TEXT NOT NULL,
-            title TEXT NOT NULL,
-            detail TEXT,
-            status TEXT NOT NULL DEFAULT 'pending',
-            owner_character TEXT,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            evidence TEXT,
-            priority INTEGER NOT NULL DEFAULT 3,
-            deadline TEXT,
-            depends_on TEXT,
-            workspace TEXT
-        )""")
-        task_columns = self._columns("tasks")
-        for name, ddl in (("priority", "INTEGER NOT NULL DEFAULT 3"), ("deadline", "TEXT"),
-                          ("depends_on", "TEXT"), ("workspace", "TEXT"),
-                          ("evidence", "TEXT"), ("owner_character", "TEXT"),
-                          ("attempts", "INTEGER NOT NULL DEFAULT 0"), ("last_attempt_at", "TEXT")):
-            if name not in task_columns:
-                self.db.execute(f"ALTER TABLE tasks ADD COLUMN {name} {ddl}")
         # What the team learned about the project itself, kept across restarts.
         self.db.execute("""CREATE TABLE IF NOT EXISTS project_notes(
             id TEXT PRIMARY KEY,
@@ -547,51 +524,6 @@ class Store:
             """INSERT INTO idle_wait(session_key,next_open_at) VALUES(?,?)
                ON CONFLICT(session_key) DO UPDATE SET next_open_at=excluded.next_open_at""",
             (session_key, when))
-
-    TASK_STATES = ("pending", "planning", "assigned", "running", "reviewing",
-                   "completed", "blocked", "failed", "cancelled")
-
-    def add_task(self, task_id: str, session_key: str, title: str, detail: str,
-                 created_at: str, priority: int = 3, deadline: str | None = None,
-                 depends_on: str | None = None, workspace: str | None = None) -> None:
-        self.db.execute(
-            """INSERT INTO tasks(id,session_key,title,detail,created_at,updated_at,
-                          priority,deadline,depends_on,workspace)
-               VALUES(?,?,?,?,?,?,?,?,?,?)""",
-            (task_id, session_key, title, detail, created_at, created_at,
-             int(priority), deadline, depends_on, workspace))
-
-    def bump_task_attempt(self, task_id: str) -> int:
-        """Count one more try at a task, so a retry cannot become a loop."""
-        self.db.execute(
-            """UPDATE tasks SET attempts=COALESCE(attempts,0)+1, last_attempt_at=?, updated_at=?
-               WHERE id=?""", (utc_now(), utc_now(), task_id))
-        row = self.db.execute("SELECT attempts FROM tasks WHERE id=?", (task_id,)).fetchone()
-        return int(row["attempts"]) if row else 0
-
-    def set_task_status(self, task_id: str, status: str, owner: str | None = None,
-                        evidence: str | None = None) -> bool:
-        if status not in self.TASK_STATES:
-            return False
-        cursor = self.db.execute(
-            """UPDATE tasks SET status=?, updated_at=?,
-                      owner_character=COALESCE(?, owner_character),
-                      evidence=COALESCE(?, evidence)
-               WHERE id=?""",
-            (status, utc_now(), owner, evidence, task_id))
-        return cursor.rowcount > 0
-
-    def get_task(self, task_id: str) -> dict | None:
-        row = self.db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
-        return dict(row) if row else None
-
-    def open_tasks(self, session_key: str, limit: int = 20) -> list[dict]:
-        rows = self.db.execute(
-            """SELECT * FROM tasks WHERE session_key=?
-               AND status NOT IN ('completed','cancelled','failed')
-               ORDER BY priority, created_at LIMIT ?""",
-            (session_key, limit)).fetchall()
-        return [dict(row) for row in rows]
 
     def add_project_note(self, note_id: str, project: str, text: str, created_at: str) -> None:
         self.db.execute(
