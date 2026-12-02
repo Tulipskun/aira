@@ -737,7 +737,8 @@ class AiraBot(commands.Bot):
 
     async def _continue_character_exchange(self, channel, speaker, first_response: dict,
                                            session_key: str, already_spoken=None,
-                                           batch_id: str = "conversation") -> set[str]:
+                                           batch_id: str = "conversation",
+                                           should_stop=None) -> set[str]:
         """Continue only when a character explicitly addresses another character.
 
         The reply generation already decides whether it wants a response and names that
@@ -750,6 +751,10 @@ class AiraBot(commands.Bot):
         previous_character = speaker
         previous_response = first_response
         for hop in range(MAX_CHARACTER_EXCHANGE_HOPS):
+            if should_stop is not None and should_stop():
+                log.info("Character exchange interrupted by new room activity: session=%s",
+                         session_key)
+                break
             target_id = str(previous_response.get("next_speaker_id") or "").strip()
             if not target_id:
                 break
@@ -800,7 +805,8 @@ class AiraBot(commands.Bot):
                                 session_key: str) -> None:
         """Use the same bounded, character-directed flow for spontaneous openings."""
         await self._continue_character_exchange(
-            channel, speaker, response, session_key, batch_id="idle")
+            channel, speaker, response, session_key, batch_id="idle",
+            should_stop=lambda: self.scheduler.has_pending_session(session_key))
 
     async def _flush(self, messages: list[dict]):
         if not messages or messages[0]["channel_id"] != get_response_channel_id():
@@ -899,7 +905,8 @@ class AiraBot(commands.Bot):
             for character in selected:
                 try:
                     log.info("Generating character reply: message=%s character=%s", batch_id, character.id)
-                    # One assistant answers the whole thing: the team does not talk to itself.
+                    # Each selected character gets one initial reply; directed follow-ups run
+                    # afterward as a separate, bounded conversation.
                     turn = CharacterTurn(channel, character, self._character_webhook)
                     await turn.start()
                     response = await process_character_reply(
@@ -929,7 +936,8 @@ class AiraBot(commands.Bot):
                 for item in outputs:
                     await self._continue_character_exchange(
                         channel, item["character"], item, incoming["session_key"],
-                        already_spoken=spoken_ids, batch_id=batch_id)
+                        already_spoken=spoken_ids, batch_id=batch_id,
+                        should_stop=superseded)
 
             if not outputs:
                 log.info("Batch finished without a reply: message=%s selected=%s failed=%s",
