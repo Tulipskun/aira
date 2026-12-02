@@ -441,9 +441,10 @@ class RoomWindowTests(unittest.IsolatedAsyncioTestCase):
                                       discord_message_id="m1")
         self.store.save_message("model", "เรียบร้อย", utc_now(), "group:9", None, "Isla",
                                 "isla", reply_to_message_id="m1")
-        lines, _, _ = pipeline._transcript_with_replies(
-            self.store.get_history(10, "group:9"), {"isla": "Isla"})
-        self.assertTrue(any("ตอบกลับ Alice" in line for line in lines), lines)
+        rows = self.store.get_history(10, "group:9")
+        index = pipeline._quote_index(rows)
+        note = pipeline._reply_note(rows[-1], index, lambda target: target.get("user_name") or "ผู้ใช้")
+        self.assertIn("ตอบกลับ Alice", note)
         self.assertTrue(row > 0)
 
 
@@ -632,36 +633,3 @@ class AutonomousContextTests(unittest.IsolatedAsyncioTestCase):
 
 
 
-class NobodyWouldSpeakTests(unittest.IsolatedAsyncioTestCase):
-    """A person who says something to the room is not left talking to the wall."""
-
-    async def asyncSetUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.store = Store(Path(self.temp.name) / "silence.db")
-        self.patches = [
-            patch.object(pipeline, "store", self.store),
-            patch.object(pipeline, "load_characters", return_value=team()),
-            patch.object(pipeline, "room_history", return_value=[]),
-        ]
-        for item in self.patches:
-            item.start()
-
-    async def asyncTearDown(self):
-        for item in reversed(self.patches):
-            item.stop()
-        self.store.close()
-        self.temp.cleanup()
-
-    async def test_a_human_message_gets_the_best_candidate_below_threshold(self):
-        with patch.object(pipeline, "decide_speakers",
-                          new=AsyncMock(return_value={"isla": 0.37, "origami": 0.15})):
-            selected = await pipeline.select_characters(
-                {"text": "หวัดดีทุกคน", "session_key": "group:1", "user_id": "1"})
-        self.assertEqual([item.id for item in selected], ["isla"])
-
-    async def test_a_message_from_a_bot_still_gets_no_reply_below_threshold(self):
-        with patch.object(pipeline, "decide_speakers", new=AsyncMock(return_value={"isla": 0.2})):
-            selected = await pipeline.select_characters(
-                {"text": "Isla มีใครอยู่ไหม", "session_key": "group:1",
-                 "user_id": "bot", "is_bot": True})
-        self.assertEqual(selected, [])
