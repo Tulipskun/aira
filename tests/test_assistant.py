@@ -239,8 +239,11 @@ class ToolSetTests(unittest.IsolatedAsyncioTestCase):
         for folder in (".git", ".aira", ".venv", "node_modules", "__pycache__"):
             (self.workspace / folder).mkdir()
             (self.workspace / folder / "secret.py").write_text("secret", "utf-8")
+        (self.workspace / ".github" / "workflows").mkdir(parents=True)
+        (self.workspace / ".github" / "workflows" / "ci.yml").write_text("name: CI", "utf-8")
         result = await assistant.run_tool("list_files", {}, "group:1", writer())
-        self.assertEqual([item["path"] for item in result["files"]], ["src/main.py"])
+        self.assertEqual([item["path"] for item in result["files"]],
+                         [".github/workflows/ci.yml", "src/main.py"])
         self.assertFalse(result["truncated"])
 
     async def test_list_files_refuses_paths_outside_the_workspace(self):
