@@ -333,11 +333,7 @@ def build_question(message: dict) -> str:
 
 async def process_assistant_turn(message: dict, character: Character,
                                  on_tool=None, next_input=None) -> dict:
-    """One assistant answers, with its tools, and nobody starts a conversation alone.
-
-    A turn that came from another assistant or from an idle opener returns no text:
-    the team answers people, it does not talk to itself.
-    """
+    """One character uses its tools to answer a person, without autonomous team handoffs."""
     from .assistant import respond
 
     base_session = str(message["session_key"])
@@ -347,7 +343,7 @@ async def process_assistant_turn(message: dict, character: Character,
     allowed_turn = message.get("autonomy") or message.get("opening")
     if message.get("ambient") or (message.get("character_turn") and not allowed_turn):
         log.info("Assistant stays out of this turn: character=%s source=%s", character.id,
-                 "handoff" if message.get("handoff") else "not a person")
+                 "ambient" if message.get("ambient") else "not a person")
         return empty
     question = build_question({**message, "recent_lines": _recent_lines(base_session),
                                 "reply_target": _reply_target(message, base_session)})
