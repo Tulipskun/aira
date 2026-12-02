@@ -10,7 +10,7 @@ def character(character_id):
 
 class ConversationOrchestratorTests(unittest.TestCase):
     def setUp(self):
-        self.cast = [character(value) for value in ("isla", "rem", "origami", "bocchi", "nova")]
+        self.cast = [character(value) for value in ("isla", "rem", "origami", "bocchi", "nova", "hitori")]
 
     def test_human_message_gets_a_deterministic_speaker_when_model_selects_nobody(self):
         controller = ConversationOrchestrator(self.cast, history=[
