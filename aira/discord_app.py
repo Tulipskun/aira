@@ -23,8 +23,8 @@ from .media import prepare_attachments
 from .liveness import Liveness
 from .idle import day_anchor, idle_target_minutes, opening_reason, part_of_day, quiet_hours
 from .pipeline import (
-    _save_incoming_message, decide_next_speaker, idle_candidate_order,
-    open_thread, process_character_reply, room_history, select_characters, shutdown_pipeline,
+    _save_incoming_message, idle_candidate_order, open_thread, process_character_reply,
+    room_history, select_characters, shutdown_pipeline,
 )
 from .scheduler import MessageScheduler
 from .store import group_session_key, store, utc_now
@@ -733,18 +733,38 @@ class AiraBot(commands.Bot):
             store.mark_idle_anchor(session_key, anchor, day)
         self.last_turn_at = time.time()
         self._idle_next_at = 0.0
-        await self._opening_exchange(channel, speaker, response["text"], session_key)
+        await self._opening_exchange(channel, speaker, response, session_key)
 
-    async def _opening_exchange(self, channel, speaker, spoken: str, session_key: str) -> None:
-        """Let characters continue an idle-room conversation naturally, with a bounded turn count."""
+    async def _continue_character_exchange(self, channel, speaker, first_response: dict,
+                                           session_key: str, already_spoken=None,
+                                           batch_id: str = "conversation") -> set[str]:
+        """Continue only when a character explicitly addresses another character.
+
+        The reply generation already decides whether it wants a response and names that
+        character in next_speaker_id. Reuse that decision instead of spending another
+        model call to ask the same question from scratch.
+        """
+        characters = {item.id: item for item in load_characters()}
+        spoken_ids = already_spoken if already_spoken is not None else set()
+        spoken_ids.add(speaker.id)
         previous_character = speaker
-        previous_text = spoken
-        for _hop in range(MAX_CHARACTER_EXCHANGE_HOPS):
-            nxt = await decide_next_speaker(previous_character, previous_text, session_key)
+        previous_response = first_response
+        for hop in range(MAX_CHARACTER_EXCHANGE_HOPS):
+            target_id = str(previous_response.get("next_speaker_id") or "").strip()
+            if not target_id:
+                break
+            if target_id == previous_character.id or target_id in spoken_ids:
+                log.info("Character exchange stopped: repeated speaker=%s target=%s",
+                         previous_character.id, target_id)
+                break
+            nxt = characters.get(target_id)
             if nxt is None:
-                return
-            turn = {
-                "user_id": "0", "user": previous_character.name, "text": previous_text,
+                log.warning("Character exchange stopped: unknown next_speaker_id=%s from=%s",
+                            target_id, previous_character.id)
+                break
+            turn_message = {
+                "user_id": "0", "user": previous_character.name,
+                "text": str(previous_response.get("text") or ""),
                 "character_turn": True, "timestamp": utc_now(),
                 "trigger_character": previous_character.name,
                 "trigger_character_id": previous_character.id,
@@ -753,21 +773,34 @@ class AiraBot(commands.Bot):
             card = CharacterTurn(channel, nxt, self._character_webhook)
             await card.start()
             try:
-                response = await process_character_reply(turn, nxt, None, input_saved=True,
-                                                         on_tool=card.note)
+                response = await process_character_reply(
+                    turn_message, nxt, None, input_saved=True, on_tool=card.note)
             except Exception:
-                log.exception("Opening conversation failed: character=%s", nxt.id)
+                log.exception("Character exchange failed: from=%s to=%s",
+                              previous_character.id, nxt.id)
                 await card.discard()
-                return
+                break
             if not response.get("text"):
                 await card.discard()
-                return
+                log.info("Character exchange ended in silence: character=%s", nxt.id)
+                break
             response["character"] = nxt
-            await self._deliver_turn(channel, nxt, card, response,
-                                     {"channel_id": str(channel.id), "user_id": "0",
-                                      "user": previous_character.name}, "idle")
+            await self._deliver_turn(
+                channel, nxt, card, response,
+                {"channel_id": str(channel.id), "user_id": "0",
+                 "user": previous_character.name}, batch_id)
+            spoken_ids.add(nxt.id)
+            log.info("Character exchange turn: hop=%s from=%s to=%s chars=%s",
+                     hop + 1, previous_character.id, nxt.id, len(response["text"]))
             previous_character = nxt
-            previous_text = response["text"]
+            previous_response = response
+        return spoken_ids
+
+    async def _opening_exchange(self, channel, speaker, response: dict,
+                                session_key: str) -> None:
+        """Use the same bounded, character-directed flow for spontaneous openings."""
+        await self._continue_character_exchange(
+            channel, speaker, response, session_key, batch_id="idle")
 
     async def _flush(self, messages: list[dict]):
         if not messages or messages[0]["channel_id"] != get_response_channel_id():
@@ -889,6 +922,15 @@ class AiraBot(commands.Bot):
 
             if failed and not outputs and len(failed) == len(selected):
                 raise RuntimeError("All selected characters failed: " + ", ".join(failed))
+            if outputs:
+                # Finish the initial replies first. Then let explicit character-to-character
+                # invitations continue, without repeating anyone who already answered this batch.
+                spoken_ids = {item["character"].id for item in outputs}
+                for item in outputs:
+                    await self._continue_character_exchange(
+                        channel, item["character"], item, incoming["session_key"],
+                        already_spoken=spoken_ids, batch_id=batch_id)
+
             if not outputs:
                 log.info("Batch finished without a reply: message=%s selected=%s failed=%s",
                          batch_id, len(selected), len(failed))
