@@ -599,3 +599,65 @@ class AutonomyTurnTests(unittest.IsolatedAsyncioTestCase):
             "timestamp": utc_now(),
         }, character, input_saved=True)
         self.assertEqual(result["text"], "ทำต่อแล้วค่ะ")
+
+class AutonomousContextTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.temp.name) / "autonomy.db")
+        self.generate = FakeResponder()
+        self.patches = [
+            patch.object(pipeline, "store", self.store),
+            patch.object(pipeline, "load_characters", return_value=team()),
+            patch.object(pipeline, "load_character_prompt", return_value="prompt"),
+            patch("aira.assistant.respond", new=self.generate),
+            patch.object(pipeline, "embed", new=AsyncMock(return_value=[0.1] * 8)),
+            patch.object(pipeline, "search_memories_by_vector", return_value=[]),
+            patch.object(pipeline, "recall_episodes", new=AsyncMock(return_value=[])),
+            patch.object(pipeline, "ingest_memory_background", new=AsyncMock()),
+            patch.object(pipeline, "persist_episode_background", new=AsyncMock()),
+        ]
+        for item in self.patches:
+            item.start()
+
+    async def asyncTearDown(self):
+        for item in reversed(self.patches):
+            item.stop()
+        self.store.close()
+        self.temp.cleanup()
+
+    async def test_an_ambient_opening_uses_pending_context_without_creating_a_fake_user(self):
+        character = team()[1]
+        message = {
+            "user_id": "0", "user": "ห้องแชท", "text": "",
+            "session_key": "group:ambient", "timestamp": utc_now(),
+            "character_turn": True, "ambient": True, "idle_reason": "pending",
+            "idle_minutes": 24, "open_thread": "ยังไม่มีใครตอบคำถามเรื่องนัดวันพรุ่งนี้",
+        }
+        with patch.object(pipeline, "sample_memory") as sampled:
+            await pipeline.process_character_reply(message, character, input_saved=True)
+        context = self.generate.await_args.args[1]
+        self.assertIn("เรื่องที่ค้างไว้จากการคุยครั้งก่อน", context)
+        self.assertIn("คำถามเรื่องนัดวันพรุ่งนี้", context)
+        self.assertIsNone(self.store.get_profile("0"))
+        self.assertEqual(self.store.get_character_relationship("isla", "0"), "")
+        sampled.assert_not_called()
+
+    async def test_a_handoff_receives_the_original_request_and_open_task_id(self):
+        session = "group:handoff-context"
+        self.store.add_task("task-123", session, "เพิ่ม regression test", "", utc_now())
+        self.store.set_task_status("task-123", "reviewing", owner="gemini-chan",
+                                   evidence="แก้โค้ดด้วย edit_file")
+        message = {
+            "user_id": "0", "user": "Gemini-chan", "text": "เพิ่มโค้ดแล้ว",
+            "session_key": session, "timestamp": utc_now(),
+            "character_turn": True, "handoff": True,
+            "request": "เพิ่ม regression test ให้ฟังก์ชัน parser",
+            "role": "รีวิวโค้ด", "trigger_character": "Gemini-chan",
+            "trigger_character_id": "gemini-chan",
+        }
+        await pipeline.process_character_reply(message, team()[2], input_saved=True)
+        context = self.generate.await_args.args[1]
+        self.assertIn("คำขอเดิมจากผู้ใช้: เพิ่ม regression test ให้ฟังก์ชัน parser", context)
+        self.assertIn("[task-123] เพิ่ม regression test — reviewing", context)
+        self.assertIn("update_task", context)
+        self.assertIsNone(self.store.get_profile("0"))
