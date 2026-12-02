@@ -29,7 +29,7 @@ from .pipeline import (
 from .scheduler import MessageScheduler
 from .orchestrator import orchestrate_speaker
 from .store import group_session_key, store, utc_now
-from .token_budget import assistant_token_budget, decision_token_budget, live_token_budget
+from .token_budget import assistant_token_budget, live_token_budget
 
 log = logging.getLogger("aira.discord")
 # A paced exchange may wait for the window to refill, but not forever.
@@ -750,8 +750,6 @@ class AiraBot(commands.Bot):
         speaker routing, repeated directed cycles and duplicate lines.
         """
         characters = load_characters()
-        orchestrator = ConversationOrchestrator(
-            characters, history=_orchestrator_history(session_key))
         spoken_ids = already_spoken if already_spoken is not None else set()
         spoken_ids.add(speaker.id)
         previous_character = speaker
@@ -763,8 +761,24 @@ class AiraBot(commands.Bot):
                 log.info("Conversation interrupted by new room activity: session=%s",
                          session_key)
                 break
-            nxt = orchestrator.next_speaker(previous_character, previous_response)
+            try:
+                decision = await orchestrate_speaker(
+                    characters, _orchestrator_history(session_key),
+                    mode="character_continuation",
+                    incoming={"user": previous_character.name,
+                              "text": str(previous_response.get("text") or ""),
+                              "is_bot": True},
+                    previous_speaker_id=previous_character.id,
+                    superseded=should_stop,
+                )
+            except Exception:
+                log.exception("AI conversation orchestration failed: previous=%s",
+                              previous_character.id)
+                break
+            nxt = decision["speaker"]
             if nxt is None:
+                log.info("AI orchestrator ended the exchange: previous=%s reason=%s",
+                         previous_character.id, decision["reason"][:180])
                 break
 
             turn_message = {
@@ -896,12 +910,6 @@ class AiraBot(commands.Bot):
                 return self.scheduler.has_pending_session(incoming["session_key"])
 
             selected = await select_characters(incoming, prepared, superseded=superseded)
-            orchestrator = ConversationOrchestrator(
-                load_characters(), history=_orchestrator_history(incoming["session_key"]))
-            selected = orchestrator.initial_speakers(
-                selected, human_message=not incoming.get("is_bot", False)
-                and not incoming.get("character_turn", False)
-                and not incoming.get("ambient", False))
             log.info("Conversation orchestrator selected: message=%s selected=%s",
                      batch_id, [character.id for character in selected])
             if not selected:
