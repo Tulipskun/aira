@@ -9,7 +9,9 @@ Discord AI character bot powered by Gemini and SQLite. Runtime: Python 3.13.
 - Multi-user group chats where each character independently decides whether to join; ordinary messages can receive no reply, direct address can draw a response, and room-wide questions can invite several voices.
 - The speaker decision model (`gemini-decision-1`) scores each character's willingness to speak independently. It distinguishes direct address from a passing mention, permits silence, and allows multiple characters to join when each has something natural to add.
 - Each character has isolated semantic/episodic memories and its own perspective on other characters.
+- Autonomous room openings can resume an unanswered thread, make a once-per-day greeting, or start a new topic from that character's memory of the last participant. Personal memories are never sampled across other users.
 - Shared per-channel conversation history, per-user relationship state and SQLite long-term memory.
+- Coding workspace tools: discover files, read numbered line ranges, write/edit files, unpack/pack archives, search the web and track review tasks. There is deliberately no shell or arbitrary command execution.
 - Owner-only Discord Control Panel for Gemini keys/models, response channel and character prompts.
 - Attachment understanding for images, audio, video, PDF and text.
 
