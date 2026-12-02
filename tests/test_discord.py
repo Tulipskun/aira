@@ -2,6 +2,7 @@ import asyncio
 import tempfile
 import unittest
 from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from types import SimpleNamespace
@@ -392,6 +393,93 @@ class BatchPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(webhook.send.await_args.kwargs["embed"].description,
                          discord_app.CharacterTurn.THINKING)
         webhook.delete_message.assert_awaited_once_with(7)
+        await bot.close()
+
+
+class HistoryRebuildTests(unittest.IsolatedAsyncioTestCase):
+    """A new database still knows the room: history is read back from Discord itself."""
+
+    def _message(self, number, text, character=None, bot_own=False):
+        author = SimpleNamespace(id=900 + number, name=f"human{number}", display_name=f"Human{number}")
+        webhook_id = None
+        embeds = []
+        if character:
+            author = SimpleNamespace(id=1, name=f"Aira Character ({character})",
+                                    display_name=character)
+            webhook_id = 500
+            embeds = [SimpleNamespace(description=text, title=None)]
+        return SimpleNamespace(
+            id=1000 + number, author=author, webhook_id=webhook_id, embeds=embeds,
+            clean_content="" if character else text, attachments=[], reference=None,
+            created_at=datetime(2026, 12, 2, 10, number, tzinfo=timezone.utc),
+        )
+
+    class FakeChannel:
+        def __init__(self, messages):
+            self.id = 42
+            self._messages = messages
+
+        def history(self, limit=None):
+            messages = self._messages
+
+            async def generator():
+                for item in messages:
+                    yield item
+
+            return generator()
+
+    async def test_the_room_is_read_back_newest_first_and_stored_in_order(self):
+        bot = AiraBot()
+        isla = Character("isla", "Isla", ("Isla",), Path("isla.md"))
+        channel = self.FakeChannel([
+            self._message(3, "แล้วเจอกันนะคะ", character="isla"),
+            self._message(2, "ไปด้วยกันไหม", character=None),
+            self._message(1, "วันนี้วุ่นวายจัง", character=None),
+        ])
+        with patch.object(discord_app, "load_characters", return_value=[isla]), \
+             patch.object(discord_app.store, "save_message") as saved, \
+             patch.object(discord_app.store, "db") as db:
+            db.execute.return_value.fetchall.return_value = []
+            count = await bot._backfill_room_history(channel)
+        self.assertEqual(count, 3)
+        texts = [call.args[1] for call in saved.call_args_list]
+        self.assertEqual(texts, ["วันนี้วุ่นวายจัง", "ไปด้วยกันไหม", "แล้วเจอกันนะคะ"])
+        first = saved.call_args_list[0].args
+        self.assertEqual(first[0], "user")
+        last = saved.call_args_list[-1].args
+        self.assertEqual(last[0], "model")
+        self.assertEqual(last[8], "isla")
+        await bot.close()
+
+    async def test_the_work_log_and_the_placeholder_are_not_history(self):
+        bot = AiraBot()
+        isla = Character("isla", "Isla", ("Isla",), Path("isla.md"))
+        thinking = self._message(2, discord_app.CharacterTurn.THINKING, character="isla")
+        working = self._message(1, "**Isla** ใช้ `read_file`", character="isla")
+        working.embeds = [SimpleNamespace(description="**Isla** ใช้ `read_file`", title="🔧 กำลังทำงาน")]
+        channel = self.FakeChannel([self._message(3, "จริงเหรอ", character="isla"),
+                                    working, thinking])
+        with patch.object(discord_app, "load_characters", return_value=[isla]), \
+             patch.object(discord_app.store, "save_message") as saved, \
+             patch.object(discord_app.store, "db") as db:
+            db.execute.return_value.fetchall.return_value = []
+            count = await bot._backfill_room_history(channel)
+        self.assertEqual(count, 1)
+        self.assertEqual(saved.call_args.args[1], "จริงเหรอ")
+        await bot.close()
+
+    async def test_messages_already_stored_are_not_written_twice(self):
+        bot = AiraBot()
+        isla = Character("isla", "Isla", ("Isla",), Path("isla.md"))
+        channel = self.FakeChannel([self._message(2, "ข้อความใหม่", character=None),
+                                    self._message(1, "ข้อความเก่า", character=None)])
+        with patch.object(discord_app, "load_characters", return_value=[isla]), \
+             patch.object(discord_app.store, "save_message") as saved, \
+             patch.object(discord_app.store, "db") as db:
+            db.execute.return_value.fetchall.return_value = [{"discord_message_id": "1001"}]
+            count = await bot._backfill_room_history(channel)
+        self.assertEqual(count, 1)
+        self.assertEqual(saved.call_args.args[1], "ข้อความใหม่")
         await bot.close()
 
 

@@ -23,18 +23,22 @@ from .media import prepare_attachments
 from .liveness import Liveness
 from .idle import idle_target_minutes, part_of_day, quiet_hours, should_start
 from .pipeline import (
-    _save_incoming_message, process_character_reply, room_history, select_characters,
-    shutdown_pipeline,
+    _save_incoming_message, message_cost, process_character_reply, room_history,
+    select_characters, shutdown_pipeline,
 )
 from .scheduler import MessageScheduler
 from .orchestrator import orchestrate_scene, orchestrate_speaker
 from .store import group_session_key, store, utc_now
-from .token_budget import assistant_token_budget, decision_token_budget, live_token_budget
+from .token_budget import (
+    HISTORY_WINDOW_TOKENS, assistant_token_budget, decision_token_budget, live_token_budget,
+)
 
 log = logging.getLogger("aira.discord")
 # A paced exchange may wait for the window to refill, but not forever.
 MAX_CHAIN_WAIT_SECONDS = 120.0
 IDLE_POLL_SECONDS = 20.0
+# How far back the room may be read when rebuilding history from Discord itself.
+HISTORY_SCAN_LIMIT = 1000
 
 
 def _orchestrator_history(session_key: str) -> list[dict]:
@@ -54,6 +58,61 @@ def _is_character_webhook(message: discord.Message) -> bool:
     author = getattr(message, "author", None)
     name = str(getattr(author, "name", "") or "")
     return bool(getattr(message, "webhook_id", None)) and name.startswith(CHARACTER_WEBHOOK_PREFIX)
+
+
+def _character_from_webhook(message) -> str:
+    """Which character a webhook message belongs to, from the name the webhook carries."""
+    author = getattr(message, "author", None)
+    name = str(getattr(author, "name", "") or "")
+    if not name.startswith(CHARACTER_WEBHOOK_PREFIX):
+        return ""
+    return name[len(CHARACTER_WEBHOOK_PREFIX):].rstrip(")").strip()
+
+
+def _discord_row(message, cast: dict) -> dict | None:
+    """One Discord message as a history row, or None when it carries no conversation.
+
+    The work log and the thinking placeholder are the bot talking to itself, so they are
+    left out; a character's card keeps only the words it ended up saying.
+    """
+    websocket_author = getattr(message, "author", None)
+    if not websocket_author:
+        return None
+    character_id = _character_from_webhook(message) if getattr(message, "webhook_id", None) else ""
+    if getattr(message, "webhook_id", None) and not character_id:
+        return None
+    text = ""
+    if character_id:
+        parts = []
+        for embed in getattr(message, "embeds", []) or []:
+            description = str(getattr(embed, "description", "") or "").strip()
+            if not description or description == CharacterTurn.THINKING:
+                continue
+            if str(getattr(embed, "title", "") or "").startswith("🔧"):
+                continue
+            parts.append(description)
+        text = "\n".join(parts).strip()
+        if character_id not in cast:
+            return None
+    else:
+        text = str(getattr(message, "clean_content", "") or "").strip()
+    attachments = list(getattr(message, "attachments", []) or [])
+    if not text and not attachments:
+        return None
+    reference = getattr(message, "reference", None)
+    reply_to = getattr(reference, "message_id", None) if reference else None
+    speaker = cast.get(character_id)
+    return {
+        "role": "model" if character_id else "user",
+        "text": text or "(ไม่มีข้อความแนบมา)",
+        "timestamp": message.created_at.isoformat(),
+        "user_id": None if character_id else str(websocket_author.id),
+        "user_name": speaker.name if speaker else getattr(websocket_author, "display_name", ""),
+        "character_id": character_id or None,
+        "discord_message_id": str(message.id),
+        "reply_to_message_id": str(reply_to) if reply_to else None,
+        "file_name": attachments[0].filename if attachments else None,
+    }
 
 
 def _quiet_minutes(timestamp: str) -> float | None:
@@ -385,6 +444,7 @@ class AiraBot(commands.Bot):
         self.last_turn_at = time.time()
         # Each stretch of silence gets its own drawn wait; a message starts a new one.
         self.idle_wait_minutes: float | None = None
+        self._history_rebuilt = False
         # One batch is answered at a time, in the order people sent their messages.
         self.batch_lock = asyncio.Lock()
         self.queue_tasks: set[asyncio.Task] = set()
@@ -452,10 +512,58 @@ class AiraBot(commands.Bot):
             self.health_server = await self.start_health_server()
         self.liveness.start()
         channel_id = get_response_channel_id()
+        if channel_id and not self._history_rebuilt:
+            channel = self.get_channel(int(channel_id))
+            if isinstance(channel, (discord.TextChannel, discord.Thread)):
+                try:
+                    await self._backfill_room_history(channel)
+                    self._history_rebuilt = True
+                except discord.Forbidden:
+                    log.warning("Cannot read the channel history: Missing Read Message History")
+                except Exception:
+                    log.exception("Could not rebuild the room history from Discord")
         if config.idle_chat and channel_id and self.idle_task is None:
             self.idle_task = asyncio.create_task(self._run_idle_loop(channel_id),
                                                  name="aira-idle")
             log.info("Idle openings enabled: channel=%s", channel_id)
+
+    async def _backfill_room_history(self, channel) -> int:
+        """Read the room back from Discord, as far as the context window reaches.
+
+        An empty database is not an empty room: everything said in the channel is still
+        there, so history is rebuilt from Discord instead of starting from nothing.
+        """
+        cast = {item.id: item for item in load_characters()}
+        session_key = group_session_key(str(channel.id))
+        known = {
+            str(row["discord_message_id"])
+            for row in store.db.execute(
+                "SELECT discord_message_id FROM messages WHERE session_key=? "
+                "AND discord_message_id IS NOT NULL", (session_key,)).fetchall()
+        }
+        collected: list[dict] = []
+        total = 0
+        async for message in channel.history(limit=HISTORY_SCAN_LIMIT):
+            if str(message.id) in known:
+                continue
+            row = _discord_row(message, cast)
+            if row is None:
+                continue
+            cost = message_cost(row)
+            if collected and total + cost > HISTORY_WINDOW_TOKENS:
+                break
+            collected.append(row)
+            total += cost
+        for row in reversed(collected):
+            store.save_message(
+                row["role"], row["text"], row["timestamp"], session_key,
+                row["user_id"], row["user_name"], row["file_name"], None,
+                row["character_id"], discord_message_id=row["discord_message_id"],
+                reply_to_message_id=row["reply_to_message_id"],
+            )
+        log.info("Room history rebuilt from Discord: channel=%s messages=%s tokens=%s",
+                 channel.id, len(collected), total)
+        return len(collected)
 
     async def start_health_server(self):
         from aiohttp import web
