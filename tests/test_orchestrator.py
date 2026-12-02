@@ -17,6 +17,10 @@ def character(character_id):
 
 class AiConversationOrchestratorTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        relationship_patch = patch(
+            "aira.orchestrator.store.get_character_pair_relationships", return_value={})
+        relationship_patch.start()
+        self.addCleanup(relationship_patch.stop)
         self.cast = [character(value) for value in ("isla", "rem", "origami", "bocchi", "nova")]
         self.history = [
             {"role": "user", "user_name": "Alice", "text": "ทุกคนคิดยังไง?"},
