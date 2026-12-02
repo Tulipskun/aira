@@ -4,7 +4,6 @@ import asyncio
 import logging
 import re
 import time
-import uuid
 from datetime import datetime, timezone
 
 from .characters import (
