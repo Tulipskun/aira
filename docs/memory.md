@@ -8,6 +8,8 @@ Incoming user text (or a short attachment description for media-only turns) is e
 
 Background ingestion embeds the proposed memory as a document, checks for a near-duplicate in the same session and stores it. Failures are logged and do not roll back a successful Discord response.
 
+When the cast starts a public conversation on its own, it may draw a topic from the selected character's memory of the last participant in that room only. It does not sample other users' memories, and it does not create a synthetic profile for the room or for character-to-character turns.
+
 ## Episodic memory
 
 Episodes are built from recent SQLite turn summaries, filtered by the character that created each summary. They store text, character-scoped session, local date/period, start/end timestamps, participant IDs and embedding vectors in episodic_memories. Temporal words such as “yesterday”, “last night” and “this morning” add date/period filters to recall.
