@@ -489,15 +489,11 @@ class EmotionTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PermissionTests(unittest.TestCase):
-    def test_a_command_costs_the_level_it_needs(self):
+    def test_only_writing_costs_more_than_reading(self):
         from aira import permissions
-        from aira.config import config
-        with patch.object(config, "permission_level", 3):
-            self.assertEqual(permissions.allowed("bash", {"command": "ls"}), "")
-            self.assertIn("ระดับ 4", permissions.allowed("bash", {"command": "git push origin main"}))
-            self.assertIn("ระดับ 5", permissions.allowed("bash", {"command": "pkill -f main.py"}))
-        with patch.object(config, "permission_level", 5):
-            self.assertEqual(permissions.allowed("bash", {"command": "git push origin main"}), "")
+        self.assertEqual(permissions.level_of_tool("read_file", {}), permissions.READ)
+        self.assertEqual(permissions.level_of_tool("write_file", {}), permissions.WRITE)
+        self.assertEqual(permissions.level_of_tool("send_file", {}), permissions.READ)
 
 
 class TaskGateTests(unittest.IsolatedAsyncioTestCase):

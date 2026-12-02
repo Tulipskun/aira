@@ -35,67 +35,8 @@ class AssistantToolTests(unittest.IsolatedAsyncioTestCase):
         self.store.close()
         self.temp.cleanup()
 
-    async def test_bash_runs_in_the_project_and_returns_output(self):
-        result = await assistant.run_tool("bash", {"command": "cat sample.txt"}, "group:1", writer())
-        self.assertEqual(result["exit_code"], 0)
-        self.assertIn("hello project", result["output"])
 
-    async def test_bash_output_never_carries_a_secret(self):
-        with patch.object(assistant, "config") as fake:
-            fake.discord_token = "SECRET-TOKEN-1234"
-            fake.owner_id = "999"
-            fake.gemini1_keys = []
-            fake.gemini2_keys = []
-            fake.embedding_keys = []
-            redacted = assistant._redact("token SECRET-TOKEN-1234 here")
-        self.assertNotIn("SECRET-TOKEN-1234", redacted)
 
-class ShellGuardTests(unittest.IsolatedAsyncioTestCase):
-    """The shell may not read secrets or reach the network."""
-
-    async def asyncSetUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.store = Store(Path(self.temp.name) / "shell.db")
-        self.patches = [
-            patch.object(assistant, "store", self.store),
-            patch.object(assistant, "ROOT", Path(self.temp.name)),
-        ]
-        for item in self.patches:
-            item.start()
-        (Path(self.temp.name) / "sample.txt").write_text("hello", "utf-8")
-
-    async def asyncTearDown(self):
-        for item in reversed(self.patches):
-            item.stop()
-        self.store.close()
-        self.temp.cleanup()
-
-    async def test_the_secret_directory_cannot_be_read(self):
-        result = await assistant.run_tool("bash", {"command": "cat .aira/settings.json"},
-                                          "group:1", writer())
-        self.assertIn("error", result)
-
-    async def test_a_command_cannot_dump_the_environment(self):
-        for command in ("env", "printenv", "cat /proc/self/environ"):
-            result = await assistant.run_tool("bash", {"command": command}, "group:1", writer())
-            self.assertIn("error", result, command)
-
-    async def test_the_shell_may_reach_the_network(self):
-        for command in ("pip install --help", "git status", "command -v curl"):
-            self.assertEqual(assistant._bash_refusal(command), "", command)
-
-    async def test_the_shell_does_not_inherit_the_process_secrets(self):
-        with patch.dict(assistant.os.environ, {"AIRA_GEMINI_KEYS": "SECRET-VALUE-123"}):
-            result = await assistant.run_tool(
-                "bash", {"command": "sh -c 'echo key=[$AIRA_GEMINI_KEYS]'"}, "group:1", writer())
-        self.assertEqual(result["exit_code"], 0)
-        self.assertIn("key=[]", result["output"])
-        self.assertNotIn("SECRET-VALUE-123", result["output"])
-
-    async def test_a_normal_command_still_runs(self):
-        result = await assistant.run_tool("bash", {"command": "cat sample.txt"}, "group:1", writer())
-        self.assertEqual(result["exit_code"], 0)
-        self.assertIn("hello", result["output"])
 
 
 class WriteFileTests(unittest.IsolatedAsyncioTestCase):
@@ -147,67 +88,12 @@ class OpeningToolTests(unittest.IsolatedAsyncioTestCase):
                                                                      "origami": "Chan"}), "isla")
 
 
-class ShellEnvironmentTests(unittest.IsolatedAsyncioTestCase):
-    """The shell is the bot's own shell, not a stranger's."""
-
-    async def test_the_project_interpreter_comes_first_on_the_path(self):
-        result = await assistant._bash("command -v python")
-        self.assertEqual(result["exit_code"], 0)
-        self.assertIn("python", result["output"])
-
-    async def test_a_tool_written_home_file_is_kept(self):
-        with patch.object(assistant, "BASH_USER", ""):
-            result = await assistant._bash('echo "$HOME"')
-        self.assertEqual(result["output"].strip(), str(Path.home()))
-
-    async def test_the_running_environment_is_visible_to_the_shell(self):
-        result = await assistant._bash('echo "$VIRTUAL_ENV"')
-        self.assertEqual(result["output"].strip(), str(Path(sys.executable).parent.parent))
 
 
-class ShellBackgroundTests(unittest.IsolatedAsyncioTestCase):
-    """A long job is started in the background and read back from its log."""
-
-    async def test_a_log_file_can_be_read_back(self):
-        with tempfile.TemporaryDirectory() as directory:
-            log_file = Path(directory) / "run.log"
-            log_file.write_text("tunnel ready https://example.trycloudflare.com", "utf-8")
-            with patch.object(assistant, "ROOT", Path(directory)):
-                result = assistant._read_file("run.log")
-        self.assertIn("trycloudflare", result["content"])
-
-    async def test_a_detached_job_outlives_the_command_that_started_it(self):
-        await assistant._bash("setsid sleep 30 >/dev/null 2>&1 & echo ok")
-        await asyncio.sleep(0.5)
-        found = await assistant._bash("pgrep -f 'sleep 30' | head -1")
-        self.assertTrue(found["output"].strip(), "the detached process did not survive")
-        await assistant._bash("pkill -f 'sleep 30'")
 
 
-class ShellSignalTests(unittest.IsolatedAsyncioTestCase):
-    """A command that dies from a signal must not look like an empty success."""
-
-    async def test_the_signal_is_named_in_the_result(self):
-        result = await assistant._bash("kill -TERM $$")
-        self.assertEqual(result["killed_by"], "SIGTERM")
-        self.assertIn("SIGTERM", result["output"])
 
 
-class ShellAccountTests(unittest.IsolatedAsyncioTestCase):
-    """The shell runs as the account it was told to, never as the bot's own by accident."""
-
-    async def test_a_missing_account_is_refused(self):
-        with patch.object(assistant, "BASH_USER", "no-such-account-here"):
-            result = await assistant._bash("echo hi")
-        self.assertIn("error", result)
-        self.assertIn("no-such-account-here", result["error"])
-
-    async def test_the_shell_reports_the_account_it_runs_as(self):
-        # The number, not the name: a container can run a uid that has no passwd entry.
-        with patch.object(assistant, "BASH_USER", ""):
-            result = await assistant._bash("id -u")
-        self.assertEqual(result["exit_code"], 0)
-        self.assertEqual(result["output"].strip(), str(os.getuid()))
 
 
 class LiveInputTests(unittest.IsolatedAsyncioTestCase):
@@ -407,20 +293,7 @@ class PackageToolTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue((root / result["file"]).is_file())
                 self.assertEqual(result["files"], 1)
 
-    async def test_tools_mode_offers_no_shell(self):
-        from aira.config import config
-        with patch.object(config, "answer_mode", "tools"):
-            names = [item.name for item in assistant.declarations()]
-        self.assertNotIn("bash", names)
-        self.assertIn("unpack", names)
-        self.assertIn("pack", names)
-        self.assertIn("send_file", names)
 
-    async def test_the_shell_is_refused_in_tools_mode(self):
-        from aira.config import config
-        with patch.object(config, "answer_mode", "tools"):
-            result = await assistant.run_tool("bash", {"command": "ls"}, "group:1", writer())
-        self.assertIn("error", result)
 
 
 class BoundaryTests(unittest.IsolatedAsyncioTestCase):

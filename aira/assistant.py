@@ -11,22 +11,17 @@ import asyncio
 import json
 import logging
 import os
-import pwd
 import re
-import sys
 import shutil
-import signal
 import tarfile
 import time
 import zipfile
 import uuid
-from datetime import datetime
 from pathlib import Path
 
 from google.genai import types
 
 from . import gemini, permissions
-from .characters import CHAR_DIR, load_characters
 from contextvars import ContextVar
 
 from .config import ROOT, config
@@ -79,7 +74,7 @@ TOOL_INSTRUCTIONS = (
     "กติกาการทำงาน:\n"
     "1. อ่านคำขอให้จบ แล้วลงมือทำตามหน้าที่ของคุณ ไม่ใช่เล่าหรือทวนคำขอ\n"
     "2. ใช้ tool เมื่อจำเป็น: อ่านโค้ดด้วย read_file, เขียน/แก้ด้วย write_file, "
-    "รันคำสั่งหรือเทสต์ด้วย bash, ค้นข้อมูลภายนอกด้วย web_search\n"
+    "ค้นข้อมูลภายนอกด้วย web_search\n"
     "3. ตอบจากผลที่ได้จริง ไม่เดา ไม่แต่งเลขบรรทัด ไม่กุผลลัพธ์\n"
     "4. รายงานเป็นภาษาไทย กระชับ: ทำอะไรไป ผลเป็นอย่างไร ใส่โค้ดใน ``` เมื่อจำเป็น\n"
     "5. ถ้าทำไม่ได้หรือไม่พบข้อมูล ให้บอกตรง ๆ พร้อมสิ่งที่ลองแล้ว "
@@ -88,7 +83,6 @@ TOOL_INSTRUCTIONS = (
     "สภาพแวดล้อม:\n"
     "- container ผู้ใช้ธรรมดา ไม่มี sudo ไม่มี systemd\n"
     "- Python ของโปรเจกต์ .venv/bin/python, เทสต์ .venv/bin/python -m unittest discover -s tests\n"
-    "- bash ถูกตัดที่ 20 วินาที และอ่านโฟลเดอร์ .aira ไม่ได้\n"
     "- ห้ามแตะ .aira หรือไฟล์ความลับใด ๆ"
 )
 
@@ -133,12 +127,6 @@ DECLARATIONS = [
                     "properties": {"path": {"type": "string",
                                             "description": "พาธไฟล์ที่ต้องการส่ง"}},
                     "required": ["path"]}),
-    types.FunctionDeclaration(
-        name="bash",
-        description="รันคำสั่งเชลล์ในโฟลเดอร์โปรเจกต์ เช่น ls, grep, git, รันเทสต์ (สูงสุด 60 วินาที)",
-        parameters={"type": "object",
-                    "properties": {"command": {"type": "string", "description": "คำสั่งที่ต้องการรัน"}},
-                    "required": ["command"]}),
     types.FunctionDeclaration(
         name="remember",
         description="จำข้อเท็จจริงหรือข้อสรุปไว้ใช้ครั้งต่อไป",
@@ -223,29 +211,6 @@ DECLARATIONS = [
 ]
 
 # Real commands do not finish in twenty seconds: a tunnel prints its address after fifteen,
-# a test run takes longer, an install takes longer still. The cap is only there so a wedged
-# command cannot hold the turn for ever.
-BASH_TIMEOUT_SECONDS = 60
-BASH_OUTPUT_CHARS = 4000
-REDACTED = "[ตัดออก: ข้อมูลลับ]"
-# A shell is not given the process environment: anything the bot holds would be one
-# `echo $VAR` away otherwise.
-BASH_ENV_KEYS = ("PATH", "LANG", "LC_ALL", "TZ", "AIRA_BASH_USER")
-# The shell must not be the bot's own account: a command that goes wrong should not be able to
-# touch the secrets, the database or the system. Set the account name here; empty means the
-# process's own account, which is only right on a machine where that account is unprivileged.
-BASH_USER = os.environ.get("AIRA_BASH_USER", "").strip()
-# Secrets live under .aira and in the environment, so the shell may not touch either.
-BASH_DENIED = re.compile(r"\.aira\b|\.aira\.env\b|aira\.env\b|/proc/(?:self|\d+)/environ"
-                         r"|\bprintenv\b|^\s*env\s*$",
-                         re.I | re.M)
-def _bash_refusal(command: str) -> str:
-    """Why this command may not run, or "" when it may."""
-    if BASH_DENIED.search(command):
-        return "คำสั่งนี้แตะไฟล์หรือค่าที่เป็นความลับ (.aira) จึงไม่ได้รับอนุญาต"
-    return ""
-
-
 def active_root() -> Path:
     """The directory tools work in: the task's workspace, or the project itself."""
     name = _ACTIVE_WORKSPACE.get()
@@ -437,63 +402,6 @@ def _pack(path: str, name: str) -> dict:
     log.info("Packed %s files from %s into %s", count, source.name, destination.name)
     return {"file": str(destination.relative_to(ROOT)), "files": count,
             "bytes": destination.stat().st_size}
-
-
-async def _bash(command: str) -> dict:
-    line = str(command or "").strip()
-    if not line:
-        return {"error": "ไม่มีคำสั่ง"}
-    refusal = _bash_refusal(line)
-    if refusal:
-        return {"error": refusal}
-    env = {key: os.environ[key] for key in BASH_ENV_KEYS if key in os.environ}
-    # The shell runs the project's own interpreter and tools first, so "pip install" and
-    # "python" mean the same thing they mean to the bot instead of the system copies.
-    interpreters = [str(Path(sys.executable).parent), "/usr/local/bin", "/usr/bin", "/bin"]
-    env["PATH"] = os.pathsep.join(dict.fromkeys(
-        [*(env.get("PATH", "").split(os.pathsep)), *interpreters]))
-    env["VIRTUAL_ENV"] = str(Path(sys.executable).parent.parent)
-    # HOME belongs to the account the shell runs as, so an install keeps its files there.
-    account = None
-    if BASH_USER:
-        try:
-            account = pwd.getpwnam(BASH_USER)
-        except KeyError:
-            return {"error": f"ไม่พบบัญชีผู้ใช้ {BASH_USER} สำหรับ shell"}
-        env["HOME"] = account.pw_dir
-        env["USER"] = account.pw_name
-        env["LOGNAME"] = account.pw_name
-    else:
-        env["HOME"] = str(Path.home())
-    env["TMPDIR"] = "/tmp"
-    # Own session: a command that times out takes its own children with it and never the
-    # bot's, while something started with setsid keeps running like a real service.
-    process = await asyncio.create_subprocess_shell(
-        line, cwd=str(active_root()), env=env, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT, start_new_session=True,
-        user=account.pw_name if account else None,
-        group=account.pw_gid if account else None)
-    try:
-        output, _ = await asyncio.wait_for(process.communicate(), timeout=BASH_TIMEOUT_SECONDS)
-    except asyncio.TimeoutError:
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        await process.wait()
-        return {"error": f"คำสั่งใช้เวลาเกิน {BASH_TIMEOUT_SECONDS} วินาที"}
-    text = _redact(output.decode("utf-8", errors="replace"))
-    result = {"exit_code": process.returncode,
-              "output": text[-BASH_OUTPUT_CHARS:],
-              "cwd": str(active_root().relative_to(ROOT)),
-              "truncated": len(text) > BASH_OUTPUT_CHARS}
-    if process.returncode < 0:
-        # A negative code means a signal ended the command, which looks exactly like an
-        # empty success otherwise: name it so the next attempt is a different one.
-        name = signal.Signals(-process.returncode).name
-        result["killed_by"] = name
-        result["output"] = (f"คำสั่งจบด้วยสัญญาณ {name}\n" + result["output"]).strip()
-    return result
 
 
 def _service_paths(name: str) -> tuple[Path, Path] | None:
@@ -732,7 +640,7 @@ IMAGE_MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
 
 
 def describe_tool_call(name: str, arguments: dict) -> str:
-    """How a tool call reads in the room: `bash("ls -A")`."""
+    """How a tool call reads in the room: `read_file("aira/pipeline.py")`."""
     if not arguments:
         return f"{name}()"
     key = next((item for item in ("command", "path", "text", "query", "note", "limit")
@@ -745,9 +653,7 @@ def describe_tool_call(name: str, arguments: dict) -> str:
 
 
 def declarations() -> list:
-    """The tools this deployment offers: the shell is not among them in tools mode."""
-    if config.answer_mode == "tools":
-        return [item for item in DECLARATIONS if item.name != "bash"]
+    """The tools this deployment offers. There is no shell among them."""
     return DECLARATIONS
 
 
@@ -768,10 +674,6 @@ async def run_tool(name: str, arguments: dict, session_key: str, character, chan
         return _pack(arguments.get("path", ""), arguments.get("name", ""))
     if name == "send_file":
         return _send_file(arguments.get("path", ""))
-    if name == "bash":
-        if config.answer_mode == "tools":
-            return {"error": "โหมดนี้ไม่ให้รันคำสั่ง ใช้ tool ที่มีเท่านั้น"}
-        return await _bash(arguments.get("command", ""))
     if name == "use_workspace":
         return _use_workspace(arguments.get("name", ""))
     if name == "relationship_update":
