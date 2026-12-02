@@ -8,13 +8,12 @@ import time
 from datetime import datetime, timezone
 
 from .characters import (
-    Character, character_session_key, find_mentioned_characters, load_characters,
-    load_character_prompt, resolve_character_speakers,
+    Character, character_session_key, load_characters, load_character_prompt,
 )
 from .config import config
 from . import gemini
 from .gemini import (
-    generate_character_reply, decide_addressed, decide_speakers, decide_speaker, SPEAKER_THRESHOLD,
+    generate_character_reply,
     thai_timestamp,
     current_time_block, _image_catalog_prompt,
 )
@@ -24,6 +23,7 @@ from .memory import (
 )
 from .store import store, utc_now
 from .token_budget import HISTORY_WINDOW_TOKENS, IMAGE_TOKENS, estimate_tokens
+from .orchestrator import orchestrate_speaker
 
 from . import assistant as assistant
 log = logging.getLogger("aira.pipeline")
@@ -225,44 +225,6 @@ def _conversation_focus(rows: list[dict], names: dict[str, str]) -> str:
     return "ลำดับการคุยล่าสุด: " + " | ".join(exchanges[-4:]) if exchanges else ""
 
 
-async def open_thread(session_key: str) -> str:
-    """What the room left hanging, decided by the model, not by punctuation.
-
-    Which line still owes an answer is a judgement about meaning, so the decision
-    model makes it: the recent lines are offered as options with ``none``, and the
-    chosen line comes back. A character asking another character something is
-    ordinary conversation and comes back as ``none``.
-    """
-    rows = store.get_history(12, session_key)
-    if not rows:
-        return ""
-    marker = int(rows[-1]["id"])
-    cached = _OPEN_THREAD_CACHE.get(session_key)
-    if cached and cached[0] == marker:
-        return cached[1]
-    spoken = [(str(row.get("character_id") or row.get("user_name") or row.get("role")), 
-               " ".join(str(row.get("text") or "").split())[:200])
-              for row in rows[-6:] if str(row.get("text") or "").strip()]
-    if not spoken:
-        return ""
-    transcript = "\n".join(f"{speaker}: {text}" for speaker, text in spoken)
-    try:
-        chosen = await gemini.decide_open_thread(transcript, dict(enumerate(spoken)))
-    except Exception:
-        log.exception("Open-thread decision failed; treating the room as settled")
-        return ""
-    text = ""
-    if chosen.startswith("m") and chosen[1:].isdigit():
-        index = int(chosen[1:]) - 1
-        if 0 <= index < len(spoken):
-            text = spoken[index][1]
-    _OPEN_THREAD_CACHE[session_key] = (marker, text)
-    return text
-
-
-_OPEN_THREAD_CACHE: dict[str, tuple[int, str]] = {}
-
-
 def sample_memory(character_session: str, avoid: str = "", user_id: str | None = None) -> str:
     """A memory this character has of the last person in the room, never another user's private facts.
 
@@ -306,116 +268,19 @@ def idle_candidate_order(session_key: str) -> list[Character]:
 
 
 async def select_characters(message: dict, prepared_media=None, superseded=None) -> list[Character]:
-    """Let each character independently decide whether this is a moment to speak."""
+    """Ask the AI orchestrator to choose the room's first speaker for this message."""
     characters = load_characters()
     if not characters:
         return []
-    current = str(message.get("text") or "(ไม่มีข้อความ)")
-    mentioned = find_mentioned_characters(current, characters)
-    broadcast = bool(BROADCAST_TEXT.search(current)) or len(mentioned) > 1
-    names = {item.id: item.name for item in characters}
-
     history = room_history(str(message["session_key"]))
-    history_lines, unanswered, _last_speaker = _transcript_with_replies(history, names)
-    focus = _conversation_focus(history, names)
-    media_summary = getattr(prepared_media, "summary", "") or message.get("media_summary", "")
-    reply_target = _quote_index(history).get(str(message.get("reply_to_message_id") or ""))
-    roster = ", ".join(f"{item.id} ({item.name})" for item in characters)
-    shared_input = "\n".join([
-        f"ห้องแชท Discord มีคนจริงคุยกับตัวละคร {len(characters)} ตัว: {roster}",
-        "หลักการตัดสิน:",
-        "- ตัวละครที่ถูกเรียกชื่อและถูกพูดด้วยโดยตรงควรตอบ แต่การถูกกล่าวถึงเฉย ๆ ไม่ได้แปลว่าต้องตอบ",
-        "- ถ้าผู้ใช้พูดกับทั้งห้อง ทุกตัวละครมีสิทธิ์ร่วมวง แต่ไม่จำเป็นต้องตอบพร้อมกันทุกคน",
-        "- ถ้ามีตัวละครอื่นตอบไปแล้ว ให้พิจารณาว่าตัวเองมีอะไรเพิ่มจริงหรือไม่",
-        "- ข้อความสั้น อีโมจิ เสียงหัวเราะ หรือข้อความที่บทสนทนาจบในตัวเอง สามารถไม่มีใครตอบได้",
-        "- อย่าตอบเพียงเพราะห้องเงียบหรือเพราะยังไม่มีใครตอบ",
-        "- เลือกพูดเมื่อมีความสนใจ ความเห็น คำถาม ความรู้สึก หรือความสัมพันธ์ส่วนตัวที่ทำให้การพูดเป็นธรรมชาติ",
-        "- ถ้าไม่มีเหตุผลให้พูด ให้เลือกไม่ตอบอย่างชัดเจน",
-        "ประวัติห้อง (ล่าสุดอยู่ท้าย):",
-        "\n".join(history_lines) or "(ยังไม่มีประวัติ)",
-        focus,
-        f"ไฟล์แนบ: {media_summary}" if media_summary else "",
-        ("ข้อความล่าสุดเป็นการตอบกลับข้อความของ " + _row_label(reply_target, names)
-         + " — ใช้บริบทนี้ประกอบการตัดสินว่าควรเข้าร่วมบทสนทนาหรือไม่") if reply_target else "",
-        ("ชื่อที่ตัวจับชื่อพบในข้อความนี้ (เป็นเพียงเบาะแส ไม่ใช่คำสั่งให้ตอบ): "
-         + ", ".join(item.id for item in mentioned)) if mentioned else "",
-        f"จำนวนข้อความท้ายห้องที่ยังไม่มีตัวละครตอบ: {unanswered}",
-        "",
-        f"ข้อความล่าสุดจากผู้ใช้: {current}",
-    ]).strip()
-    questions = {
-        item.id: (
-            f"ถ้าคุณเป็น {item.name} ({item.id}) ในห้องนี้ คุณอยากพูดตอบข้อความล่าสุดหรือไม่ "
-            "ให้คะแนนสูงเมื่อข้อความพูดกับคุณโดยตรง หรือคุณมีเรื่องที่อยากเสริมอย่างเป็นธรรมชาติ "
-            "ให้คะแนนต่ำเมื่อเป็นเพียงการกล่าวถึงคุณ ไม่มีอะไรจะเพิ่ม หรือควรปล่อยให้บทสนทนาดำเนินต่อ"
-        )
-        for item in characters
-    }
-
-    if message.get("is_bot") and not mentioned:
-        log.info("Character selector decision: selected=[] mode=bot")
-        return []
-
-    decided = True
-    try:
-        scores = await decide_speakers(shared_input, questions)
-    except Exception:
-        log.exception("Character participation decision failed; nobody will be forced to answer")
-        scores = {}
-        decided = False
-
-    ranked = [(item, scores.get(item.id, 0.0)) for item in characters]
-    ranked.sort(key=lambda pair: -pair[1])
-    chosen = [item for item, score in ranked if score >= SPEAKER_THRESHOLD]
-    if (decided and not chosen and not message.get("is_bot")
-            and not message.get("character_turn") and not message.get("ambient")):
-        # A person spoke to the room and nobody felt like answering. Silence is right when the
-        # room is talking to itself, but a person who says something to the cast gets a reply:
-        # the one who came closest to wanting to speak answers.
-        chosen = [ranked[0][0]] if ranked else []
-        if chosen:
-            log.info("Nobody passed the threshold (%s); the room answers as %s",
-                     {item.id: round(score, 2) for item, score in ranked}, chosen[0].id)
-    selected = resolve_character_speakers(characters, [], [item.id for item in chosen])
-    log.info("Character selector decision: selected=%s scores=%s mode=%s",
-             [item.id for item in selected],
-             {item.id: round(score, 2) for item, score in ranked},
-             "broadcast" if broadcast else ("bot" if message.get("is_bot") else "normal"))
-    return selected
-
-
-async def decide_next_speaker(speaker: Character, spoken: str, session_key: str) -> Character | None:
-    """Ask the decision model whether another character should answer this line."""
-    characters = load_characters()
-    candidates = [item for item in characters if item.id != speaker.id]
-    if not candidates or not spoken.strip():
-        return None
-    names = {item.id: item.name for item in characters}
-    history = room_history(session_key)
-    lines, _, _ = _transcript_with_replies(history, names)
-    shared_input = "\n".join([
-        f"ห้องแชท Discord มีตัวละคร: {', '.join(f'{item.id} ({item.name})' for item in candidates)}",
-        f"บทสนทนาล่าสุด (ล่าสุดอยู่ท้าย):\n" + ("\n".join(lines) or "(ยังไม่มี)"),
-        f"ประโยคล่าสุดของ {speaker.name}: {spoken}",
-        "หลักการ: ให้ตอบก็ต่อเมื่อประโยคนี้หันไปหาตัวละครคนนั้นจริง (ถาม แซว ท้า ทัก หรือกำลังโต้กันอยู่) "
-        "ถ้าประโยคจบในตัวเองหรือไม่ต้องการคำตอบ ไม่ต้องมีใครตอบ",
-    ])
-    questions = {
-        item.id: f"ตัวละคร {item.name} ควรตอบกลับประโยคของ {speaker.name} ทันทีหรือไม่"
-        for item in candidates
-    }
-    try:
-        scores = await decide_speakers(shared_input, questions)
-    except Exception:
-        log.exception("Continuation decision failed; ending the exchange")
-        return None
-    best = max(candidates, key=lambda item: scores.get(item.id, 0.0))
-    score = scores.get(best.id, 0.0)
-    log.info("Continuation decision: from=%s scores=%s pick=%s score=%.2f",
-             speaker.id, {item.id: round(scores.get(item.id, 0.0), 2) for item in candidates},
-             best.id, score)
-    return best if score >= SPEAKER_THRESHOLD else None
-
+    decision = await orchestrate_speaker(
+        characters, history, mode="human_message", incoming=message,
+        superseded=superseded,
+    )
+    speaker = decision["speaker"]
+    log.info("AI orchestrator initial decision: speaker=%s reason=%s",
+             speaker.id if speaker else "none", decision["reason"][:180])
+    return [speaker] if speaker else []
 
 async def process_character_reply(message: dict, character: Character, prepared_media=None,
                                   input_saved: bool = False, superseded=None,
