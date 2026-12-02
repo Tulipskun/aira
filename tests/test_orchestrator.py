@@ -5,7 +5,7 @@ from aira.orchestrator import ConversationOrchestrator
 
 
 def character(character_id):
-    return SimpleNamespace(id=character_id)
+    return SimpleNamespace(id=character_id, name=character_id.title(), aliases=(character_id.title(),))
 
 
 class ConversationOrchestratorTests(unittest.TestCase):
