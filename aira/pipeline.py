@@ -711,7 +711,8 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
         log.error("Character answer was not readable; nothing is sent: character=%s", character.id)
         raise ValueError("Gemini returned an unreadable character answer; raw output was not sent")
     text = result["reply"]
-    if tools_used and not (character_turn or ambient):
+    if set(tools_used).intersection({"write_file", "edit_file", "unpack", "pack", "curl"}) \
+            and not (character_turn or ambient):
         assistant_pipeline._record_work(base_session, str(message.get("text") or ""),
                                         character, tools_used, store_instance=store)
     if text and (character_turn or ambient) and any(
@@ -756,6 +757,7 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
         "image": _choose_frame(result.get("image", ""), character.id), "rps": result.get("rps"),
         "timestamp": reply_timestamp, "character_turn": character_turn,
         "next_speaker_id": result.get("next_speaker_id", ""),
+        "tools": tools_used,
         "session_key": base_session, "message_row_id": message_row_id,
     }
 
