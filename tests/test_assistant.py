@@ -1,5 +1,6 @@
 import asyncio
 import getpass
+import os
 import tempfile
 import sys
 import unittest
@@ -202,10 +203,11 @@ class ShellAccountTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("no-such-account-here", result["error"])
 
     async def test_the_shell_reports_the_account_it_runs_as(self):
+        # The number, not the name: a container can run a uid that has no passwd entry.
         with patch.object(assistant, "BASH_USER", ""):
-            result = await assistant._bash("id -un")
+            result = await assistant._bash("id -u")
         self.assertEqual(result["exit_code"], 0)
-        self.assertEqual(result["output"].strip(), getpass.getuser())
+        self.assertEqual(result["output"].strip(), str(os.getuid()))
 
 
 class LiveInputTests(unittest.IsolatedAsyncioTestCase):
