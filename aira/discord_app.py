@@ -64,6 +64,8 @@ QUEUE_WORKING = "✅"
 # One colour for everything the bot posts, so a reply, a work log and a notice read
 # as the same product. It says nothing about mood.
 EMBED_COLOR = 0x7C6EE6
+# Bound spontaneous character-to-character conversation so it remains readable.
+MAX_CHARACTER_EXCHANGE_HOPS = 4
 
 def make_embed(description: str, title: str | None = None,
                color: int = EMBED_COLOR) -> discord.Embed:
@@ -735,10 +737,10 @@ class AiraBot(commands.Bot):
         await self._opening_exchange(channel, speaker, response["text"], session_key)
 
     async def _opening_exchange(self, channel, speaker, spoken: str, session_key: str) -> None:
-        """Let characters continue an idle-room conversation as themselves, not as work handoffs."""
+        """Let characters continue an idle-room conversation naturally, with a bounded turn count."""
         previous_character = speaker
         previous_text = spoken
-        for _hop in range(MAX_HANDOFF_HOPS):
+        for _hop in range(MAX_CHARACTER_EXCHANGE_HOPS):
             nxt = await decide_next_speaker(previous_character, previous_text, session_key)
             if nxt is None:
                 return
