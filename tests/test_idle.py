@@ -17,6 +17,12 @@ class IdlePacingTests(unittest.TestCase):
         # Resuming is decided by the room, so there is no resume window left to sample.
         self.assertFalse([name for name in dir(idle) if name.startswith("RESUME")])
 
+    def test_opening_reason_prefers_pending_threads_then_once_daily_greetings(self):
+        self.assertEqual(idle.opening_reason("ยังมีคำถามค้าง", "morning", False), "pending")
+        self.assertEqual(idle.opening_reason("", "morning", False), "day_greeting")
+        self.assertEqual(idle.opening_reason("", "morning", True), "spontaneous")
+        self.assertEqual(idle.opening_reason("", None, True), "spontaneous")
+
     def test_the_day_has_natural_beats(self):
         self.assertEqual(idle.day_anchor(datetime(2026, 2, 1, 8, 0)), "morning")
         self.assertEqual(idle.day_anchor(datetime(2026, 2, 1, 12, 30)), "noon")
