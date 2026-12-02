@@ -37,6 +37,15 @@ MAX_CHAIN_WAIT_SECONDS = 120.0
 IDLE_POLL_SECONDS = 20.0
 
 
+def _orchestrator_history(session_key: str) -> list[dict]:
+    """Use room history for fair rotation; keep orchestration available if history is unavailable."""
+    try:
+        return room_history(session_key)
+    except Exception:
+        log.exception("Could not load room history for conversation orchestration")
+        return []
+
+
 CHARACTER_WEBHOOK_PREFIX = "Aira Character ("
 
 
@@ -745,7 +754,7 @@ class AiraBot(commands.Bot):
         """
         characters = load_characters()
         orchestrator = ConversationOrchestrator(
-            characters, history=room_history(session_key))
+            characters, history=_orchestrator_history(session_key))
         spoken_ids = already_spoken if already_spoken is not None else set()
         spoken_ids.add(speaker.id)
         previous_character = speaker
@@ -891,7 +900,7 @@ class AiraBot(commands.Bot):
 
             selected = await select_characters(incoming, prepared, superseded=superseded)
             orchestrator = ConversationOrchestrator(
-                load_characters(), history=room_history(incoming["session_key"]))
+                load_characters(), history=_orchestrator_history(incoming["session_key"]))
             selected = orchestrator.initial_speakers(
                 selected, human_message=not incoming.get("is_bot", False)
                 and not incoming.get("character_turn", False)
