@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -269,21 +270,35 @@ async def open_thread(session_key: str) -> str:
 _OPEN_THREAD_CACHE: dict[str, tuple[int, str]] = {}
 
 
-def sample_memory(character_session: str, avoid: str = "") -> str:
-    """One of this character's own memories, at random, as material for a new topic.
+def sample_memory(character_session: str, avoid: str = "", user_id: str | None = None) -> str:
+    """A memory this character has of the last person in the room, never another user's private facts.
 
-    Chosen to be unlike what the room is already talking about: a memory that
-    echoes the last lines just continues the old subject under a new label.
+    Group openings have no single user identity. The caller must explicitly supply the
+    last participant; without one, personal memories are not eligible as public material.
     """
-    for table in ("semantic_memories", "episodic_memories"):
-        rows = store.db.execute(
-            f"SELECT text FROM {table} WHERE session_key=? ORDER BY RANDOM() LIMIT 12",
-            (character_session,),
+    if not user_id:
+        return ""
+    semantic = store.db.execute(
+        "SELECT text FROM semantic_memories WHERE session_key=? AND user_id=? "
+        "ORDER BY RANDOM() LIMIT 12", (character_session, str(user_id)),
+    ).fetchall()
+    texts = [row["text"] for row in semantic if row["text"] and not is_boilerplate(row["text"])]
+    if not texts:
+        episodes = store.db.execute(
+            "SELECT text,participants_json FROM episodic_memories WHERE session_key=? "
+            "ORDER BY RANDOM() LIMIT 20", (character_session,),
         ).fetchall()
-        texts = [row["text"] for row in rows if row["text"] and not is_boilerplate(row["text"])]
-        if texts:
-            texts.sort(key=lambda text: overlap_ratio(text, avoid) if avoid else 0.0)
-            return texts[0]
+        for row in episodes:
+            try:
+                participants = json.loads(row["participants_json"] or "[]")
+            except (TypeError, ValueError):
+                participants = []
+            if str(user_id) in {str(value) for value in participants} and row["text"] \
+                    and not is_boilerplate(row["text"]):
+                texts.append(row["text"])
+    if texts:
+        texts.sort(key=lambda text: overlap_ratio(text, avoid) if avoid else 0.0)
+        return texts[0]
     return ""
 
 
@@ -595,9 +610,12 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
     if ambient and message.get("idle_reason") == "spontaneous":
         # A greeting is just a greeting; a spontaneous opening needs real material,
         # so it gets one of the character's own memories to build a topic from.
-        material = sample_memory(character_session_key(base_session, character.id),
-                                 avoid=" ".join(str(row.get("text") or "")
-                                                for row in store.get_history(6, base_session)))
+        material = sample_memory(
+            character_session_key(base_session, character.id),
+            avoid=" ".join(str(row.get("text") or "")
+                           for row in store.get_history(6, base_session)),
+            user_id=str(message.get("memory_user_id") or ""),
+        )
         event = " ".join(str(message.get("idle_event") or "").split())
         if event:
             log.info("Idle opening event: character=%s event=%s", character.id, event[:90])
