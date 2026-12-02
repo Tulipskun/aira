@@ -689,6 +689,9 @@ class AiraBot(commands.Bot):
         everyone = load_characters()
         session_key = group_session_key(str(channel.id))
         history = self._room_transcript(session_key)
+        recent_rows = store.get_history(50, session_key)
+        memory_user_id = next((str(row.get("user_id")) for row in reversed(recent_rows)
+                               if row.get("role") == "user" and row.get("user_id")), "")
         pending_thread = await open_thread(session_key)
         now = datetime.now(ZoneInfo(config.timezone))
         anchor = day_anchor(now)
@@ -729,7 +732,7 @@ class AiraBot(commands.Bot):
             "timestamp": utc_now(), "session_key": session_key, "speakers": [],
             "character_turn": True, "ambient": True, "opening": True, "channel": channel,
             "idle_minutes": quiet_minutes, "idle_reason": reason, "open_thread": pending_thread,
-            "part_of_day": part_of_day(now),
+            "memory_user_id": memory_user_id, "part_of_day": part_of_day(now),
             "idle_anchor": anchor if reason == "day_greeting" else "",
         }
         try:
