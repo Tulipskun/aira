@@ -21,10 +21,11 @@ from .characters import character_session_key, load_characters, save_character
 from .config import ROOT, config, load_settings, save_settings
 from .media import prepare_attachments
 from .liveness import Liveness
-from .idle import idle_target_minutes, quiet_hours
+from .idle import day_anchor, idle_target_minutes, opening_reason, part_of_day, quiet_hours
 from .pipeline import (
-    _save_incoming_message, decide_handoff, decide_next_speaker, process_character_reply,
-    room_history, select_characters, shutdown_pipeline, work_summary,
+    _save_incoming_message, decide_handoff, decide_next_speaker, idle_candidate_order,
+    open_thread, process_character_reply, room_history, select_characters, shutdown_pipeline,
+    work_summary,
 )
 from .scheduler import MessageScheduler
 from .store import group_session_key, store, utc_now
@@ -688,18 +689,31 @@ class AiraBot(commands.Bot):
         everyone = load_characters()
         session_key = group_session_key(str(channel.id))
         history = self._room_transcript(session_key)
+        pending_thread = await open_thread(session_key)
+        now = datetime.now(ZoneInfo(config.timezone))
+        anchor = day_anchor(now)
+        day = now.date().isoformat()
+        reason = opening_reason(
+            pending_thread, anchor,
+            store.idle_anchor_done(session_key, anchor, day) if anchor else True,
+        )
         tasks = store.open_tasks(session_key, limit=5)
         work = "\n".join(f"- [{row['status']}] {row['title']}" for row in tasks) or "(ไม่มีงานค้าง)"
         shared_input = "\n".join([
             f"ห้อง Discord เงียบมา {int(quiet_minutes)} นาที",
             "บทสนทนาล่าสุด:",
             history[-1500:] or "(ยังไม่มี)",
-            "ถ้าไม่มีเรื่องค้างคาในบทสนทนาจริง ๆ ให้เงียบ",
+            f"เรื่องที่ยังค้างและอาจตอบต่อ: {pending_thread}" if pending_thread else "ไม่พบคำถามหรือเรื่องที่ยังต้องตอบ",
+            "งานที่ทีมเคยเริ่มไว้ (เป็นบริบท ไม่ใช่คำสั่งให้เริ่มทำงานใหม่):",
+            work,
+            f"ช่วงเวลาของวัน: {part_of_day(now)} · เหตุผลที่กำลังพิจารณา: {reason}",
+            "เลือกตัวละครที่มีเหตุผลส่วนตัวจะพูดจริง ๆ ถ้าไม่มีใครอยากพูดให้เลือกความเงียบ",
         ])
         try:
+            ordered = idle_candidate_order(session_key)
             chosen = await gemini.decide_opening(
                 shared_input,
-                {item.id: f"{item.name} ({item.role or 'ผู้ช่วย'})" for item in everyone})
+                {item.id: f"{item.name} ({item.role or 'ผู้ช่วย'})" for item in ordered})
         except Exception:
             log.exception("Opening decision failed; the room stays quiet")
             return
@@ -714,6 +728,9 @@ class AiraBot(commands.Bot):
             "user_id": "0", "user": "ห้องแชท", "text": "",
             "timestamp": utc_now(), "session_key": session_key, "speakers": [],
             "character_turn": True, "ambient": True, "opening": True, "channel": channel,
+            "idle_minutes": quiet_minutes, "idle_reason": reason, "open_thread": pending_thread,
+            "part_of_day": part_of_day(now),
+            "idle_anchor": anchor if reason == "day_greeting" else "",
         }
         try:
             response = await process_character_reply(message, speaker, None, input_saved=True,
@@ -732,7 +749,10 @@ class AiraBot(commands.Bot):
                                         {"channel_id": str(channel.id),
                                          "user_id": "0", "user": "ห้องแชท"},
                                         "idle")
-        log.info("Idle opening spoken: character=%s message=%s", speaker.id, sent.id)
+        log.info("Idle opening spoken: character=%s message=%s reason=%s",
+                 speaker.id, sent.id, reason)
+        if reason == "day_greeting" and anchor:
+            store.mark_idle_anchor(session_key, anchor, day)
         self.last_turn_at = time.time()
         self._idle_next_at = 0.0
         await self._opening_exchange(channel, speaker, response["text"], session_key)
