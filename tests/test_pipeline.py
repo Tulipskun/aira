@@ -47,37 +47,47 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
 
 
 
-    async def test_a_directly_addressed_character_is_selected_from_independent_scores(self):
-        scores = {"gemini-chan": 0.1, "isla": 0.92, "origami": 0.08}
-        with patch.object(pipeline, "decide_speakers", new=AsyncMock(return_value=scores)):
+    async def test_the_orchestrator_selects_one_character_for_a_human_message(self):
+        with patch.object(pipeline, "orchestrate_speaker", new=AsyncMock(
+                return_value={"speaker": team()[1], "reason": "directly addressed",
+                              "resume_context": ""})) as orchestrator:
             selected = await pipeline.select_characters({
                 "text": "Isla ช่วยดูรูปนี้หน่อย", "session_key": "group:direct",
                 "user_id": "1", "user": "Alice",
             })
         self.assertEqual([item.id for item in selected], ["isla"])
+        self.assertEqual(orchestrator.await_args.kwargs["mode"], "human_message")
 
-    async def test_a_room_message_can_have_more_than_one_natural_reply(self):
-        scores = {"gemini-chan": 0.84, "isla": 0.79, "origami": 0.12}
-        with patch.object(pipeline, "decide_speakers", new=AsyncMock(return_value=scores)):
+    async def test_the_orchestrator_alone_can_choose_no_speaker(self):
+        with patch.object(pipeline, "orchestrate_speaker", new=AsyncMock(
+                return_value={"speaker": None, "reason": "ไม่มีใครควรตอบ",
+                              "resume_context": ""})) as orchestrator:
             selected = await pipeline.select_characters({
-                "text": "ทุกคนคิดยังไงกับเรื่องนี้", "session_key": "group:all",
+                "text": "สวัสดี", "session_key": "group:silence",
                 "user_id": "1", "user": "Alice",
             })
-        self.assertEqual({item.id for item in selected}, {"gemini-chan", "isla"})
+        self.assertEqual(selected, [])
+        orchestrator.assert_awaited_once()
 
-    async def test_a_failed_participation_decision_does_not_force_a_fallback_character(self):
-        with patch.object(pipeline, "decide_speakers", new=AsyncMock(side_effect=RuntimeError("offline"))):
+    async def test_orchestrator_failure_does_not_trigger_a_local_fallback(self):
+        with patch.object(pipeline, "orchestrate_speaker",
+                          new=AsyncMock(side_effect=RuntimeError("offline"))):
+            with self.assertRaisesRegex(RuntimeError, "offline"):
+                await pipeline.select_characters({
+                    "text": "สวัสดี", "session_key": "group:offline",
+                    "user_id": "1", "user": "Alice",
+                })
+
+    async def test_bot_messages_are_also_submitted_to_the_orchestrator(self):
+        with patch.object(pipeline, "orchestrate_speaker", new=AsyncMock(
+                return_value={"speaker": None, "reason": "ข้อความจากบอทไม่ต้องตอบ",
+                              "resume_context": ""})) as orchestrator:
             selected = await pipeline.select_characters({
-                "text": "สวัสดี", "session_key": "group:offline", "user_id": "1", "user": "Alice",
+                "text": "มีใครอยู่ไหม", "session_key": "group:1",
+                "user_id": "bot", "user": "Bot", "is_bot": True,
             })
         self.assertEqual(selected, [])
-
-    async def test_another_bots_message_is_not_answered(self):
-        selected = await pipeline.select_characters({
-            "text": "มีใครอยู่ไหม", "session_key": "group:1", "user_id": "bot", "user": "Bot",
-            "is_bot": True,
-        })
-        self.assertEqual(selected, [])
+        self.assertTrue(orchestrator.await_args.kwargs["incoming"]["is_bot"])
 
 
 
