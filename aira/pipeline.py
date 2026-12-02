@@ -210,11 +210,15 @@ async def select_characters(message: dict, prepared_media=None, superseded=None)
     characters = load_characters()
     if not characters:
         return []
+    if superseded is not None and superseded():
+        return []
     history = room_history(str(message["session_key"]))
     decision = await orchestrate_speaker(
         characters, history, mode="human_message", incoming=message,
         superseded=superseded,
     )
+    if superseded is not None and superseded():
+        return []
     speaker = decision["speaker"]
     log.info("AI orchestrator initial decision: speaker=%s reason=%s",
              speaker.id if speaker else "none", decision["reason"][:180])
