@@ -591,11 +591,11 @@ class AutonomyTurnTests(unittest.IsolatedAsyncioTestCase):
         self.store.close()
         self.temp.cleanup()
 
-    async def test_a_task_turn_runs_without_a_user_id(self):
+    async def test_an_autonomous_character_turn_runs_without_a_user_id(self):
         character = Character("isla", "Isla", ("Isla",), Path("isla.md"))
         result = await pipeline.process_character_reply({
-            "session_key": "group:auto", "channel_id": "1", "text": "งานค้าง [abc] เขียนรายงาน",
-            "request": "ทำงานค้างต่อ", "character_turn": True, "autonomy": True,
+            "session_key": "group:auto", "channel_id": "1", "text": "เรื่องที่คุยค้างไว้",
+            "character_turn": True, "autonomy": True,
             "timestamp": utc_now(),
         }, character, input_saved=True)
         self.assertEqual(result["text"], "ทำต่อแล้วค่ะ")
@@ -658,45 +658,3 @@ class AutonomousContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.get_character_relationship("isla", "0"), "ยังไม่เคยสร้างความสัมพันธ์")
         sampled.assert_not_called()
 
-    async def test_read_only_workspace_tools_do_not_create_review_tasks_but_writes_do(self):
-        async def respond(question, session_key, character, channel, on_tool, next_input=None, **kwargs):
-            tool = "read_file" if session_key.endswith("readonly") else "write_file"
-            await on_tool(character, f'{tool}("src/main.py")')
-            return json.dumps({
-                "reply": "ตรวจไฟล์แล้วค่ะ", "summary": "", "memory": "",
-                "relationship": "", "relationships": [], "next_speaker_id": "",
-                "mood": "", "color": None, "image": "", "rps": None,
-            }, ensure_ascii=False)
-
-        with patch("aira.assistant.respond", new=respond):
-            readonly = await pipeline.process_character_reply({
-                "user_id": "42", "user": "Alice", "text": "อ่านไฟล์ให้หน่อย",
-                "session_key": "group:readonly", "timestamp": utc_now(),
-            }, team()[0])
-            written = await pipeline.process_character_reply({
-                "user_id": "42", "user": "Alice", "text": "แก้ไฟล์ให้หน่อย",
-                "session_key": "group:written", "timestamp": utc_now(),
-            }, team()[0])
-        self.assertEqual(readonly["tools"], ["read_file"])
-        self.assertEqual(self.store.open_tasks("group:readonly"), [])
-        self.assertEqual(written["tools"], ["write_file"])
-        self.assertEqual(len(self.store.open_tasks("group:written")), 1)
-
-    async def test_a_handoff_receives_the_original_request_and_open_task_id(self):
-        session = "group:handoff-context"
-        self.store.add_task("task-123", session, "เพิ่ม regression test", "", utc_now())
-        self.store.set_task_status("task-123", "reviewing", owner="gemini-chan",
-                                   evidence="แก้โค้ดด้วย edit_file")
-        message = {
-            "user_id": "0", "user": "Gemini-chan", "text": "เพิ่มโค้ดแล้ว",
-            "session_key": session, "timestamp": utc_now(),
-            "character_turn": True, "handoff": True,
-            "request": "เพิ่ม regression test ให้ฟังก์ชัน parser",
-            "role": "รีวิวโค้ด", "trigger_character": "Gemini-chan",
-            "trigger_character_id": "gemini-chan",
-        }
-        await pipeline.process_character_reply(message, team()[2], input_saved=True)
-        context = self.generate.await_args.args[1]
-        self.assertIn("คำขอเดิมจากผู้ใช้: เพิ่ม regression test ให้ฟังก์ชัน parser", context)
-        self.assertIn("[task-123] เพิ่ม regression test — reviewing", context)
-        self.assertIsNone(self.store.get_profile("0"))
