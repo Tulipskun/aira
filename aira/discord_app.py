@@ -917,11 +917,11 @@ class AiraBot(commands.Bot):
             outputs = []
             failed = []
             for character in selected:
+                turn = CharacterTurn(channel, character, self._character_webhook)
                 try:
                     log.info("Generating character reply: message=%s character=%s", batch_id, character.id)
                     # Each selected character gets one initial reply; directed follow-ups run
                     # afterward as a separate, bounded conversation.
-                    turn = CharacterTurn(channel, character, self._character_webhook)
                     await turn.start()
                     response = await process_character_reply(
                         incoming, character, prepared, input_saved=True,
@@ -939,6 +939,7 @@ class AiraBot(commands.Bot):
                              batch_id, character.id, len(response["text"]))
                 except Exception:
                     failed.append(character.name)
+                    await turn.discard()
                     log.exception("Character %s failed for %s", character.id, last["user_id"])
 
             if failed and not outputs and len(failed) == len(selected):

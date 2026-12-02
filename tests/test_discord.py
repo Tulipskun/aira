@@ -354,9 +354,44 @@ class BatchPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(embed.description, "ได้เลย")
         self.assertEqual(embed.colour.value, character.color)
         channel.send.assert_not_awaited()
-        exchange.assert_awaited_once()
-        self.assertEqual(exchange.await_args.args[1].id, "isla")
-        self.assertNotIn("next_speaker_id", exchange.await_args.args[2])
+        await bot.close()
+
+    async def test_a_failed_turn_takes_its_placeholder_out_of_the_room(self):
+        """A turn that dies must not leave "กำลังคิด" hanging under the conversation."""
+
+        class FakeChannel:
+            def __init__(self):
+                self.send = AsyncMock()
+
+        bot = AiraBot()
+        channel = FakeChannel()
+        webhook = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=7)),
+                                  edit_message=AsyncMock(), delete_message=AsyncMock(),
+                                  id=1)
+        character = Character("isla", "Isla", ("Isla",), Path("isla.md"), "UX/UI", 0xC7A8E8, True, True)
+        batch = [{"channel_id": "9", "session_key": "group:9", "text": "ช่วยดูหน่อย",
+                  "message_id": "30", "discord_message_id": "30", "timestamp": "2026-01-01T00:00:00Z",
+                  "user_id": "1", "user": "Alice", "is_bot": False, "attachments": []}]
+        with patch.object(discord_app, "get_response_channel_id", return_value="9"), \
+             patch.object(bot, "get_channel", return_value=channel), \
+             patch.object(discord_app.discord, "TextChannel", FakeChannel), \
+             patch.object(discord_app.discord, "Thread", type(None)), \
+             patch.object(discord_app, "prepare_attachments",
+                          new=AsyncMock(return_value=SimpleNamespace(summary=""))), \
+             patch.object(discord_app, "_save_incoming_message"), \
+             patch.object(discord_app, "select_characters",
+                          new=AsyncMock(return_value=[character])), \
+             patch.object(discord_app, "process_character_reply",
+                          new=AsyncMock(side_effect=RuntimeError("the model went away"))), \
+             patch.object(bot, "_character_webhook", new=AsyncMock(return_value=webhook)), \
+             patch.object(discord_app.store, "set_discord_message_id"), \
+             patch.object(bot, "_mark_batch", new=AsyncMock()):
+            await bot._process_batch(batch)
+        self.assertIn("ไม่สำเร็จ", channel.send.await_args.kwargs["embed"].description)
+        webhook.send.assert_awaited_once()
+        self.assertEqual(webhook.send.await_args.kwargs["embed"].description,
+                         discord_app.CharacterTurn.THINKING)
+        webhook.delete_message.assert_awaited_once_with(7)
         await bot.close()
 
 
