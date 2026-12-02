@@ -469,12 +469,20 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
             if reason == "day_greeting":
                 context_lines.append(f"สถานะ: ยังไม่มีใครทักทายกันในช่วง{part}นี้เลย")
         who = str(message.get("user") or "")
-        context_lines.append(
-            f"ห้องเงียบมา {ambient_minutes:.0f} นาทีแล้ว ไม่มีใครพิมพ์ต่อ"
-            + (f" คนสุดท้ายที่คุยด้วยคือ {who}" if who else "")
-            + " คุณกำลังเป็นคนเริ่มบทสนทนาเองตามธรรมชาติ จะทัก ชวนคุยต่อจากเรื่องเดิม "
-              "แซวคนที่คุยค้างไว้ หรือเล่าเรื่องเล็ก ๆ ก็ได้ และถ้าไม่มีอะไรอยากพูดจริง ๆ ให้ reply เป็นสตริงว่าง"
-        )
+        if pending:
+            context_lines.append(
+                f"ห้องเงียบมา {ambient_minutes:.0f} นาทีแล้ว ไม่มีใครพิมพ์ต่อ"
+                + (f" คนสุดท้ายที่คุยด้วยคือ {who}" if who else "")
+                + " มีเรื่องที่ค้างอยู่จริง คุณอาจตอบต่อจากเรื่องนั้นถ้ายังอยากพูด "
+                  "ไม่จำเป็นต้องเปลี่ยนเป็นหัวข้อใหม่ และถ้าไม่อยากตอบให้ reply เป็นสตริงว่าง"
+            )
+        else:
+            context_lines.append(
+                f"ห้องเงียบมา {ambient_minutes:.0f} นาทีแล้ว ไม่มีใครพิมพ์ต่อ"
+                + (f" คนสุดท้ายที่คุยด้วยคือ {who}" if who else "")
+                + " คุณกำลังเริ่มบทสนทนาเองตามธรรมชาติ จะทัก ชวนคุย หรือเล่าเรื่องจากความทรงจำของคุณก็ได้ "
+                  "อย่าประดิษฐ์เหตุการณ์ว่ามีอะไรเกิดขึ้น และถ้าไม่มีอะไรอยากพูดจริง ๆ ให้ reply เป็นสตริงว่าง"
+            )
     elif character_turn:
         # Another character speaks to you the same way a user would: it is the
         # message you are answering, with its own identity attached.
@@ -486,6 +494,25 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
             "ตอบในฐานะตัวคุณเองเหมือนคุยกับคนในห้องเดียวกัน ให้ตอบต่อเมื่อมีสิ่งที่อยากพูดจริง ๆ "
             "ไม่จำเป็นต้องยืดบทสนทนา และสามารถเลือกจบได้",
         ])
+        if message.get("handoff"):
+            request = " ".join(str(message.get("request") or "").split())
+            context_lines.extend([
+                f"กำลังรับช่วงงานในบทบาท: {message.get('role') or character.role or 'ผู้ช่วย'}",
+                f"คำขอเดิมจากผู้ใช้: {request or '(ไม่มีคำขอเดิม)'}",
+            ])
+            tasks = store.open_tasks(base_session, limit=8)
+            if tasks:
+                context_lines.append("งานที่ทีมกำลังติดตาม (ต้องตรวจสถานะจริงก่อนสรุป):")
+                context_lines.extend(
+                    f"- [{task['id']}] {task['title']} — {task['status']} · "
+                    f"หลักฐานล่าสุด: {str(task.get('evidence') or 'ยังไม่มี')[:240]}"
+                    for task in tasks
+                )
+            context_lines.append(
+                "ตรวจงานจากไฟล์และหลักฐานจริงก่อน ถ้าทำต่อให้ใช้ update_task เปลี่ยนเป็น running; "
+                "ถ้าตรวจครบแล้วให้ completed พร้อมหลักฐาน; ถ้าติดปัญหาให้ blocked พร้อมเหตุผล "
+                "ห้ามปิดงานเพียงเพราะอ่านคำตอบของเพื่อนแล้วดูเหมือนเสร็จ"
+            )
     else:
         # Which message this one answers belongs with the message itself, otherwise the reply
         # arrow the room shows is invisible to the model.
@@ -664,7 +691,7 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
     text = result["reply"]
     if tools_used and not (character_turn or ambient):
         assistant_pipeline._record_work(base_session, str(message.get("text") or ""),
-                                        character, tools_used)
+                                        character, tools_used, store_instance=store)
     if text and (character_turn or ambient) and any(
             overlap_ratio(text, line) >= 0.6 for line in own_recent):
         log.info("Character repeated its own recent line and stays silent: character=%s", character.id)
@@ -677,8 +704,8 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
             "model", text, reply_timestamp, base_session, None, character.name, None,
             result.get("summary") or None, character.id, reply_to_message_id=trigger_message_id,
         )
-    if result.get("relationship"):
-        if character_turn and not ambient:
+    if result.get("relationship") and not ambient:
+        if character_turn:
             target_id = str(message.get("trigger_character_id") or "")
             if target_id and target_id != character.id:
                 store.save_character_pair_relationship(character.id, target_id, result["relationship"])
