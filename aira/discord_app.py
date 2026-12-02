@@ -23,9 +23,8 @@ from .media import prepare_attachments
 from .liveness import Liveness
 from .idle import day_anchor, idle_target_minutes, opening_reason, part_of_day, quiet_hours
 from .pipeline import (
-    _save_incoming_message, decide_handoff, decide_next_speaker, idle_candidate_order,
+    _save_incoming_message, decide_next_speaker, idle_candidate_order,
     open_thread, process_character_reply, room_history, select_characters, shutdown_pipeline,
-    work_summary,
 )
 from .scheduler import MessageScheduler
 from .store import group_session_key, store, utc_now
@@ -65,11 +64,6 @@ QUEUE_WORKING = "✅"
 # One colour for everything the bot posts, so a reply, a work log and a notice read
 # as the same product. It says nothing about mood.
 EMBED_COLOR = 0x7C6EE6
-# A chain of handoffs stops here; who answers next is the model's call, not a rule.
-MAX_HANDOFF_HOPS = 4
-# The team keeps working on an open task while each step changes something. Two steps
-# without progress end the batch and leave the task waiting for a person.
-
 
 def make_embed(description: str, title: str | None = None,
                color: int = EMBED_COLOR) -> discord.Embed:
@@ -377,7 +371,6 @@ class AiraBot(commands.Bot):
         self.owner_id = int(config.owner_id) if config.owner_id.isdigit() else None
         self.scheduler = MessageScheduler(self._flush, debounce_ms=320, max_wait_ms=1500)
         self.tree.add_command(app_commands.Command(name="aira", description="เปิดแผงควบคุมผู้ดูแล Aira", callback=self.open_admin_panel))
-        self.tree.add_command(app_commands.Command(name="task", description="ดูงานที่ทีมกำลังทำและสถานะล่าสุด", callback=self.show_tasks))
         self.in_flight = 0
         self.idle_task: asyncio.Task | None = None
         self.last_turn_at = time.time()
@@ -396,21 +389,6 @@ class AiraBot(commands.Bot):
 
     def is_owner(self, user_id: int) -> bool:
         return self.owner_id is not None and user_id == self.owner_id
-
-    async def show_tasks(self, interaction: discord.Interaction):
-        """Anyone in the room can see what the team is working on."""
-        session_key = group_session_key(str(interaction.channel_id))
-        tasks = store.open_tasks(session_key)
-        if not tasks:
-            await interaction.response.send_message(
-                embed=make_embed("ยังไม่มีงานค้างในห้องนี้"), ephemeral=False)
-            return
-        lines = [f"`{item['id']}` **{item['title']}** — {item['status']}"
-                 + (f" · {item['owner_character']}" if item.get("owner_character") else "")
-                 + (f" · priority {item['priority']}" if item.get("priority") else "")
-                 for item in tasks]
-        await interaction.response.send_message(
-            embed=make_embed("\n".join(lines), title="งานของทีม"), ephemeral=False)
 
     async def open_admin_panel(self, interaction: discord.Interaction):
         if not self.is_owner(interaction.user.id):
@@ -700,15 +678,11 @@ class AiraBot(commands.Bot):
             pending_thread, anchor,
             store.idle_anchor_done(session_key, anchor, day) if anchor else True,
         )
-        tasks = store.open_tasks(session_key, limit=5)
-        work = "\n".join(f"- [{row['status']}] {row['title']}" for row in tasks) or "(ไม่มีงานค้าง)"
         shared_input = "\n".join([
             f"ห้อง Discord เงียบมา {int(quiet_minutes)} นาที",
             "บทสนทนาล่าสุด:",
             history[-1500:] or "(ยังไม่มี)",
             f"เรื่องที่ยังค้างและอาจตอบต่อ: {pending_thread}" if pending_thread else "ไม่พบคำถามหรือเรื่องที่ยังต้องตอบ",
-            "งานที่ทีมเคยเริ่มไว้ (เป็นบริบท ไม่ใช่คำสั่งให้เริ่มทำงานใหม่):",
-            work,
             f"ช่วงเวลาของวัน: {part_of_day(now)} · เหตุผลที่กำลังพิจารณา: {reason}",
             "เลือกตัวละครที่มีเหตุผลส่วนตัวจะพูดจริง ๆ ถ้าไม่มีใครอยากพูดให้เลือกความเงียบ",
         ])
@@ -911,51 +885,6 @@ class AiraBot(commands.Bot):
                 except Exception:
                     failed.append(character.name)
                     log.exception("Character %s failed for %s", character.id, last["user_id"])
-
-            # The team passes the work on by itself: each answer may open a turn for
-            # another assistant, and the chain ends when the decision model says so.
-            if outputs:
-                spoken = [{"character": item["character"], "text": item["text"],
-                           "tools": item.get("tools") or []} for item in outputs]
-                for _hop in range(MAX_HANDOFF_HOPS):
-                    previous = spoken[-1]
-                    team = load_characters()
-                    nxt = await decide_handoff(incoming["text"], spoken, team,
-                                               work_summary(incoming["session_key"]))
-                    if nxt is None:
-                        break
-                    log.info("Handoff: from=%s to=%s hop=%s", previous["character"].id, nxt.id,
-                             _hop + 1)
-                    handoff_turn = {
-                        **incoming,
-                        "text": previous["text"],
-                        "request": incoming["text"],
-                        "speaker": previous["character"].name,
-                        "role": nxt.role,
-                        "handoff": True,
-                        "character_turn": True,
-                        "timestamp": utc_now(),
-                        "discord_message_id": previous.get("discord_message_id"),
-                    }
-                    card = CharacterTurn(channel, nxt, self._character_webhook)
-                    await card.start()
-                    try:
-                        response = await process_character_reply(
-                            handoff_turn, nxt, prepared, input_saved=True,
-                            superseded=superseded, on_tool=card.note,
-                            next_input=lambda: self._fresh_input(incoming["channel_id"]))
-                    except Exception:
-                        log.exception("Handoff turn failed: character=%s", nxt.id)
-                        break
-                    if not response["text"]:
-                        await card.discard()
-                        log.info("Handoff stayed silent: character=%s", nxt.id)
-                        break
-                    response["character"] = nxt
-                    sent = await self._deliver_turn(channel, nxt, card, response, last, batch_id)
-                    spoken.append({"character": nxt, "text": response["text"],
-                                   "tools": response.get("tools") or [],
-                                   "discord_message_id": str(sent.id)})
 
             if failed and not outputs and len(failed) == len(selected):
                 raise RuntimeError("All selected characters failed: " + ", ".join(failed))
