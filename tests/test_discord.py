@@ -341,7 +341,6 @@ class BatchPipelineTests(unittest.IsolatedAsyncioTestCase):
                           new=AsyncMock(return_value=[character])), \
              patch.object(discord_app, "process_character_reply",
                           new=AsyncMock(return_value={"character": character, "text": "ได้เลย",
-                                                      "next_speaker_id": "rem",
                                                       "message_row_id": None})), \
              patch.object(bot, "_continue_character_exchange", new=AsyncMock()) as exchange, \
              patch.object(bot, "_character_webhook", new=AsyncMock(return_value=webhook)), \
@@ -357,66 +356,102 @@ class BatchPipelineTests(unittest.IsolatedAsyncioTestCase):
         channel.send.assert_not_awaited()
         exchange.assert_awaited_once()
         self.assertEqual(exchange.await_args.args[1].id, "isla")
-        self.assertEqual(exchange.await_args.args[2]["next_speaker_id"], "rem")
+        self.assertNotIn("next_speaker_id", exchange.await_args.args[2])
         await bot.close()
 
 
 class CharacterExchangeTests(unittest.IsolatedAsyncioTestCase):
-    """Characters only continue a conversation when the previous reply invites them."""
+    """The AI orchestrator controls every continuation, without a fixed turn ceiling."""
 
-    async def test_a_character_can_direct_the_next_turn_without_an_extra_selector_call(self):
+    async def test_orchestrator_controls_more_than_four_consecutive_turns(self):
         bot = AiraBot()
         channel = MagicMock(spec=discord.TextChannel)
-        isla = Character("isla", "Isla", ("Isla",), Path("isla.md"))
-        rem = Character("rem", "Rem", ("Rem",), Path("rem.md"))
-        origami = Character("origami", "Origami", ("Origami",), Path("origami.md"))
-        responses = [
-            {"text": "จริงเหรอคะ", "next_speaker_id": "origami"},
-            {"text": "ฉันคิดว่าใช่นะ", "next_speaker_id": ""},
+        cast = [
+            Character(value, value.title(), (value.title(),), Path(f"{value}.md"))
+            for value in ("isla", "rem", "origami", "bocchi", "nova", "hitori", "gemini-chan")
         ]
+        decisions = [
+            {"speaker": item, "reason": "ยังมีประเด็นให้ตอบ", "resume_context": ""}
+            for item in cast[1:]
+        ] + [{"speaker": None, "reason": "บทสนทนาจบแล้ว", "resume_context": ""}]
+
         class FakeTurn:
             def __init__(self, *_args, **_kwargs): pass
             async def start(self): pass
             async def note(self, *_args, **_kwargs): pass
             async def discard(self): pass
+
         async def generate(*_args, **_kwargs):
-            return responses.pop(0)
-        with patch.object(discord_app, "load_characters", return_value=[isla, rem, origami]), \
+            return {"text": "บทพูดใหม่"}
+
+        with patch.object(discord_app, "load_characters", return_value=cast), \
+             patch.object(discord_app, "_orchestrator_history", return_value=[]), \
+             patch.object(discord_app, "orchestrate_speaker",
+                          new=AsyncMock(side_effect=decisions)) as orchestrate, \
              patch.object(discord_app, "CharacterTurn", FakeTurn), \
-             patch.object(discord_app, "process_character_reply", new=AsyncMock(side_effect=generate)) as process, \
+             patch.object(discord_app, "process_character_reply",
+                          new=AsyncMock(side_effect=generate)) as process, \
              patch.object(bot, "_deliver_turn", new=AsyncMock()) as deliver:
-            spoken = await bot._continue_character_exchange(
-                channel, rem, {"text": "เธอคิดยังไง", "next_speaker_id": "origami"},
-                "group:9", already_spoken={"rem", "isla"}, batch_id="m1")
-        self.assertEqual(spoken, {"rem", "isla", "origami"})
-        process.assert_called_once()
-        self.assertEqual(process.await_args.args[1].id, "origami")
-        deliver.assert_awaited_once()
+            result = await bot._continue_character_exchange(
+                channel, cast[0], {"text": "ข้อความเริ่มต้น"}, "group:9", batch_id="m1")
+
+        self.assertIsNone(result)
+        self.assertEqual(orchestrate.await_count, 7)
+        self.assertEqual(process.await_count, 6)
+        self.assertEqual(deliver.await_count, 6)
+        self.assertEqual(
+            [call.kwargs["previous_speaker_id"] for call in orchestrate.await_args_list],
+            [item.id for item in cast],
+        )
         await bot.close()
 
-    async def test_a_character_exchange_stops_on_a_repeat_or_missing_invitation(self):
+    async def test_orchestrator_can_end_a_conversation_without_character_handoff_fields(self):
         bot = AiraBot()
         channel = MagicMock(spec=discord.TextChannel)
         isla = Character("isla", "Isla", ("Isla",), Path("isla.md"))
-        rem = Character("rem", "Rem", ("Rem",), Path("rem.md"))
-        with patch.object(discord_app, "load_characters", return_value=[isla, rem]), \
+        with patch.object(discord_app, "load_characters", return_value=[isla]), \
+             patch.object(discord_app, "_orchestrator_history", return_value=[]), \
+             patch.object(discord_app, "orchestrate_speaker", new=AsyncMock(
+                 return_value={"speaker": None, "reason": "ไม่มีอะไรต้องพูดต่อ",
+                               "resume_context": ""})) as orchestrate, \
              patch.object(discord_app, "process_character_reply", new=AsyncMock()) as process:
-            spoken = await bot._continue_character_exchange(
-                channel, isla, {"text": "จบแล้ว", "next_speaker_id": "isla"},
-                "group:9", already_spoken={"isla"})
-            self.assertEqual(spoken, {"isla"})
-            process.assert_not_awaited()
-            spoken = await bot._continue_character_exchange(
-                channel, isla, {"text": "จบแล้ว", "next_speaker_id": ""},
-                "group:9", already_spoken={"isla"})
-            self.assertEqual(spoken, {"isla"})
-            spoken = await bot._continue_character_exchange(
-                channel, isla, {"text": "มีคนพิมพ์เข้ามา", "next_speaker_id": "rem"},
-                "group:9", already_spoken={"isla"}, should_stop=lambda: True)
-            self.assertEqual(spoken, {"isla"})
-            process.assert_not_awaited()
+            await bot._continue_character_exchange(
+                channel, isla, {"text": "จบบทสนทนา"}, "group:9")
+        orchestrate.assert_awaited_once()
+        process.assert_not_awaited()
         await bot.close()
 
+    async def test_new_human_activity_during_orchestration_prevents_the_selected_turn(self):
+        bot = AiraBot()
+        channel = MagicMock(spec=discord.TextChannel)
+        isla = Character("isla", "Isla", ("Isla",), Path("isla.md"))
+        pending = False
+
+        async def decide(*_args, **_kwargs):
+            nonlocal pending
+            pending = True
+            return {"speaker": isla, "reason": "picked", "resume_context": ""}
+
+        with patch.object(discord_app, "load_characters", return_value=[isla]), \
+             patch.object(discord_app, "_orchestrator_history", return_value=[]), \
+             patch.object(discord_app, "orchestrate_speaker", new=AsyncMock(side_effect=decide)), \
+             patch.object(discord_app, "process_character_reply", new=AsyncMock()) as process:
+            await bot._continue_character_exchange(
+                channel, isla, {"text": "ก่อนมีข้อความใหม่"}, "group:9",
+                should_stop=lambda: pending)
+        process.assert_not_awaited()
+        await bot.close()
+    async def test_new_human_activity_interrupts_before_another_orchestration_call(self):
+        bot = AiraBot()
+        channel = MagicMock(spec=discord.TextChannel)
+        isla = Character("isla", "Isla", ("Isla",), Path("isla.md"))
+        with patch.object(discord_app, "load_characters", return_value=[isla]), \
+             patch.object(discord_app, "orchestrate_speaker", new=AsyncMock()) as orchestrate:
+            await bot._continue_character_exchange(
+                channel, isla, {"text": "มีข้อความใหม่"}, "group:9",
+                should_stop=lambda: True)
+        orchestrate.assert_not_awaited()
+        await bot.close()
 
 class AvatarTests(unittest.IsolatedAsyncioTestCase):
     """Each character shows its own face on its webhook."""

@@ -23,13 +23,13 @@ from .media import prepare_attachments
 from .liveness import Liveness
 from .idle import day_anchor, idle_target_minutes, opening_reason, part_of_day, quiet_hours
 from .pipeline import (
-    _save_incoming_message, idle_candidate_order, open_thread, process_character_reply,
-    room_history, select_characters, shutdown_pipeline,
+    _save_incoming_message, process_character_reply, room_history, select_characters,
+    shutdown_pipeline,
 )
 from .scheduler import MessageScheduler
-from .orchestrator import ConversationOrchestrator
+from .orchestrator import orchestrate_speaker
 from .store import group_session_key, store, utc_now
-from .token_budget import assistant_token_budget, decision_token_budget, live_token_budget
+from .token_budget import assistant_token_budget, live_token_budget
 
 log = logging.getLogger("aira.discord")
 # A paced exchange may wait for the window to refill, but not forever.
@@ -252,7 +252,7 @@ class CharacterTurn:
 class ModelModal(discord.ui.Modal, title="Gemini Model Settings"):
     gemini1 = discord.ui.TextInput(label="Gemini 1 Live model", max_length=100)
     gemini2 = discord.ui.TextInput(label="Gemini 2 Live model", max_length=100)
-    decision = discord.ui.TextInput(label="Speaker decision model", max_length=100)
+    decision = discord.ui.TextInput(label="Assistant routing model", max_length=100)
     embedding = discord.ui.TextInput(label="Embedding model", max_length=100)
 
     def __init__(self):
@@ -675,37 +675,35 @@ class AiraBot(commands.Bot):
     async def _try_opening(self, channel, quiet_minutes: float) -> None:
         everyone = load_characters()
         session_key = group_session_key(str(channel.id))
-        history = self._room_transcript(session_key)
         recent_rows = store.get_history(50, session_key)
         memory_user_id = next((str(row.get("user_id")) for row in reversed(recent_rows)
                                if row.get("role") == "user" and row.get("user_id")), "")
-        pending_thread = await open_thread(session_key)
         now = datetime.now(ZoneInfo(config.timezone))
         anchor = day_anchor(now)
         day = now.date().isoformat()
+        idle_reason = opening_reason(
+            "", anchor,
+            store.idle_anchor_done(session_key, anchor, day) if anchor else True,
+        )
+        try:
+            decision = await orchestrate_speaker(
+                everyone, room_history(session_key), mode="idle_opening",
+                incoming={"user": "ห้องแชท", "text": "", "ambient": True},
+                idle_minutes=quiet_minutes, idle_reason=idle_reason,
+            )
+        except Exception:
+            log.exception("AI conversation orchestrator failed for idle opening")
+            return
+        if self.scheduler.has_pending_session(session_key):
+            return
+        speaker = decision["speaker"]
+        pending_thread = decision["resume_context"]
         reason = opening_reason(
             pending_thread, anchor,
             store.idle_anchor_done(session_key, anchor, day) if anchor else True,
         )
-        shared_input = "\n".join([
-            f"ห้อง Discord เงียบมา {int(quiet_minutes)} นาที",
-            "บทสนทนาล่าสุด:",
-            history[-1500:] or "(ยังไม่มี)",
-            f"เรื่องที่ยังค้างและอาจตอบต่อ: {pending_thread}" if pending_thread else "ไม่พบคำถามหรือเรื่องที่ยังต้องตอบ",
-            f"ช่วงเวลาของวัน: {part_of_day(now)} · เหตุผลที่กำลังพิจารณา: {reason}",
-            "เลือกตัวละครที่มีเหตุผลส่วนตัวจะพูดจริง ๆ ถ้าไม่มีใครอยากพูดให้เลือกความเงียบ",
-        ])
-        try:
-            ordered = idle_candidate_order(session_key)
-            chosen = await gemini.decide_opening(
-                shared_input,
-                {item.id: f"{item.name} ({item.role or 'ผู้ช่วย'})" for item in ordered})
-        except Exception:
-            log.exception("Opening decision failed; the room stays quiet")
-            return
-        speaker = next((item for item in everyone if item.id == chosen), None)
         if speaker is None:
-            log.info("Idle opening skipped: nobody had a reason to speak")
+            log.info("AI orchestrator declined idle opening: reason=%s", decision["reason"])
             self.last_turn_at = time.time()
             return
         card = CharacterTurn(channel, speaker, self._character_webhook)
@@ -744,19 +742,10 @@ class AiraBot(commands.Bot):
         await self._opening_exchange(channel, speaker, response, session_key)
 
     async def _continue_character_exchange(self, channel, speaker, first_response: dict,
-                                           session_key: str, already_spoken=None,
-                                           batch_id: str = "conversation",
-                                           should_stop=None) -> set[str]:
-        """Run the room through the orchestrator until the dialogue naturally settles.
-
-        There is no arbitrary hop limit. The controller handles interruption, valid
-        speaker routing, repeated directed cycles and duplicate lines.
-        """
+                                           session_key: str, batch_id: str = "conversation",
+                                           should_stop=None) -> None:
+        """Ask the AI orchestrator after every generated character turn until it says stop."""
         characters = load_characters()
-        orchestrator = ConversationOrchestrator(
-            characters, history=_orchestrator_history(session_key))
-        spoken_ids = already_spoken if already_spoken is not None else set()
-        spoken_ids.add(speaker.id)
         previous_character = speaker
         previous_response = first_response
         turn_number = 0
@@ -766,8 +755,28 @@ class AiraBot(commands.Bot):
                 log.info("Conversation interrupted by new room activity: session=%s",
                          session_key)
                 break
-            nxt = orchestrator.next_speaker(previous_character, previous_response)
+            try:
+                decision = await orchestrate_speaker(
+                    characters, _orchestrator_history(session_key),
+                    mode="character_continuation",
+                    incoming={"user": previous_character.name,
+                              "text": str(previous_response.get("text") or ""),
+                              "is_bot": True},
+                    previous_speaker_id=previous_character.id,
+                    superseded=should_stop,
+                )
+            except Exception:
+                log.exception("AI conversation orchestration failed: previous=%s",
+                              previous_character.id)
+                break
+            if should_stop is not None and should_stop():
+                log.info("Conversation interrupted while orchestrator was deciding: session=%s",
+                         session_key)
+                break
+            nxt = decision["speaker"]
             if nxt is None:
+                log.info("AI orchestrator ended the exchange: previous=%s reason=%s",
+                         previous_character.id, decision["reason"][:180])
                 break
 
             turn_message = {
@@ -798,17 +807,16 @@ class AiraBot(commands.Bot):
                 channel, nxt, card, response,
                 {"channel_id": str(channel.id), "user_id": "0",
                  "user": previous_character.name}, batch_id)
-            spoken_ids.add(nxt.id)
             turn_number += 1
             log.info("Orchestrated conversation turn: turn=%s from=%s to=%s chars=%s",
                      turn_number, previous_character.id, nxt.id, len(response["text"]))
             previous_character = nxt
             previous_response = response
-        return spoken_ids
+        return None
 
     async def _opening_exchange(self, channel, speaker, response: dict,
                                 session_key: str) -> None:
-        """Use the same bounded, character-directed flow for spontaneous openings."""
+        """Use the AI orchestrator to direct every turn after a spontaneous opening."""
         await self._continue_character_exchange(
             channel, speaker, response, session_key, batch_id="idle",
             should_stop=lambda: self.scheduler.has_pending_session(session_key))
@@ -899,12 +907,6 @@ class AiraBot(commands.Bot):
                 return self.scheduler.has_pending_session(incoming["session_key"])
 
             selected = await select_characters(incoming, prepared, superseded=superseded)
-            orchestrator = ConversationOrchestrator(
-                load_characters(), history=_orchestrator_history(incoming["session_key"]))
-            selected = orchestrator.initial_speakers(
-                selected, human_message=not incoming.get("is_bot", False)
-                and not incoming.get("character_turn", False)
-                and not incoming.get("ambient", False))
             log.info("Conversation orchestrator selected: message=%s selected=%s",
                      batch_id, [character.id for character in selected])
             if not selected:
@@ -944,12 +946,10 @@ class AiraBot(commands.Bot):
             if outputs:
                 # Finish the initial replies first. Then let explicit character-to-character
                 # invitations continue, without repeating anyone who already answered this batch.
-                spoken_ids = {item["character"].id for item in outputs}
                 for item in outputs:
                     await self._continue_character_exchange(
                         channel, item["character"], item, incoming["session_key"],
-                        already_spoken=spoken_ids, batch_id=batch_id,
-                        should_stop=superseded)
+                        batch_id=batch_id, should_stop=superseded)
 
             if not outputs:
                 log.info("Batch finished without a reply: message=%s selected=%s failed=%s",

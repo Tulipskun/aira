@@ -47,37 +47,47 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
 
 
 
-    async def test_a_directly_addressed_character_is_selected_from_independent_scores(self):
-        scores = {"gemini-chan": 0.1, "isla": 0.92, "origami": 0.08}
-        with patch.object(pipeline, "decide_speakers", new=AsyncMock(return_value=scores)):
+    async def test_the_orchestrator_selects_one_character_for_a_human_message(self):
+        with patch.object(pipeline, "orchestrate_speaker", new=AsyncMock(
+                return_value={"speaker": team()[1], "reason": "directly addressed",
+                              "resume_context": ""})) as orchestrator:
             selected = await pipeline.select_characters({
                 "text": "Isla ช่วยดูรูปนี้หน่อย", "session_key": "group:direct",
                 "user_id": "1", "user": "Alice",
             })
         self.assertEqual([item.id for item in selected], ["isla"])
+        self.assertEqual(orchestrator.await_args.kwargs["mode"], "human_message")
 
-    async def test_a_room_message_can_have_more_than_one_natural_reply(self):
-        scores = {"gemini-chan": 0.84, "isla": 0.79, "origami": 0.12}
-        with patch.object(pipeline, "decide_speakers", new=AsyncMock(return_value=scores)):
+    async def test_the_orchestrator_alone_can_choose_no_speaker(self):
+        with patch.object(pipeline, "orchestrate_speaker", new=AsyncMock(
+                return_value={"speaker": None, "reason": "ไม่มีใครควรตอบ",
+                              "resume_context": ""})) as orchestrator:
             selected = await pipeline.select_characters({
-                "text": "ทุกคนคิดยังไงกับเรื่องนี้", "session_key": "group:all",
+                "text": "สวัสดี", "session_key": "group:silence",
                 "user_id": "1", "user": "Alice",
             })
-        self.assertEqual({item.id for item in selected}, {"gemini-chan", "isla"})
+        self.assertEqual(selected, [])
+        orchestrator.assert_awaited_once()
 
-    async def test_a_failed_participation_decision_does_not_force_a_fallback_character(self):
-        with patch.object(pipeline, "decide_speakers", new=AsyncMock(side_effect=RuntimeError("offline"))):
+    async def test_orchestrator_failure_does_not_trigger_a_local_fallback(self):
+        with patch.object(pipeline, "orchestrate_speaker",
+                          new=AsyncMock(side_effect=RuntimeError("offline"))):
+            with self.assertRaisesRegex(RuntimeError, "offline"):
+                await pipeline.select_characters({
+                    "text": "สวัสดี", "session_key": "group:offline",
+                    "user_id": "1", "user": "Alice",
+                })
+
+    async def test_bot_messages_are_also_submitted_to_the_orchestrator(self):
+        with patch.object(pipeline, "orchestrate_speaker", new=AsyncMock(
+                return_value={"speaker": None, "reason": "ข้อความจากบอทไม่ต้องตอบ",
+                              "resume_context": ""})) as orchestrator:
             selected = await pipeline.select_characters({
-                "text": "สวัสดี", "session_key": "group:offline", "user_id": "1", "user": "Alice",
+                "text": "มีใครอยู่ไหม", "session_key": "group:1",
+                "user_id": "bot", "user": "Bot", "is_bot": True,
             })
         self.assertEqual(selected, [])
-
-    async def test_another_bots_message_is_not_answered(self):
-        selected = await pipeline.select_characters({
-            "text": "มีใครอยู่ไหม", "session_key": "group:1", "user_id": "bot", "user": "Bot",
-            "is_bot": True,
-        })
-        self.assertEqual(selected, [])
+        self.assertTrue(orchestrator.await_args.kwargs["incoming"]["is_bot"])
 
 
 
@@ -92,7 +102,7 @@ class FakeResponder:
         self.return_value = {
             "reply": "สวัสดี", "summary": "", "memory": "",
             "relationship": "เราเริ่มคุ้นเคยและคุยกันได้อย่างสบายใจ",
-            "relationships": [], "next_speaker_id": "rem", "mood": "ดีใจ",
+            "relationships": [], "mood": "ดีใจ",
             "color": "#123456", "image": "", "rps": None,
         }
         self.await_args = None
@@ -180,14 +190,14 @@ class RoomWindowTests(unittest.IsolatedAsyncioTestCase):
         # The memory is chosen to differ from what the room is already discussing.
         self.assertIn("avoid", sampled.call_args.kwargs)
 
-    async def test_a_character_that_repeats_itself_stays_silent(self):
+    async def test_a_selected_character_is_not_silenced_by_local_duplicate_detection(self):
         session = "group:echo"
-        self.store.save_message("model", "ฉันอยู่ตรงนี้ มีธุระอะไรกับหน่วย AST หรือเปล่าคะ",
-                                utc_now(), session, None, "Origami", None, None, "origami")
+        repeated = "ฉันอยู่ตรงนี้ มีธุระอะไรกับหน่วย AST หรือเปล่าคะ"
+        self.store.save_message("model", repeated, utc_now(), session, None, "Origami",
+                                None, None, "origami")
         self.generate.return_value = {
-            "reply": "ฉันอยู่ตรงนี้ มีธุระอะไรกับหน่วย AST ไหมคะ", "summary": "",
-            "memory": "", "relationship": "", "relationships": [], "next_speaker_id": "",
-            "mood": "", "color": None, "image": "", "rps": None,
+            "reply": repeated, "summary": "", "memory": "", "relationship": "",
+            "relationships": [], "mood": "", "color": None, "image": "", "rps": None,
         }
         character = Character("origami", "Origami", ("Origami",), Path("origami.md"))
         with patch.object(pipeline, "load_characters", return_value=[character]), \
@@ -198,8 +208,7 @@ class RoomWindowTests(unittest.IsolatedAsyncioTestCase):
                  "trigger_character": "Rem", "trigger_character_id": "rem"},
                 character, input_saved=True,
             )
-        self.assertEqual(result["text"], "")
-
+        self.assertEqual(result["text"], repeated)
     async def test_a_memory_that_echoes_the_current_room_is_not_injected(self):
         session = "group:echo-memory"
         self.store.save_message("model", "ฉันอยู่ตรงนี้ มีธุระอะไรกับหน่วย AST หรือเปล่าคะ",
@@ -253,30 +262,23 @@ class RoomWindowTests(unittest.IsolatedAsyncioTestCase):
             await pipeline.process_character_reply(message, character, input_saved=True)
         context = self.generate.await_args.args[1]
         self.assertIn("ห้องเงียบมา 24 นาที", context)
-        self.assertIn("คุณกำลังเริ่มบทสนทนาเองตามธรรมชาติ", context)
+        self.assertIn("คุณได้รับเลือกให้เปิดบทสนทนาเองตามธรรมชาติ", context)
         # An opener needs its own memories, unlike a character answering another character.
         embedded.assert_awaited()
         # The quiet room adds no fake user message to the transcript.
         rows = self.store.get_history(10, session)
         self.assertEqual([row["role"] for row in rows], ["user", "model"])
 
-    async def test_transcript_shows_which_message_each_reply_answers(self):
-        chars = [
-            Character("isla", "Isla", ("Isla",), Path("isla.md")),
-            Character("rem", "Rem", ("Rem",), Path("rem.md")),
-        ]
-        names = {item.id: item.name for item in chars}
+    async def test_reply_note_shows_which_message_a_reply_answers(self):
         rows = [
             {"role": "model", "character_id": "rem", "user_name": "Rem", "text": "กำลังชงชาค่ะ",
-             "discord_message_id": "card-1", "reply_to_message_id": "msg-1"},
+             "discord_message_id": "card-1"},
             {"role": "user", "user_name": "Yuuta", "user_id": "1", "text": "งั้นขอถ้วยนึง",
              "discord_message_id": "msg-2", "reply_to_message_id": "card-1"},
         ]
-        lines, trailing, last_speaker = pipeline._transcript_with_replies(rows, names)
-        self.assertIn('Yuuta (ตอบกลับ Rem: "กำลังชงชาค่ะ"): งั้นขอถ้วยนึง', lines)
-        self.assertEqual(trailing, 1)
-        self.assertEqual(last_speaker, "rem")
-
+        index = pipeline._quote_index(rows)
+        note = pipeline._reply_note(rows[1], index, lambda row: row["user_name"])
+        self.assertEqual(note, ' (ตอบกลับ Rem: "กำลังชงชาค่ะ")')
     async def test_character_history_carries_the_reply_arrow(self):
         session = "group:9"
         stamp = utc_now()
@@ -295,28 +297,6 @@ class RoomWindowTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Yuuta [Discord User ID: 1] (ตอบกลับ Rem: "ชาอุ่น ๆ ค่ะ"): ขอบใจนะ', context)
         self.assertIn("ภาพถ้วยชา", context)
 
-    async def test_continuation_picks_the_character_the_line_points_at(self):
-        chars = [
-            Character("isla", "Isla", ("Isla",), Path("isla.md")),
-            Character("rem", "Rem", ("Rem",), Path("rem.md")),
-        ]
-        speaker = chars[1]
-        with patch.object(pipeline, "load_characters", return_value=chars), \
-             patch.object(pipeline, "decide_speakers",
-                          new=AsyncMock(return_value={"isla": 0.88})) as decision:
-            chosen = await pipeline.decide_next_speaker(speaker, "ไอล่าว่าไงบ้าง", "group:9")
-        self.assertEqual(chosen.id, "isla")
-        self.assertNotIn("rem", decision.await_args.args[1])
-
-    async def test_continuation_ends_when_nobody_is_interested(self):
-        chars = [
-            Character("isla", "Isla", ("Isla",), Path("isla.md")),
-            Character("rem", "Rem", ("Rem",), Path("rem.md")),
-        ]
-        with patch.object(pipeline, "load_characters", return_value=chars), \
-             patch.object(pipeline, "decide_speakers", new=AsyncMock(return_value={"isla": 0.2})):
-            self.assertIsNone(await pipeline.decide_next_speaker(chars[1], "พอแล้วค่ะ", "group:9"))
-
     async def test_isla_uses_the_shared_character_pipeline_and_relationship_model(self):
         result = await pipeline.process_message({
             "user_id": "alice", "user": "Alice", "text": "Hi Isla",
@@ -330,7 +310,7 @@ class RoomWindowTests(unittest.IsolatedAsyncioTestCase):
         folder = pipeline.config.images_dir / "isla"
         library = {path.name for path in folder.iterdir() if path.is_file()}
         self.assertTrue(result["image"] == "" or result["image"] in library)
-        self.assertEqual(result["next_speaker_id"], "rem")
+        self.assertNotIn("next_speaker_id", result)
         self.assertEqual(self.generate.await_count, 1)
         prompt, context = self.generate.await_args.args[:2]
         self.assertIn("ไม่มีคะแนน XP", prompt)
@@ -461,9 +441,10 @@ class RoomWindowTests(unittest.IsolatedAsyncioTestCase):
                                       discord_message_id="m1")
         self.store.save_message("model", "เรียบร้อย", utc_now(), "group:9", None, "Isla",
                                 "isla", reply_to_message_id="m1")
-        lines, _, _ = pipeline._transcript_with_replies(
-            self.store.get_history(10, "group:9"), {"isla": "Isla"})
-        self.assertTrue(any("ตอบกลับ Alice" in line for line in lines), lines)
+        rows = self.store.get_history(10, "group:9")
+        index = pipeline._quote_index(rows)
+        note = pipeline._reply_note(rows[-1], index, lambda target: target.get("user_name") or "ผู้ใช้")
+        self.assertIn("ตอบกลับ Alice", note)
         self.assertTrue(row > 0)
 
 
@@ -652,36 +633,3 @@ class AutonomousContextTests(unittest.IsolatedAsyncioTestCase):
 
 
 
-class NobodyWouldSpeakTests(unittest.IsolatedAsyncioTestCase):
-    """A person who says something to the room is not left talking to the wall."""
-
-    async def asyncSetUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.store = Store(Path(self.temp.name) / "silence.db")
-        self.patches = [
-            patch.object(pipeline, "store", self.store),
-            patch.object(pipeline, "load_characters", return_value=team()),
-            patch.object(pipeline, "room_history", return_value=[]),
-        ]
-        for item in self.patches:
-            item.start()
-
-    async def asyncTearDown(self):
-        for item in reversed(self.patches):
-            item.stop()
-        self.store.close()
-        self.temp.cleanup()
-
-    async def test_a_human_message_gets_the_best_candidate_below_threshold(self):
-        with patch.object(pipeline, "decide_speakers",
-                          new=AsyncMock(return_value={"isla": 0.37, "origami": 0.15})):
-            selected = await pipeline.select_characters(
-                {"text": "หวัดดีทุกคน", "session_key": "group:1", "user_id": "1"})
-        self.assertEqual([item.id for item in selected], ["isla"])
-
-    async def test_a_message_from_a_bot_still_gets_no_reply_below_threshold(self):
-        with patch.object(pipeline, "decide_speakers", new=AsyncMock(return_value={"isla": 0.2})):
-            selected = await pipeline.select_characters(
-                {"text": "Isla มีใครอยู่ไหม", "session_key": "group:1",
-                 "user_id": "bot", "is_bot": True})
-        self.assertEqual(selected, [])
