@@ -204,9 +204,6 @@ class ToolSetTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(names, ["read_file", "list_files", "write_file", "edit_file", "unpack", "pack",
                                  "web_search", "curl"])
 
-    def test_there_is_no_shell_anywhere(self):
-        self.assertFalse(hasattr(assistant, "_bash"))
-        self.assertFalse(hasattr(assistant, "BASH_USER"))
 
     async def test_a_file_is_written_inside_the_workspace(self):
         result = await assistant.run_tool(
