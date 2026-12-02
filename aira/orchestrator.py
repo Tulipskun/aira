@@ -15,7 +15,6 @@ class ConversationOrchestrator:
         self.characters = {character.id: character for character in characters}
         self.history = history or []
         self._transitions: set[tuple[str, str]] = set()
-        self._last_speaker = ""
         self._last_text = ""
 
     def initial_speakers(self, selected: list, *, human_message: bool) -> list:
@@ -50,10 +49,9 @@ class ConversationOrchestrator:
             return None
 
         self._transitions.add(transition)
-        self._last_speaker = current.id
         self._last_text = text
         return target
 
     @staticmethod
     def _normalize(value: str) -> str:
-        return re.sub(r"\\s+", " ", str(value)).strip().casefold()
+        return re.sub(r"\s+", " ", str(value)).strip().casefold()
