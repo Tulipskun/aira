@@ -102,7 +102,7 @@ class FakeResponder:
         self.return_value = {
             "reply": "สวัสดี", "summary": "", "memory": "",
             "relationship": "เราเริ่มคุ้นเคยและคุยกันได้อย่างสบายใจ",
-            "relationships": [], "next_speaker_id": "rem", "mood": "ดีใจ",
+            "relationships": [], "mood": "ดีใจ",
             "color": "#123456", "image": "", "rps": None,
         }
         self.await_args = None
@@ -190,17 +190,17 @@ class RoomWindowTests(unittest.IsolatedAsyncioTestCase):
         # The memory is chosen to differ from what the room is already discussing.
         self.assertIn("avoid", sampled.call_args.kwargs)
 
-    async def test_a_character_that_repeats_itself_stays_silent(self):
+    async def test_a_selected_character_is_not_silenced_by_local_duplicate_detection(self):
         session = "group:echo"
-        self.store.save_message("model", "ฉันอยู่ตรงนี้ มีธุระอะไรกับหน่วย AST หรือเปล่าคะ",
-                                utc_now(), session, None, "Origami", None, None, "origami")
+        repeated = "ฉันอยู่ตรงนี้ มีธุระอะไรกับหน่วย AST หรือเปล่าคะ"
+        self.store.save_message("model", repeated, utc_now(), session, None, "Origami",
+                                None, None, "origami")
         self.generate.return_value = {
-            "reply": "ฉันอยู่ตรงนี้ มีธุระอะไรกับหน่วย AST ไหมคะ", "summary": "",
-            "memory": "", "relationship": "", "relationships": [], "next_speaker_id": "",
-            "mood": "", "color": None, "image": "", "rps": None,
+            "reply": repeated, "summary": "", "memory": "", "relationship": "",
+            "relationships": [], "mood": "", "color": None, "image": "", "rps": None,
         }
         character = Character("origami", "Origami", ("Origami",), Path("origami.md"))
-        with patch.object(pipeline, "load_characters", return_value=[character]), \
+        with patch.object(pipeline, "load_characters", return_value=[character]),
              patch.object(pipeline, "load_character_prompt", return_value="prompt"):
             result = await pipeline.process_character_reply(
                 {"user_id": "1", "user": "Yuuta", "text": "ว่าไง", "session_key": session,
@@ -208,8 +208,7 @@ class RoomWindowTests(unittest.IsolatedAsyncioTestCase):
                  "trigger_character": "Rem", "trigger_character_id": "rem"},
                 character, input_saved=True,
             )
-        self.assertEqual(result["text"], "")
-
+        self.assertEqual(result["text"], repeated)
     async def test_a_memory_that_echoes_the_current_room_is_not_injected(self):
         session = "group:echo-memory"
         self.store.save_message("model", "ฉันอยู่ตรงนี้ มีธุระอะไรกับหน่วย AST หรือเปล่าคะ",
@@ -340,7 +339,7 @@ class RoomWindowTests(unittest.IsolatedAsyncioTestCase):
         folder = pipeline.config.images_dir / "isla"
         library = {path.name for path in folder.iterdir() if path.is_file()}
         self.assertTrue(result["image"] == "" or result["image"] in library)
-        self.assertEqual(result["next_speaker_id"], "rem")
+        self.assertNotIn("next_speaker_id", result)
         self.assertEqual(self.generate.await_count, 1)
         prompt, context = self.generate.await_args.args[:2]
         self.assertIn("ไม่มีคะแนน XP", prompt)
