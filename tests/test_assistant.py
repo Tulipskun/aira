@@ -202,7 +202,7 @@ class ToolSetTests(unittest.IsolatedAsyncioTestCase):
     def test_the_tool_list_exposes_workspace_discovery_and_task_tracking_without_a_shell(self):
         names = [item.name for item in assistant.declarations()]
         self.assertEqual(names, ["read_file", "list_files", "write_file", "edit_file", "unpack", "pack",
-                                 "web_search", "curl", "use_workspace", "update_task"])
+                                 "web_search", "curl"])
 
     def test_there_is_no_shell_anywhere(self):
         self.assertFalse(hasattr(assistant, "_bash"))
@@ -259,23 +259,6 @@ class ToolSetTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("error", result)
         self.assertEqual((self.workspace / "note.txt").read_text(), "before")
 
-    async def test_update_task_is_limited_to_the_current_room_and_requires_evidence(self):
-        self.store.add_task("task-a", "group:1", "เพิ่มเทสต์", "", utc_now())
-        self.store.add_task("task-b", "group:2", "งานอีกห้อง", "", utc_now())
-        missing = await assistant.run_tool(
-            "update_task", {"task_id": "task-a", "status": "completed", "evidence": ""},
-            "group:1", writer())
-        wrong_room = await assistant.run_tool(
-            "update_task", {"task_id": "task-b", "status": "completed", "evidence": "ตรวจแล้ว"},
-            "group:1", writer())
-        completed = await assistant.run_tool(
-            "update_task", {"task_id": "task-a", "status": "completed",
-                            "evidence": "ตรวจไฟล์และยืนยันผลเทสต์ผ่าน"},
-            "group:1", writer())
-        self.assertIn("error", missing)
-        self.assertIn("error", wrong_room)
-        self.assertEqual(completed["status"], "completed")
-        self.assertEqual(self.store.get_task("task-a")["evidence"], "ตรวจไฟล์และยืนยันผลเทสต์ผ่าน")
 
     async def test_edit_replaces_exactly_one_passage(self):
         (self.workspace / "note.txt").write_text("alpha beta gamma", "utf-8")
@@ -329,8 +312,5 @@ class ToolSetTests(unittest.IsolatedAsyncioTestCase):
         result = await assistant.run_tool("curl", {"url": "file:///etc/passwd"}, "group:1", writer())
         self.assertIn("error", result)
 
-    async def test_use_workspace_reports_the_one_place(self):
-        result = await assistant.run_tool("use_workspace", {}, "group:1", writer())
-        self.assertEqual(result["workspace"], str(self.workspace.resolve()))
 
 

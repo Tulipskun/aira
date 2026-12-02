@@ -699,5 +699,4 @@ class AutonomousContextTests(unittest.IsolatedAsyncioTestCase):
         context = self.generate.await_args.args[1]
         self.assertIn("คำขอเดิมจากผู้ใช้: เพิ่ม regression test ให้ฟังก์ชัน parser", context)
         self.assertIn("[task-123] เพิ่ม regression test — reviewing", context)
-        self.assertIn("update_task", context)
         self.assertIsNone(self.store.get_profile("0"))

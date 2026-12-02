@@ -63,7 +63,6 @@ TOOL_INSTRUCTIONS = (
     "4. ค้นข้อมูลภายนอกด้วย web_search และ curl เมื่อจำเป็น\n"
     "5. ตอบจากผลที่ได้จริง ไม่เดา ไม่แต่งเลขบรรทัด ไม่กุผลลัพธ์\n"
     "6. รายงานเป็นภาษาไทย กระชับ: ทำอะไรไป ผลเป็นอย่างไร ใส่โค้ดใน ``` เมื่อจำเป็น\n"
-    "7. จัดการงานค้างด้วย update_task เฉพาะเมื่อมีหลักฐานจริง และห้ามปิดงานว่า completed หากยังไม่ได้ตรวจ\n"
     "8. ถ้าทำไม่ได้หรือไม่พบข้อมูล ให้บอกตรง ๆ พร้อมสิ่งที่ลองแล้ว "
     "ถ้าคำสั่งถูกปฏิเสธหรือเครื่องมือไม่มี ให้หยุดแล้วรายงานสาเหตุ ไม่ต้องลองซ้ำหลายวิธี\n"
     "\n"
@@ -144,18 +143,6 @@ DECLARATIONS = [
                                     "description": "ชื่อไฟล์ใน workspace ที่จะเก็บคำตอบ (ถ้าต้องการ)"},
                     },
                     "required": ["url"]}),
-    types.FunctionDeclaration(
-        name="use_workspace",
-        description="บอกพาธ workspace ปัจจุบันที่ tool ไฟล์ทุกตัวใช้ร่วมกัน",
-        parameters={"type": "object", "properties": {}}),
-    types.FunctionDeclaration(
-        name="update_task",
-        description="อัปเดตสถานะงานที่ทีมกำลังติดตาม โดยต้องอยู่ในห้องเดียวกัน",
-        parameters={"type": "object",
-                    "properties": {"task_id": {"type": "string"},
-                                   "status": {"type": "string", "enum": ["running", "reviewing", "completed", "blocked"]},
-                                   "evidence": {"type": "string", "description": "หลักฐานหรือเหตุผลของการเปลี่ยนสถานะ"}},
-                    "required": ["task_id", "status", "evidence"]}),
 ]
 
 def active_root() -> Path:
@@ -560,21 +547,6 @@ async def run_tool(name: str, arguments: dict, session_key: str, character, chan
     if name == "list_files":
         return _list_files(arguments.get("path", ""), bool(arguments.get("recursive", True)),
                            int(arguments.get("limit", LIST_LIMIT_FILES) or LIST_LIMIT_FILES))
-    if name == "update_task":
-        task_id = str(arguments.get("task_id") or "").strip()
-        status = str(arguments.get("status") or "").strip()
-        evidence = str(arguments.get("evidence") or "").strip()[:1000]
-        task = store.get_task(task_id) if task_id else None
-        if not task or str(task.get("session_key")) != str(session_key):
-            return {"error": "ไม่พบงานนี้ในห้องปัจจุบัน"}
-        if status not in {"running", "reviewing", "completed", "blocked"}:
-            return {"error": "สถานะงานไม่ถูกต้อง"}
-        if status in {"completed", "blocked"} and not evidence:
-            return {"error": "ต้องระบุหลักฐานก่อนปิดหรือบล็อกงาน"}
-        owner = character.id if status in {"running", "reviewing"} else None
-        if not store.set_task_status(task_id, status, owner=owner, evidence=evidence):
-            return {"error": "อัปเดตสถานะงานไม่สำเร็จ"}
-        return {"task_id": task_id, "status": status, "evidence": evidence}
     if name == "write_file":
         return _write_file(arguments.get("path", ""), arguments.get("content", ""))
     if name == "edit_file":
@@ -590,10 +562,6 @@ async def run_tool(name: str, arguments: dict, session_key: str, character, chan
         return await _curl(arguments.get("url", ""), arguments.get("method", "GET"),
                            arguments.get("headers", ""), arguments.get("data", ""),
                            arguments.get("save_as", ""))
-    if name == "use_workspace":
-        root = active_root()
-        root.mkdir(parents=True, exist_ok=True)
-        return {"workspace": str(root), "files": len(list(root.iterdir()))}
     return {"error": f"ไม่รู้จัก tool {name}"}
 
 
