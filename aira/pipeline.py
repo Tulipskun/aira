@@ -295,15 +295,15 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
             context_lines.append(
                 f"ห้องเงียบมา {ambient_minutes:.0f} นาทีแล้ว ไม่มีใครพิมพ์ต่อ"
                 + (f" คนสุดท้ายที่คุยด้วยคือ {who}" if who else "")
-                + " มีเรื่องที่ค้างอยู่จริง คุณอาจตอบต่อจากเรื่องนั้นถ้ายังอยากพูด "
-                  "ไม่จำเป็นต้องเปลี่ยนเป็นหัวข้อใหม่ และถ้าไม่อยากตอบให้ reply เป็นสตริงว่าง"
+                + " มีเรื่องที่ค้างอยู่จริง ให้พูดต่อจากประเด็นนั้นอย่างเป็นธรรมชาติ "
+                  "ไม่จำเป็นต้องเปลี่ยนเป็นหัวข้อใหม่"
             )
         else:
             context_lines.append(
                 f"ห้องเงียบมา {ambient_minutes:.0f} นาทีแล้ว ไม่มีใครพิมพ์ต่อ"
                 + (f" คนสุดท้ายที่คุยด้วยคือ {who}" if who else "")
-                + " คุณกำลังเริ่มบทสนทนาเองตามธรรมชาติ จะทัก ชวนคุย หรือเล่าเรื่องจากความทรงจำของคุณก็ได้ "
-                  "อย่าประดิษฐ์เหตุการณ์ว่ามีอะไรเกิดขึ้น และถ้าไม่มีอะไรอยากพูดจริง ๆ ให้ reply เป็นสตริงว่าง"
+                + " คุณได้รับเลือกให้เปิดบทสนทนาเองตามธรรมชาติ จะทัก ชวนคุย หรือเล่าเรื่องจากความทรงจำของคุณก็ได้ "
+                  "อย่าประดิษฐ์เหตุการณ์ว่ามีอะไรเกิดขึ้น"
             )
     elif character_turn:
         # Another character speaks to you the same way a user would: it is the
@@ -313,8 +313,8 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
         context_lines.extend([
             f"ผู้ส่งข้อความ: {trigger_name} [character_id: {trigger_id}] (เป็นตัวละครในห้อง ไม่ใช่ผู้ใช้)",
             f"ข้อความจาก {trigger_name}: {message.get('text') or '(ไม่มีข้อความแนบมา)'}",
-            "ตอบในฐานะตัวคุณเองเหมือนคุยกับคนในห้องเดียวกัน ให้ตอบต่อเมื่อมีสิ่งที่อยากพูดจริง ๆ "
-            "ไม่จำเป็นต้องยืดบทสนทนา และสามารถเลือกจบได้",
+            "Conversation Orchestrator เลือกคุณให้ตอบข้อความนี้แล้ว ให้ตอบในฐานะตัวคุณเอง "
+            "เหมือนคุยกับคนในห้องเดียวกันอย่างเป็นธรรมชาติ",
         ])
     else:
         # Which message this one answers belongs with the message itself, otherwise the reply
@@ -531,7 +531,6 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
         "mood": result.get("mood", ""), "color": result.get("color"),
         "image": _choose_frame(result.get("image", ""), character.id), "rps": result.get("rps"),
         "timestamp": reply_timestamp, "character_turn": character_turn,
-        "next_speaker_id": result.get("next_speaker_id", ""),
         "tools": tools_used,
         "session_key": base_session, "message_row_id": message_row_id,
     }
