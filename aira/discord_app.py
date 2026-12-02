@@ -713,7 +713,7 @@ class AiraBot(commands.Bot):
         message = {
             "user_id": "0", "user": "ห้องแชท", "text": "",
             "timestamp": utc_now(), "session_key": session_key, "speakers": [],
-            "character_turn": True, "opening": True, "channel": channel,
+            "character_turn": True, "ambient": True, "opening": True, "channel": channel,
         }
         try:
             response = await process_character_reply(message, speaker, None, input_saved=True,
