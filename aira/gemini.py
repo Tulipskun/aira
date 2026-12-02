@@ -851,7 +851,7 @@ def _salvage_character_reply(raw: str) -> dict | None:
                 "color": None, "select_image": "none"}
     log.warning("Salvaged a truncated character answer: chars=%s raw_chars=%s", len(reply), len(raw or ""))
     return {"reply": reply, "summary": "", "memory": "", "relationship": "",
-            "character_relationships": [], "next_speaker_id": "", "mood": "",
+            "character_relationships": [], "mood": "",
             "color": None, "select_image": "none"}
 
 
