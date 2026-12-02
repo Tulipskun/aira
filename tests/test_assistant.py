@@ -227,15 +227,15 @@ class ToolSetTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["content"], "hello")
 
     async def test_read_file_returns_numbered_line_ranges(self):
-        (self.workspace / "lines.py").write_text("one\\ntwo\\nthree\\nfour\\n", "utf-8")
+        (self.workspace / "lines.py").write_text("one\ntwo\nthree\nfour\n", "utf-8")
         result = await assistant.run_tool(
             "read_file", {"path": "lines.py", "start_line": 2, "end_line": 3}, "group:1", writer())
-        self.assertEqual(result["content"], "two\\nthree\\n")
+        self.assertEqual(result["content"], "two\nthree\n")
         self.assertEqual((result["start_line"], result["end_line"], result["total_lines"]), (2, 3, 4))
 
     async def test_list_files_discovers_project_files_but_skips_runtime_and_hidden_data(self):
         (self.workspace / "src").mkdir()
-        (self.workspace / "src/main.py").write_text("pass\\n", "utf-8")
+        (self.workspace / "src/main.py").write_text("pass\n", "utf-8")
         for folder in (".git", ".aira", ".venv", "node_modules", "__pycache__"):
             (self.workspace / folder).mkdir()
             (self.workspace / folder / "secret.py").write_text("secret", "utf-8")
