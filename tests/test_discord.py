@@ -356,6 +356,58 @@ class BatchPipelineTests(unittest.IsolatedAsyncioTestCase):
         await bot.close()
 
 
+class CharacterExchangeTests(unittest.IsolatedAsyncioTestCase):
+    """Characters only continue a conversation when the previous reply invites them."""
+
+    async def test_a_character_can_direct_the_next_turn_without_an_extra_selector_call(self):
+        bot = AiraBot()
+        channel = MagicMock(spec=discord.TextChannel)
+        isla = Character("isla", "Isla", ("Isla",), Path("isla.md"))
+        rem = Character("rem", "Rem", ("Rem",), Path("rem.md"))
+        origami = Character("origami", "Origami", ("Origami",), Path("origami.md"))
+        responses = [
+            {"text": "จริงเหรอคะ", "next_speaker_id": "origami"},
+            {"text": "ฉันคิดว่าใช่นะ", "next_speaker_id": ""},
+        ]
+        class FakeTurn:
+            def __init__(self, *_args, **_kwargs): pass
+            async def start(self): pass
+            async def discard(self): pass
+        async def generate(*_args, **_kwargs):
+            return responses.pop(0)
+        with patch.object(discord_app, "load_characters", return_value=[isla, rem, origami]), \\
+             patch.object(discord_app, "CharacterTurn", FakeTurn), \\
+             patch.object(discord_app, "process_character_reply", new=generate) as process, \\
+             patch.object(bot, "_deliver_turn", new=AsyncMock()) as deliver:
+            spoken = await bot._continue_character_exchange(
+                channel, rem, {"text": "เธอคิดยังไง", "next_speaker_id": "origami"},
+                "group:9", already_spoken={"rem", "isla"}, batch_id="m1")
+        self.assertEqual(spoken, {"rem", "isla", "origami"})
+        process.assert_called_once()
+        self.assertEqual(process.await_args.args[1].id, "origami")
+        deliver.assert_awaited_once()
+        await bot.close()
+
+    async def test_a_character_exchange_stops_on_a_repeat_or_missing_invitation(self):
+        bot = AiraBot()
+        channel = MagicMock(spec=discord.TextChannel)
+        isla = Character("isla", "Isla", ("Isla",), Path("isla.md"))
+        rem = Character("rem", "Rem", ("Rem",), Path("rem.md"))
+        with patch.object(discord_app, "load_characters", return_value=[isla, rem]), \\
+             patch.object(discord_app, "process_character_reply", new=AsyncMock()) as process:
+            spoken = await bot._continue_character_exchange(
+                channel, isla, {"text": "จบแล้ว", "next_speaker_id": "isla"},
+                "group:9", already_spoken={"isla"})
+            self.assertEqual(spoken, {"isla"})
+            process.assert_not_awaited()
+            spoken = await bot._continue_character_exchange(
+                channel, isla, {"text": "จบแล้ว", "next_speaker_id": ""},
+                "group:9", already_spoken={"isla"})
+            self.assertEqual(spoken, {"isla"})
+            process.assert_not_awaited()
+        await bot.close()
+
+
 class AvatarTests(unittest.IsolatedAsyncioTestCase):
     """Each character shows its own face on its webhook."""
 
