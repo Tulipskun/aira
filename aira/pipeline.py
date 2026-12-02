@@ -173,58 +173,6 @@ def room_history(session_key: str, token_budget: int | None = HISTORY_WINDOW_TOK
     return list(reversed(kept))
 
 
-def _transcript_with_replies(rows: list[dict], names: dict[str, str]) -> tuple[list[str], int, str]:
-    """Mark which user messages stayed unanswered and report the trailing silence run."""
-    def label_of(row: dict) -> str:
-        return _row_label(row, names)
-
-    index = _quote_index(rows)
-    lines: list[str] = []
-    last_speaker = ""
-    answering = ""
-    for index_row, row in enumerate(rows):
-        reply_note = _reply_note(row, index, label_of)
-        if row.get("role") == "model":
-            speaker = label_of(row)
-            last_speaker = str(row.get("character_id") or last_speaker)
-            target = reply_note or (f" (ตอบ {answering})" if answering else "")
-            lines.append(f"{speaker}{target}: {row.get('text') or ''}")
-            continue
-        answering = label_of(row)
-        lines.append(f"{answering}{reply_note}: {row.get('text') or ''}")
-        following = rows[index_row + 1] if index_row + 1 < len(rows) else None
-        if following is None or following.get("role") == "user":
-            lines.append("(ข้อความนี้ยังไม่มีตัวละครตอบ)")
-    trailing = 0
-    for row in reversed(rows):
-        if row.get("role") == "model":
-            break
-        trailing += 1
-    return lines, trailing, last_speaker
-
-
-def _conversation_focus(rows: list[dict], names: dict[str, str]) -> str:
-    """Describe the last few exchanges so the decision can see who talks with whom."""
-    exchanges: list[str] = []
-    current_user = ""
-    answered: list[str] = []
-    for row in rows:
-        if row.get("role") == "model":
-            speaker = names.get(str(row.get("character_id") or "")) or "ตัวละคร"
-            if speaker not in answered:
-                answered.append(speaker)
-            continue
-        if current_user and answered:
-            exchanges.append(f"{current_user} ↔ {', '.join(answered)}")
-        current_user = str(row.get("user_name") or "ผู้ใช้")
-        answered = []
-    if current_user and answered:
-        exchanges.append(f"{current_user} ↔ {', '.join(answered)}")
-    elif current_user:
-        exchanges.append(f"{current_user} (ยังไม่มีใครตอบ)")
-    return "ลำดับการคุยล่าสุด: " + " | ".join(exchanges[-4:]) if exchanges else ""
-
-
 def sample_memory(character_session: str, avoid: str = "", user_id: str | None = None) -> str:
     """A memory this character has of the last person in the room, never another user's private facts.
 
@@ -255,16 +203,6 @@ def sample_memory(character_session: str, avoid: str = "", user_id: str | None =
         texts.sort(key=lambda text: overlap_ratio(text, avoid) if avoid else 0.0)
         return texts[0]
     return ""
-
-
-def idle_candidate_order(session_key: str) -> list[Character]:
-    """Who has been quiet the longest starts the conversation when the room wakes."""
-    characters = load_characters()
-    last_seen: dict[str, int] = {}
-    for index, row in enumerate(store.get_history(200, session_key)):
-        if row.get("role") == "model" and row.get("character_id"):
-            last_seen[str(row["character_id"])] = index
-    return sorted(characters, key=lambda item: last_seen.get(item.id, -1))
 
 
 async def select_characters(message: dict, prepared_media=None, superseded=None) -> list[Character]:
