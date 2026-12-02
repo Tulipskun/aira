@@ -62,9 +62,9 @@ def _discord_row(message) -> dict | None:
     """One Discord message as a history row, or None when it carries no conversation.
 
     A line posted through a webhook is a character speaking, and the name the room sees is
-    the only thing that says who. The work log and the thinking placeholder are the bot
-    talking to itself, so they are left out; a character's card keeps only the words it
-    ended up saying.
+    the only thing that says who. The work log and the typing notice are the bot talking
+    to itself, so they are left out; a character's card keeps only the words it ended up
+    saying.
     """
     author = getattr(message, "author", None)
     if author is None:
@@ -75,7 +75,7 @@ def _discord_row(message) -> dict | None:
         parts = []
         for embed in getattr(message, "embeds", []) or []:
             description = str(getattr(embed, "description", "") or "").strip()
-            if not description or description == CharacterTurn.THINKING:
+            if not description or description.startswith("💭"):
                 continue
             if str(getattr(embed, "title", "") or "").startswith("🔧"):
                 continue
@@ -216,7 +216,7 @@ class CharacterTurn:
     """
 
     LIMIT = 12
-    THINKING = "💭 กำลังคิด…"
+    TYPING = "💭 กำลังพิมพ์…"
 
     def __init__(self, channel, character, webhook_factory, fallback_text: str = "กำลังทำงาน"):
         self.channel = channel
@@ -229,11 +229,11 @@ class CharacterTurn:
         self.fallback_text = fallback_text
 
     async def start(self) -> None:
-        """Show that the turn has begun, so a slow answer is not a silent room."""
+        """Show that the character is writing, so a slow answer is not a silent room."""
         async with self._lock:
             if self.message is not None:
                 return
-            await self._write(make_embed(self.THINKING, color=self.character.color))
+            await self._write(make_embed(self.TYPING, color=self.character.color))
 
     async def note(self, character, call: str) -> None:
         if character.id != self.character.id:
@@ -269,7 +269,7 @@ class CharacterTurn:
             if self.webhook is not None:
                 await self.webhook.delete_message(int(self.message.id))
         except discord.HTTPException:
-            log.debug("Could not remove the thinking message", exc_info=True)
+            log.debug("Could not remove the typing notice", exc_info=True)
         finally:
             self.message = None
 

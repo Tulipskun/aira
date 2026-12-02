@@ -266,7 +266,7 @@ class CharacterTurnTests(unittest.IsolatedAsyncioTestCase):
         turn, isla, channel, webhook, sent = self._turn()
         await turn.start()
         first = webhook.send.await_args.kwargs["embed"]
-        self.assertEqual(first.description, discord_app.CharacterTurn.THINKING)
+        self.assertEqual(first.description, discord_app.CharacterTurn.TYPING)
         self.assertEqual(first.colour.value, isla.color)
         await turn.start()
         self.assertEqual(webhook.send.await_count, 1)
@@ -350,7 +350,7 @@ class BatchPipelineTests(unittest.IsolatedAsyncioTestCase):
             await bot._process_batch(batch)
         webhook.send.assert_awaited_once()
         self.assertEqual(webhook.send.await_args.kwargs["embed"].description,
-                         discord_app.CharacterTurn.THINKING)
+                         discord_app.CharacterTurn.TYPING)
         embed = webhook.edit_message.await_args.kwargs["embed"]
         self.assertEqual(embed.description, "ได้เลย")
         self.assertEqual(embed.colour.value, character.color)
@@ -358,7 +358,7 @@ class BatchPipelineTests(unittest.IsolatedAsyncioTestCase):
         await bot.close()
 
     async def test_a_failed_turn_takes_its_placeholder_out_of_the_room(self):
-        """A turn that dies must not leave "กำลังคิด" hanging under the conversation."""
+        """A turn that dies must not leave "กำลังพิมพ์" hanging under the conversation."""
 
         class FakeChannel:
             def __init__(self):
@@ -391,7 +391,7 @@ class BatchPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ไม่สำเร็จ", channel.send.await_args.kwargs["embed"].description)
         webhook.send.assert_awaited_once()
         self.assertEqual(webhook.send.await_args.kwargs["embed"].description,
-                         discord_app.CharacterTurn.THINKING)
+                         discord_app.CharacterTurn.TYPING)
         webhook.delete_message.assert_awaited_once_with(7)
         await bot.close()
 
@@ -450,14 +450,14 @@ class HistoryRebuildTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(last[5], "isla")
         await bot.close()
 
-    async def test_the_work_log_and_the_placeholder_are_not_history(self):
+    async def test_the_work_log_and_the_typing_notice_are_not_history(self):
         bot = AiraBot()
         isla = Character("isla", "Isla", ("Isla",), Path("isla.md"))
-        thinking = self._message(2, discord_app.CharacterTurn.THINKING, character="isla")
+        typing_notice = self._message(2, discord_app.CharacterTurn.TYPING, character="isla")
         working = self._message(1, "**Isla** ใช้ `read_file`", character="isla")
         working.embeds = [SimpleNamespace(description="**Isla** ใช้ `read_file`", title="🔧 กำลังทำงาน")]
         channel = self.FakeChannel([self._message(3, "จริงเหรอ", character="isla"),
-                                    working, thinking])
+                                    working, typing_notice])
         with patch.object(discord_app, "load_characters", return_value=[isla]), \
              patch.object(discord_app.store, "save_message") as saved, \
              patch.object(discord_app.store, "db") as db:
