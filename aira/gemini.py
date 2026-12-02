@@ -77,6 +77,16 @@ def _client(stage: str) -> genai.Client:
     return _clients[key]
 
 
+def api_client(stage: str) -> genai.Client:
+    """The plain Gemini API client (a model that takes search grounding)."""
+    return _client(stage)
+
+
+def live_client(stage: str) -> genai.Client:
+    """The Live (WebSocket) client, for a session that stays open across turns."""
+    return _live_client(stage)
+
+
 def _live_client(stage: str) -> genai.Client:
     """Gemini Live 3.8 is served on the v1beta Gemini API endpoint."""
     key = _key(stage)
@@ -372,6 +382,22 @@ async def decide_speakers(shared_input: str, questions: dict[str, str]) -> dict[
             for key, answer in (getattr(response, "answers", None) or {}).items()}
 
 
+async def decide_opening(shared_input: str, characters: dict[str, str]) -> str:
+    """Whether the quiet room should be opened again, and by whom.
+
+    The same yes/no channel the speaker choice uses: a score above the threshold means the
+    model thinks there is something to say, and the highest score names who says it.
+    """
+    questions = {
+        key: (f"ห้องเงียบมานานแล้ว {name} มีเรื่องที่ควรเริ่มพูดตอนนี้จริง ๆ หรือไม่ "
+              "ถ้าไม่มีอะไรน่าสนใจจริง ให้ตอบไม่")
+        for key, name in characters.items()
+    }
+    scores = await decide_speakers(shared_input, questions)
+    best = max(characters, key=lambda key: scores.get(key, 0.0))
+    return best if scores.get(best, 0.0) >= SPEAKER_THRESHOLD else ""
+
+
 async def decide_speaker(shared_input: str, candidates: dict[str, str]) -> str:
     """Which one of them answers. The question has no "nobody" option on purpose.
 
@@ -405,108 +431,58 @@ async def decide_speaker(shared_input: str, candidates: dict[str, str]) -> str:
     return picked if picked in candidates else ""
 
 
-async def decide_open_thread(transcript: str, candidates: dict[str, str]) -> str:
-    """Let the decision model say which line the room still owes an answer to.
+async def decide_addressed(shared_input: str, candidates: dict[str, str]) -> str:
+    """Who the line is talking to, decided from meaning rather than spelling.
 
-    ``candidates`` maps an option id to the line itself; ``none`` is always an
-    option. Returns the id it picked (``none`` when nothing is pending).
+    ``candidates`` maps an id to a short description; ``none`` is always an option.
+    A misspelled name still resolves here, which a list of names cannot do.
     """
-    client = _live_client("gemini1")  # the decision model is served on v1beta only
-    criteria = {f"m{index}": f"{speaker}: {text}"[:160]
-                for index, (speaker, text) in enumerate(candidates.items(), start=1)}
-    criteria["none"] = "ไม่มีเรื่องค้าง ทุกคนคุยจบแล้ว"
-    payload = {"hang": {
+    client = _live_client("gemini1")
+    criteria = dict(candidates)
+    criteria["none"] = "ไม่ได้เจาะจงตัวใดตัวหนึ่ง"
+    payload = {"who": {
         "type": "choice",
-        "criteria": criteria,
+        "criteria": {key: value[:160] for key, value in criteria.items()},
         "instructions": (
-            "อ่านบทสนทนาล่าสุดของห้องใน input แล้วเลือกว่ามีเรื่องใดที่ยังค้างอยู่จริง "
-            "เรื่องค้างหมายถึง มีคำถามที่ยังไม่มีใครตอบ มีคำสัญญาที่ยังไม่ได้ทำ "
-            "หรือหัวข้อที่ถูกทิ้งไว้กลางทางแล้วไม่มีใครพูดต่อ "
-            "การถามตอบกันไปมาระหว่างสมาชิกตามปกติไม่นับว่าค้าง "
-            "ถ้าไม่มีเรื่องค้างจริงให้เลือก none เท่านั้น"
+            "อ่านข้อความล่าสุดของผู้ใช้ใน input แล้วเลือกว่ากำลังเรียก กำลังถาม "
+            "หรือกำลังพูดกับตัวใดตัวหนึ่งเป็นการเฉพาะหรือไม่ "
+            "ชื่ออาจพิมพ์ผิด เพี้ยน หรือเขียนไม่เหมือนเดิม ให้ดูเจตนาเป็นหลัก "
+            "ถ้าไม่ได้เจาะจงใคร (คุยกับทั้งห้อง พูดลอย ๆ หรือเล่าเรื่อง) ให้เลือก none"
         ),
     }}
     started = time.monotonic()
-    estimate = estimate_tokens(transcript) + estimate_tokens(payload["hang"]["instructions"])
-    reservation = await decision_token_budget.reserve(estimate, label="open_thread")
+    estimate = estimate_tokens(shared_input) + sum(
+        estimate_tokens(value) for value in criteria.values())
+    reservation = await decision_token_budget.reserve(estimate, label="addressed")
     response = await client.aio.decisions.create(
-        model=f"models/{config.decision_model}", input=transcript, questions=payload,
-    )
-    answer = (getattr(response, "answers", None) or {}).get("hang")
-    chosen = str(getattr(answer, "choice", "none") or "none")
+        model=f"models/{config.decision_model}", input=shared_input, questions=payload)
     usage = getattr(response, "usage", None)
     spent = getattr(usage, "total_tokens", None)
     await decision_token_budget.settle(reservation, int(spent) if spent else estimate)
-    log.info("Gemini open-thread decision: pick=%s options=%s ms=%s tokens=%s decision_tpm_left=%s",
-             chosen, len(criteria), int((time.monotonic() - started) * 1000),
+    answer = (getattr(response, "answers", None) or {}).get("who")
+    chosen = str(getattr(answer, "choice", "none") or "none")
+    log.info("Gemini addressed decision: pick=%s options=%s ms=%s tokens=%s decision_tpm_left=%s",
+             chosen, list(criteria), int((time.monotonic() - started) * 1000),
              spent or "unreported", decision_token_budget.available_tokens())
-    return chosen
-
-
-EVENT_INSTRUCTION = (
-    "คุณเป็นผู้ช่วยเบื้องหลังของห้องแชทนี้ หน้าที่คือหาเรื่องใหม่ให้ห้องได้คุยกัน "
-    "เขียนเป็นประโยคภาษาไทยสั้น ๆ 1 ประโยค ที่ตัวละครในห้องจะหยิบไปคุยต่อได้จริง "
-    "ห้ามแต่งบทพูดของตัวละคร ห้ามอธิบาย ห้ามใส่เครื่องหมายคำพูด "
-    "ตอบกลับมาเป็นประโยคเดียวเท่านั้น"
-)
-
-
-MATERIAL_INSTRUCTION = (
-    "คุณเป็นแหล่งไอเดียของห้องแชทนี้ หน้าที่คือสร้าง 'วัตถุดิบ' 1 อย่างที่ยังไม่เคยใช้\n"
-    "ให้เลือก 'สไตล์' ของวัตถุดิบก่อน 1 สไตล์ (ตั้งชื่อสั้น ๆ เองตามธรรมชาติ เช่น ข่าว ความรู้ "
-    "ประวัติศาสตร์ เรื่องตลก ปรัชญา สถานการณ์สมมุติ กีฬา ดนตรี อาหาร เทคโนโลยี สภาพอากาศ) "
-    "แล้วเขียนวัตถุดิบตามสไตล์นั้น 1-2 ประโยค\n"
-    "ข้อกำหนด: ต้องเป็นสไตล์ที่ต่างจากรายการที่ห้ามใช้ และวัตถุดิบต้องต่างจากรายการที่ห้ามใช้ "
-    "ห้ามอ้างถึงห้องแชทนี้หรือตัวละครในห้อง\n"
-    'ตอบเป็น JSON เท่านั้น: {"style": "...", "material": "..."}'
-)
-MATERIAL_SCHEMA = {"type": "object", "properties": {
-    "style": {"type": "string"}, "material": {"type": "string"}},
-    "required": ["style", "material"]}
-
-
-async def generate_material(avoid: list[str] | None = None,
-                            avoid_styles: list[str] | None = None) -> tuple[str, str]:
-    """One request that invents raw material in a style it has not used recently."""
-    prompt = "สร้างวัตถุดิบใหม่ 1 อย่าง"
-    if avoid_styles:
-        prompt += "\n\nห้ามใช้สไตล์เหล่านี้:\n" + "\n".join(
-            f"- {item}" for item in avoid_styles[:6])
-    if avoid:
-        prompt += "\n\nห้ามซ้ำกับวัตถุดิบเหล่านี้:\n" + "\n".join(
-            f"- {item}" for item in avoid[:8])
-    raw = await _create_live_response(
-        "gemini1", [{"type": "text", "text": prompt}], MATERIAL_INSTRUCTION,
-        response_schema=MATERIAL_SCHEMA, temperature=1.3)
-    try:
-        parsed = json.loads(raw)
-        style = " ".join(str(parsed.get("style") or "").split())[:40]
-        material = " ".join(str(parsed.get("material") or "").split())[:240]
-        if material:
-            return style or "ทั่วไป", material
-    except ValueError:
-        log.warning("Material came back unreadable; using the text as is")
-    return "ทั่วไป", " ".join(raw.split())[:240]
-
-
-async def generate_event(material: str) -> str:
-    """One separate request that turns fresh material into something to talk about."""
-    text = await _create_live_response(
-        "gemini1", [{"type": "text", "text": material or "(ไม่มีวัตถุดิบ)"}],
-        EVENT_INSTRUCTION, temperature=1.0)
-    return " ".join(text.split())[:200]
+    return chosen if chosen in candidates else ""
 
 
 async def _create_live_response(stage: str, input_parts: list[dict], system_instruction: str,
                                 response_schema: dict | None = None,
                                 debug_context: dict | None = None,
                                 max_output_tokens: int | None = None,
-                                temperature: float | None = None) -> str:
+                                temperature: float | None = None,
+                                model: str | None = None,
+                                thinking_level: str | None = None,
+                                budget=None) -> str:
     key_attempts = 0
     retry = 0
     attempt = 0
     max_keys = max(1, len(_keys(stage)))
-    chosen_model = config.gemini2_model if stage == "gemini2" else config.gemini1_model
+    chosen_model = model or (config.gemini2_model if stage == "gemini2" else config.gemini1_model)
+    ledger = budget or live_token_budget
+    if thinking_level is None and chosen_model == config.gemini1_model:
+        thinking_level = config.cast_thinking_level
     content_parts = _live_parts(input_parts)
     if response_schema:
         system_instruction = "\n\n".join([
@@ -531,6 +507,8 @@ async def _create_live_response(stage: str, input_parts: list[dict], system_inst
         system_instruction=system_instruction,
         generation_config=(types.GenerationConfig(temperature=temperature)
                            if temperature is not None else None),
+        thinking_config=(types.ThinkingConfig(thinking_level=thinking_level)
+                         if thinking_level else None),
         context_window_compression=types.ContextWindowCompressionConfig(
             trigger_tokens=compression_trigger,
             sliding_window=types.SlidingWindow(target_tokens=int(compression_trigger * 0.9)),
@@ -559,7 +537,7 @@ async def _create_live_response(stage: str, input_parts: list[dict], system_inst
                 f"Gemini input estimate ({estimate}) exceeds the safe context budget "
                 f"({context_budget}/{input_limit}); trim conversation history or attachments"
             )
-        reservation = await live_token_budget.reserve(estimate, label=stage)
+        reservation = await ledger.reserve(estimate, label=stage)
         usage_tokens = None
         usage_detail = None
         try:
@@ -590,7 +568,7 @@ async def _create_live_response(stage: str, input_parts: list[dict], system_inst
                                         output.append(part.text)
                         if server_content and getattr(server_content, "turn_complete", False):
                             break
-            await live_token_budget.settle(reservation, usage_tokens)
+            await ledger.settle(reservation, usage_tokens)
             result = "".join(output).strip()
             debug_dump({**debug_meta, "event": "response", "text": result,
                         "estimated_tokens": estimate, "usage_tokens": usage_tokens})
@@ -605,14 +583,14 @@ async def _create_live_response(stage: str, input_parts: list[dict], system_inst
                 usage_detail.get("tool_input", "unreported"),
                 usage_detail.get("cached", "unreported"),
                 usage_detail.get("total", "unreported"), estimate, input_limit,
-                live_token_budget.available_tokens(), live_token_budget.capacity,
+                ledger.available_tokens(), ledger.capacity,
             )
             if not result:
                 raise RuntimeError("Gemini Live completed without a text response")
             return result
         except Exception as exc:
             status = _status(exc)
-            await live_token_budget.settle(
+            await ledger.settle(
                 reservation, 0 if status == 429 and usage_tokens is None else usage_tokens,
             )
             debug_dump({**debug_meta, "event": "error", "error": {
@@ -628,6 +606,16 @@ async def _create_live_response(stage: str, input_parts: list[dict], system_inst
                 continue
             raise
     raise RuntimeError(f"All API keys rate limited for {stage}")
+
+
+async def generate_live_text(stage: str, input_parts: list[dict], system_instruction: str,
+                             model: str, budget, thinking_level: str | None = None,
+                             max_output_tokens: int | None = None) -> str:
+    """One live turn on a model and an allowance of its own (used by Gemini-chan)."""
+    return await _create_live_response(
+        stage, input_parts, system_instruction, model=model, budget=budget,
+        thinking_level=thinking_level, max_output_tokens=max_output_tokens,
+    )
 
 
 async def generate_text(stage: str, prompt: str, system_instruction: str,
@@ -688,23 +676,66 @@ def _salvage_reply(raw: str) -> str:
         return match.group(1).strip()
 
 
-def _salvage_character_reply(raw: str) -> dict | None:
-    """Keep the reply text when the audio transcription stopped inside the JSON object."""
-    reply = _salvage_reply(raw)
-    if not reply:
-        # The cut landed before any field value: the turn was plain speech, which is still
-        # exactly what the character wanted to say. Anything that looks like JSON stays out.
-        spoken = (raw or "").strip()
-        if not spoken or "{" in spoken or "}" in spoken or len(spoken) > 400:
-            return None
-        log.warning("Salvaged a prose character answer: chars=%s", len(spoken))
-        return {"reply": spoken, "summary": "", "memory": "", "relationship": "",
-                "character_relationships": [], "next_speaker_id": "", "mood": "",
-                "color": None, "select_image": "none"}
-    log.warning("Salvaged a truncated character answer: chars=%s raw_chars=%s", len(reply), len(raw or ""))
-    return {"reply": reply, "summary": "", "memory": "", "relationship": "",
-            "character_relationships": [], "next_speaker_id": "", "mood": "",
-            "color": None, "select_image": "none"}
+NAMED_COLORS = {
+    "red": "ED4245", "blue": "3498DB", "green": "57F287", "yellow": "FEE75C",
+    "pink": "E91E63", "purple": "9B59B6", "orange": "E67E22", "white": "FFFFFF",
+    "black": "000000", "grey": "95A5A6", "gray": "95A5A6", "cyan": "1ABC9C",
+    "teal": "11806A", "gold": "F1C40F", "navy": "34495E",
+    "แดง": "ED4245", "ชมพู": "E91E63", "ม่วง": "9B59B6", "ฟ้า": "3498DB",
+    "น้ำเงิน": "34495E", "เขียว": "1F8B4C", "เหลือง": "F1C40F", "ส้ม": "E67E22",
+    "ขาว": "FFFFFF", "ดำ": "2C2F33", "เทา": "95A5A6", "คราม": "206694",
+}
+
+
+EMOTION_INSTRUCTION = (
+    "อ่านข้อความของตัวละครนี้แล้วบอกอารมณ์ที่สื่อออกมา และเลือกภาพสีหน้าที่เข้าที่สุด\n"
+    "ตอบ JSON เท่านั้น: {\"mood\": \"อารมณ์สั้น ๆ ภาษาไทย 1-3 คำ\", "
+    "\"color\": \"สี HEX 6 หลักที่เข้ากับอารมณ์\", \"image\": \"ชื่อไฟล์จากรายการ หรือ none\"}\n"
+)
+
+
+def _pick_image(value, character_id: str | None, exclude: tuple[str, ...]) -> str:
+    """The frame the model chose, or the one that has gone unused the longest."""
+    chosen = _normalize_image(str(value or ""), character_id)
+    if chosen and chosen not in exclude:
+        return chosen
+    fresh = [name for name in _image_names(character_id) if name not in exclude]
+    return fresh[0] if fresh else (chosen or "")
+
+
+async def describe_emotion(text: str, character_id: str, model: str | None = None,
+                           exclude: tuple[str, ...] = ()) -> dict:
+    """What a reply feels like, read off the reply itself.
+
+    The Live model answers with speech, not with fields, so the emotion and the frame are
+    chosen afterwards by a small text model from the same catalogue the cast used before.
+    """
+    spoken = str(text or "").strip()
+    if not spoken:
+        return {"mood": "", "color": None, "image": ""}
+    catalog = _image_catalog_prompt(character_id, exclude)
+    client = _live_client("gemini1")
+    prompt = "\n".join([
+        EMOTION_INSTRUCTION,
+        "ภาพที่ใช้ได้:\n" + catalog,
+        "ข้อความ:\n" + spoken[:1500],
+    ])
+    try:
+        response = await asyncio.wait_for(
+            client.aio.models.generate_content(
+                model=model or config.emotion_model,
+                contents=prompt,
+                config=types.GenerateContentConfig(response_mime_type="application/json")),
+            timeout=20.0)
+        parsed = _extract_object(response.text or "") or {}
+    except Exception:
+        log.warning("Emotion read failed; the character keeps its own colour", exc_info=True)
+        return {"mood": "", "color": None, "image": ""}
+    return {
+        "mood": str(parsed.get("mood") or "").strip()[:60],
+        "color": normalize_color(parsed.get("color")),
+        "image": _pick_image(parsed.get("image"), character_id, exclude),
+    }
 
 
 async def generate_json(stage: str, prompt: str, system_instruction: str,
@@ -733,6 +764,95 @@ async def generate_json(stage: str, prompt: str, system_instruction: str,
             log.info("Not retrying the structured answer: newer messages are waiting")
             break
     return salvage(raw) if salvage is not None else None
+
+
+async def decide_open_thread(transcript: str, candidates: dict[str, str]) -> str:
+    """Let the decision model say which line the room still owes an answer to.
+
+    ``candidates`` maps an option id to the line itself; ``none`` is always an
+    option. Returns the id it picked (``none`` when nothing is pending).
+    """
+    client = _live_client("gemini1")  # the decision model is served on v1beta only
+    criteria = {f"m{index}": f"{speaker}: {text}"[:160]
+                for index, (speaker, text) in enumerate(candidates.items(), start=1)}
+    criteria["none"] = "ไม่มีเรื่องค้าง ทุกคนคุยจบแล้ว"
+    payload = {"hang": {
+        "type": "choice",
+        "criteria": criteria,
+        "instructions": (
+            "อ่านบทสนทนาล่าสุดของห้องใน input แล้วเลือกว่ามีเรื่องใดที่ยังค้างอยู่จริง "
+            "เรื่องค้างหมายถึง มีคำถามที่ยังไม่มีใครตอบ มีคำสัญญาที่ยังไม่ได้ทำ "
+            "หรือหัวข้อที่ถูกทิ้งไว้กลางทางแล้วไม่มีใครพูดต่อ "
+            "การถามตอบกันไปมาระหว่างสมาชิกตามปกติไม่นับว่าค้าง "
+            "ถ้าไม่มีเรื่องค้างจริงให้เลือก none เท่านั้น"
+        ),
+    }}
+    started = time.monotonic()
+    estimate = estimate_tokens(transcript) + estimate_tokens(payload["hang"]["instructions"])
+    reservation = await decision_token_budget.reserve(estimate, label="open_thread")
+    response = await client.aio.decisions.create(
+        model=f"models/{config.decision_model}", input=transcript, questions=payload,
+    )
+    answer = (getattr(response, "answers", None) or {}).get("hang")
+    chosen = str(getattr(answer, "choice", "none") or "none")
+    usage = getattr(response, "usage", None)
+    spent = getattr(usage, "total_tokens", None)
+    await decision_token_budget.settle(reservation, int(spent) if spent else estimate)
+    log.info("Gemini open-thread decision: pick=%s options=%s ms=%s tokens=%s decision_tpm_left=%s",
+             chosen, len(criteria), int((time.monotonic() - started) * 1000),
+             spent or "unreported", decision_token_budget.available_tokens())
+    return chosen
+
+
+async def generate_material(avoid: list[str] | None = None,
+                            avoid_styles: list[str] | None = None) -> tuple[str, str]:
+    """One request that invents raw material in a style it has not used recently."""
+    prompt = "สร้างวัตถุดิบใหม่ 1 อย่าง"
+    if avoid_styles:
+        prompt += "\n\nห้ามใช้สไตล์เหล่านี้:\n" + "\n".join(
+            f"- {item}" for item in avoid_styles[:6])
+    if avoid:
+        prompt += "\n\nห้ามซ้ำกับวัตถุดิบเหล่านี้:\n" + "\n".join(
+            f"- {item}" for item in avoid[:8])
+    raw = await _create_live_response(
+        "gemini1", [{"type": "text", "text": prompt}], MATERIAL_INSTRUCTION,
+        response_schema=MATERIAL_SCHEMA, temperature=1.3)
+    try:
+        parsed = json.loads(raw)
+        style = " ".join(str(parsed.get("style") or "").split())[:40]
+        material = " ".join(str(parsed.get("material") or "").split())[:240]
+        if material:
+            return style or "ทั่วไป", material
+    except ValueError:
+        log.warning("Material came back unreadable; using the text as is")
+    return "ทั่วไป", " ".join(raw.split())[:240]
+
+
+async def generate_event(material: str) -> str:
+    """One separate request that turns fresh material into something to talk about."""
+    text = await _create_live_response(
+        "gemini1", [{"type": "text", "text": material or "(ไม่มีวัตถุดิบ)"}],
+        EVENT_INSTRUCTION, temperature=1.0)
+    return " ".join(text.split())[:200]
+
+
+def _salvage_character_reply(raw: str) -> dict | None:
+    """Keep the reply text when the audio transcription stopped inside the JSON object."""
+    reply = _salvage_reply(raw)
+    if not reply:
+        # The cut landed before any field value: the turn was plain speech, which is still
+        # exactly what the character wanted to say. Anything that looks like JSON stays out.
+        spoken = (raw or "").strip()
+        if not spoken or "{" in spoken or "}" in spoken or len(spoken) > 400:
+            return None
+        log.warning("Salvaged a prose character answer: chars=%s", len(spoken))
+        return {"reply": spoken, "summary": "", "memory": "", "relationship": "",
+                "character_relationships": [], "next_speaker_id": "", "mood": "",
+                "color": None, "select_image": "none"}
+    log.warning("Salvaged a truncated character answer: chars=%s raw_chars=%s", len(reply), len(raw or ""))
+    return {"reply": reply, "summary": "", "memory": "", "relationship": "",
+            "character_relationships": [], "next_speaker_id": "", "mood": "",
+            "color": None, "select_image": "none"}
 
 
 async def generate_character_reply(prompt: str, context: str,

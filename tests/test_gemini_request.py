@@ -59,7 +59,7 @@ class GeminiRequestTests(unittest.TestCase):
             ))
         self.assertEqual(output, '{"Isla":"Hello"}')
         request = live.calls[0]
-        self.assertEqual(request["model"], "gemini-3.8-live")
+        self.assertEqual(request["model"], "gemini-3.8-live-extended-thinking")
         self.assertEqual(request["config"].response_modalities, ["AUDIO"])
         self.assertIsInstance(request["config"].output_audio_transcription, gemini.types.AudioTranscriptionConfig)
         self.assertTrue(request["config"].system_instruction.startswith("system"))
@@ -127,61 +127,6 @@ class GeminiRequestTests(unittest.TestCase):
         # The queued message owns the next turn, so the stale attempt is not repeated.
         self.assertEqual(len(live.calls), 1)
 
-    def test_truncated_character_answer_keeps_the_spoken_reply(self):
-        truncated = '{"reply": "สวัสดีค่ะ ยินดีต้อนรับนะคะ", "summary": "ต้'
-        server_content = SimpleNamespace(
-            model_turn=SimpleNamespace(parts=[SimpleNamespace(text=None)]),
-            output_transcription=SimpleNamespace(text=truncated),
-            turn_complete=True,
-        )
-        live = FakeLive([SimpleNamespace(server_content=server_content)])
-        fake_client = SimpleNamespace(aio=SimpleNamespace(live=live))
-        with (
-            patch.object(gemini, "_live_client", return_value=fake_client),
-            patch.object(gemini, "_model_input_limit", return_value=131072),
-            patch.object(gemini, "live_token_budget", SlidingWindowTokenBudget(limit=1_000_000)),
-        ):
-            output = asyncio.run(gemini.generate_character_reply("system", "context"))
-        self.assertEqual(output["reply"], "สวัสดีค่ะ ยินดีต้อนรับนะคะ")
-        self.assertEqual(output["mood"], "")
-        self.assertIsNone(output["color"])
-        self.assertEqual(len(live.calls), 2)
-
-    def test_prose_only_answer_is_kept_when_the_json_never_started(self):
-        prose = 'ไม่ต้องกังวลนะคะ ฉันอยู่ตรงนี้นะ'
-        server_content = SimpleNamespace(
-            model_turn=SimpleNamespace(parts=[SimpleNamespace(text=None)]),
-            output_transcription=SimpleNamespace(text=prose),
-            turn_complete=True,
-        )
-        live = FakeLive([SimpleNamespace(server_content=server_content)])
-        fake_client = SimpleNamespace(aio=SimpleNamespace(live=live))
-        with (
-            patch.object(gemini, "_live_client", return_value=fake_client),
-            patch.object(gemini, "_model_input_limit", return_value=131072),
-            patch.object(gemini, "live_token_budget", SlidingWindowTokenBudget(limit=1_000_000)),
-        ):
-            output = asyncio.run(gemini.generate_character_reply("system", "context"))
-        self.assertEqual(output["reply"], prose)
-
-    def test_json_like_output_without_a_finished_reply_is_never_published(self):
-        # Looks like JSON but no complete reply field: nothing usable may reach Discord.
-        broken = '{"summary": "x", "mood": kom'
-        server_content = SimpleNamespace(
-            model_turn=SimpleNamespace(parts=[SimpleNamespace(text=None)]),
-            output_transcription=SimpleNamespace(text=broken),
-            turn_complete=True,
-        )
-        live = FakeLive([SimpleNamespace(server_content=server_content)])
-        fake_client = SimpleNamespace(aio=SimpleNamespace(live=live))
-        with (
-            patch.object(gemini, "_live_client", return_value=fake_client),
-            patch.object(gemini, "_model_input_limit", return_value=131072),
-            patch.object(gemini, "live_token_budget", SlidingWindowTokenBudget(limit=1_000_000)),
-        ):
-            with self.assertRaises(ValueError):
-                asyncio.run(gemini.generate_character_reply("system", "context"))
-
     def test_decide_speakers_asks_the_decision_model_once_per_character(self):
         captured = {}
 
@@ -232,7 +177,7 @@ class GeminiRequestTests(unittest.TestCase):
             settings_path = Path(directory) / "settings.json"
             with patch.object(config_module, "SETTINGS_PATH", settings_path):
                 cfg = config_module.Config()
-                self.assertEqual(cfg.gemini1_model, "gemini-3.8-live")
+                self.assertEqual(cfg.gemini1_model, "gemini-3.8-live-extended-thinking")
                 self.assertEqual(cfg.gemini2_model, "gemini-3.8-live")
 
     def test_legacy_default_models_are_upgraded_but_custom_models_are_preserved(self):
@@ -248,7 +193,7 @@ class GeminiRequestTests(unittest.TestCase):
             }), encoding="utf-8")
             with patch.object(config_module, "SETTINGS_PATH", settings_path):
                 cfg = config_module.Config()
-                self.assertEqual(cfg.gemini1_model, "gemini-3.8-live")
+                self.assertEqual(cfg.gemini1_model, "gemini-3.8-live-extended-thinking")
                 self.assertEqual(cfg.gemini2_model, "gemini-3.8-live")
             settings_path.write_text(json.dumps({
                 "gemini1Model": "custom-model-a", "gemini2Model": "custom-model-b",
@@ -271,90 +216,6 @@ class GeminiRequestTests(unittest.TestCase):
                 with patch.object(gemini.config, "gemini2_keys", []):
                     self.assertEqual(gemini._keys("gemini1"), ["one", "two"])
                     self.assertEqual(gemini._keys("gemini2"), ["shared"])
-
-    def test_character_reply_forwards_media_and_memory_tool_context(self):
-        server_content = SimpleNamespace(
-            model_turn=SimpleNamespace(parts=[SimpleNamespace(text=None)]),
-            output_transcription=SimpleNamespace(text='{"reply":"Hello","memory":"","relationship":"same"}'),
-            turn_complete=True,
-        )
-        live = FakeLive([SimpleNamespace(server_content=server_content)])
-        fake_client = SimpleNamespace(aio=SimpleNamespace(live=live))
-        media = [{"type": "image", "data": "aGVsbG8=", "mime_type": "image/png"}]
-        with (
-            patch.object(gemini, "_live_client", return_value=fake_client),
-            patch.object(gemini, "_model_input_limit", return_value=131072),
-            patch.object(gemini, "live_token_budget", SlidingWindowTokenBudget(limit=1_000_000)),
-        ):
-            result = asyncio.run(gemini.generate_character_reply(
-                "character prompt", "context\nMemory: Alice likes tea", media,
-                {"user_id": "42", "user_name": "Alice", "turn_id": "t1"},
-            ))
-        self.assertEqual(result["reply"], "Hello")
-        sent = live.sessions[0].sent[0]["turns"]
-        self.assertEqual(sent.parts[1].inline_data.mime_type, "image/png")
-        self.assertIn("Alice likes tea", sent.parts[0].text)
-
-
-
-    def test_invalid_character_json_is_never_returned_as_user_reply(self):
-        async def fake_generate(*args, **kwargs):
-            return '```json\n{"reply":"", "summary":"bad" "next_speaker_id":"bocchi"}\n```'
-        with patch.object(gemini, "generate_text", side_effect=fake_generate):
-            with self.assertRaisesRegex(ValueError, "raw output was not sent"):
-                asyncio.run(gemini.generate_character_reply("prompt", "context"))
-
-    def test_expression_image_catalogs_are_isolated_per_character(self):
-        import tempfile
-        from pathlib import Path
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "isla").mkdir()
-            (root / "isla" / "isla_face.jpg").write_bytes(b"isla")
-            (root / "rem").mkdir()
-            (root / "rem" / "rem_smile.png").write_bytes(b"rem")
-            (root / "bocchi").mkdir()
-            (root / "bocchi" / "bocchi_nervous.webp").write_bytes(b"bocchi")
-            with patch.object(gemini.config, "images_dir", root):
-                self.assertEqual(gemini._image_names("isla"), ["isla_face.jpg"])
-                self.assertEqual(gemini._image_names("rem"), ["rem_smile.png"])
-                self.assertEqual(gemini._image_names("bocchi"), ["bocchi_nervous.webp"])
-                self.assertEqual(gemini._normalize_image("isla_face.jpg", "rem"), "")
-                self.assertEqual(gemini._normalize_image("rem_smile.png", "rem"), "rem_smile.png")
-                self.assertIn("rem_smile.png", gemini._image_catalog_prompt("rem"))
-                self.assertNotIn("isla_face.jpg", gemini._image_catalog_prompt("rem"))
-
-    def test_shared_character_reply_parses_emotion_color_and_expression_image(self):
-        async def fake_generate(stage, prompt, system, **kwargs):
-            self.assertEqual(stage, "gemini1")
-            required = kwargs["schema"]["required"]
-            self.assertIn("mood", required)
-            self.assertIn("color", required)
-            self.assertIn("select_image", required)
-            return ('{"reply":"ยินดีที่ได้คุย","summary":"ทักทาย","memory":"",'
-                    '"relationship":"เริ่มสนิทกัน","character_relationships":[],"next_speaker_id":"",'
-                    '"mood":"มีความสุข","color":"#12ABEF","select_image":"smile.png",'
-                    '"add_facts":[{"text":"Alice ชอบชา","owner_user_id":"123",'
-                    '"confirmed_by_owner":true}],"add_nicknames":["คนรักชา"]}')
-        with patch.object(gemini, "generate_text", side_effect=fake_generate), \
-             patch.object(gemini, "_image_names", return_value=["smile.png"]):
-            result = asyncio.run(gemini.generate_character_reply("prompt", "context"))
-        self.assertEqual(result["reply"], "ยินดีที่ได้คุย")
-        self.assertEqual(result["mood"], "มีความสุข")
-        self.assertEqual(result["color"], 0x12ABEF)
-        self.assertEqual(result["image"], "smile.png")
-        self.assertEqual(result["facts"], [{"text": "Alice ชอบชา", "owner_user_id": "123",
-                                          "confirmed_by_owner": True, "replaces_fact": ""}])
-        self.assertEqual(result["nicknames"], ["คนรักชา"])
-
-    def test_reply_parser_reads_directional_character_relationships(self):
-        parsed = gemini.parse_reply(
-            '{"Isla":"สวัสดี","summery":"คุยกับ Nova",'
-            '"relationships":[{"target_character_id":"nova","relationship":"ไว้ใจ Nova"}]}'
-        )
-        self.assertEqual(parsed["relationships"], [
-            {"target_character_id": "nova", "relationship": "ไว้ใจ Nova"},
-        ])
 
 class DecisionLedgerTests(unittest.TestCase):
     def test_a_decision_is_billed_to_the_decision_ledger_not_the_room(self):

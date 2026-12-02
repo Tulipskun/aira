@@ -6,6 +6,8 @@
 #   scripts/aira.sh stop              graceful stop, force kill after the drain window
 #   scripts/aira.sh restart           stop + start
 #   scripts/aira.sh deploy [--force]  pull origin/main, run the tests, restart, verify
+#   scripts/aira.sh keycheck          say whether the Gemini key comes from the
+#                                     environment or from .aira/settings.json (no values)
 #
 # Deploy aborts before touching the running bot when the pull or the test suite fails.
 set -euo pipefail
@@ -14,9 +16,14 @@ APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOG="${AIRA_LOG:-/root/aira-live.log}"
 BRANCH="${AIRA_BRANCH:-main}"
 HEALTH_URL="http://127.0.0.1:8091/health"
-PATTERN='^\.venv/bin/python -u main\.py$'
+PATTERN='^\.venv/bin/python( -u)? main\.py$'
+# Anything else that is still running main.py is a stray from an older start.
+STRAY='main\.py$'
 OFFSET_FILE="${AIRA_LOG:-/root/aira-live.log}.offset"
 DRAIN_SECONDS="${AIRA_DRAIN_SECONDS:-60}"
+# Optional: a file outside the repository that exports the keys for this process only.
+# Nothing is written there by this script; it only reads it when it exists.
+ENV_FILE="${AIRA_ENV_FILE:-$HOME/.aira.env}"
 
 cd "$APP_DIR"
 
@@ -24,8 +31,54 @@ app_pid() { pgrep -f "$PATTERN" | head -1 || true; }
 
 running() { [ -n "$(app_pid)" ]; }
 
+stray_pids() {
+  local keep
+  keep="$(app_pid)"
+  pgrep -f "$STRAY" | while read -r pid; do
+    [ "$pid" = "$keep" ] && continue
+    echo "$pid"
+  done
+}
+
+kill_strays() {
+  local pids
+  pids="$(stray_pids)"
+  [ -z "$pids" ] && return 0
+  echo "stopping stray bot processes: $(echo $pids)"
+  # shellcheck disable=SC2086
+  kill -TERM $pids 2>/dev/null || true
+  sleep 3
+  pids="$(stray_pids)"
+  if [ -n "$pids" ]; then
+    # shellcheck disable=SC2086
+    kill -9 $pids 2>/dev/null || true
+    sleep 1
+  fi
+  pids="$(stray_pids)"
+  if [ -n "$pids" ]; then
+    echo "REFUSING to start while stray processes remain: $(echo $pids)" >&2
+    return 1
+  fi
+}
+
+load_env_file() {
+  [ -f "$ENV_FILE" ] || return 0
+  local mode
+  mode="$(stat -c '%a' "$ENV_FILE" 2>/dev/null || echo '')"
+  case "$mode" in
+    600|400) ;;
+    *) echo "warning: $ENV_FILE is $mode; secrets should be 600" >&2 ;;
+  esac
+  set -a
+  # shellcheck disable=SC1090
+  . "$ENV_FILE"
+  set +a
+}
+
 start() {
   local pid
+  kill_strays || return 1
+  load_env_file
   pid="$(app_pid)"
   if [ -n "$pid" ]; then
     echo "already running (pid $pid)"
@@ -44,17 +97,19 @@ start() {
 }
 
 stop() {
-  local pid waited=0
-  pid="$(app_pid)"
-  if [ -z "$pid" ]; then
+  local pid waited=0 pids
+  pids="$(pgrep -f "$PATTERN")"
+  if [ -z "$pids" ]; then
     echo "not running"
     return 0
   fi
-  kill -TERM "$pid" 2>/dev/null || true
-  while kill -0 "$pid" 2>/dev/null; do
+  # shellcheck disable=SC2086
+  kill -TERM $pids 2>/dev/null || true
+  while pgrep -f "$PATTERN" > /dev/null; do
     if [ "$waited" -ge "$DRAIN_SECONDS" ]; then
-      echo "drain exceeded ${DRAIN_SECONDS}s, forcing kill of $pid"
-      kill -9 "$pid" 2>/dev/null || true
+      echo "drain exceeded ${DRAIN_SECONDS}s, forcing kill of $(echo $pids)"
+      # shellcheck disable=SC2086
+      kill -9 $(pgrep -f "$PATTERN") 2>/dev/null || true
       sleep 1
       break
     fi
@@ -82,6 +137,19 @@ wait_health() {
   return 1
 }
 
+keycheck() {
+  local source="file"
+  if [ -n "${AIRA_GEMINI_KEYS:-}${AIRA_GEMINI1_KEYS:-}${GEMINI_API_KEY:-}" ]; then
+    source="env"
+  elif [ -f "$ENV_FILE" ] && grep -qE 'AIRA_GEMINI_KEYS|AIRA_GEMINI1_KEYS|GEMINI_API_KEY' "$ENV_FILE" 2>/dev/null; then
+    source="env ($ENV_FILE)"
+  fi
+  if [ "$source" = "file" ] && ! grep -q "ApiKeys" .aira/settings.json 2>/dev/null; then
+    source="missing"
+  fi
+  echo "gemini key source: $source"
+}
+
 status() {
   echo "dir        $APP_DIR"
   printf 'commit     %s (origin/%s %s)\n' "$(head_commit)" "$BRANCH" "$(git rev-parse --short "origin/$BRANCH" 2>/dev/null || echo '?')"
@@ -92,6 +160,7 @@ status() {
     echo "process    not running"
   fi
   echo "log        $LOG ($(wc -l < "$LOG") lines)"
+  echo "$(keycheck)"
   local payload
   payload="$(health)"
   if [ -n "$payload" ]; then
@@ -119,6 +188,7 @@ deploy() {
   echo "$before -> $after"
 
   echo "== tests =="
+  load_env_file
   if ! .venv/bin/python -m unittest discover -s tests 2>&1 | tail -3; then
     echo "tests failed; the running bot is untouched" >&2
     return 1
@@ -150,8 +220,9 @@ case "${1:-status}" in
   restart) stop; start; wait_health 30 || true; status ;;
   deploy) deploy "${2:-}" ;;
   status) status ;;
+  keycheck) keycheck ;;
   *)
-    echo "usage: $0 {status|start|stop|restart|deploy [--force]}" >&2
+    echo "usage: $0 {status|start|stop|restart|deploy [--force]|keycheck}" >&2
     exit 2
     ;;
 esac

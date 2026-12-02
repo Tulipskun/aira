@@ -6,27 +6,31 @@ from unittest.mock import AsyncMock, patch
 
 from aira import pipeline
 from aira.characters import Character
-from aira.token_budget import HISTORY_WINDOW_TOKENS
 from aira.store import Store, utc_now
 
 
-class PipelineTests(unittest.IsolatedAsyncioTestCase):
+def team():
+    return [
+        Character("gemini-chan", "Gemini-chan", ("Gemini-chan",), Path("gemini-chan.md"),
+                  "เขียนโค้ดหลักของโปรเจกต์", 0x9B7BE8, True, True),
+        Character("isla", "Isla", ("Isla",), Path("isla.md"),
+                  "ดูแล UX/UI และสิ่งที่ผู้ใช้เห็น", 0xC7A8E8, True, True),
+        Character("origami", "Origami", ("Origami",), Path("origami.md"),
+                  "รีวิวโค้ดและตรวจความปลอดภัย", 0xBFC7D1, True, True),
+    ]
+
+
+
+
+
+class SelectionTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.store = Store(Path(self.temp.name) / "pipeline.db")
-        self.generate = AsyncMock(return_value={
-            "reply": "สวัสดี", "summary": "ทักทาย", "memory": "",
-            "relationship": "เราเริ่มคุ้นเคยและคุยกันได้อย่างสบายใจ",
-            "relationships": [], "next_speaker_id": "rem",
-            "mood": "ดีใจ", "color": 0x123456, "image": "smile.png", "rps": None,
-        })
         self.patches = [
             patch.object(pipeline, "store", self.store),
-            patch.object(pipeline, "embed", new=AsyncMock(return_value=[0.25, 0.75])),
-            patch.object(pipeline, "search_memories_by_vector", return_value=[]),
-            patch.object(pipeline, "recall_episodes", new=AsyncMock(return_value=[])),
-            patch.object(pipeline, "generate_character_reply", new=self.generate),
-            patch.object(pipeline, "_spawn", side_effect=lambda coroutine: coroutine.close()),
+            patch.object(pipeline, "load_characters", return_value=team()),
+            patch.object(pipeline, "room_history", return_value=[]),
         ]
         for item in self.patches:
             item.start()
@@ -37,245 +41,40 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.store.close()
         self.temp.cleanup()
 
-    async def test_a_persons_message_gets_the_answer_the_model_picked(self):
-        chars = [
-            Character("isla", "Isla", ("Isla",), Path("isla.md")),
-            Character("rem", "Rem", ("Rem",), Path("rem.md")),
-            Character("bocchi", "Bocchi", ("Bocchi",), Path("bocchi.md")),
-        ]
-        with patch.object(pipeline, "load_characters", return_value=chars), \
-             patch.object(pipeline, "decide_speaker", new=AsyncMock(return_value="bocchi")) as chooser:
-            selected = await pipeline.select_characters({
-                "text": "วันนี้เป็นยังไง", "session_key": "group:99", "user_id": "alice", "user": "Alice",
-            })
-        self.assertEqual([item.id for item in selected], ["bocchi"])
-        chooser.assert_awaited_once()
 
-    async def test_the_character_the_message_speaks_to_is_offered_to_the_choice(self):
-        chars = [
-            Character("isla", "Isla", ("Isla",), Path("isla.md")),
-            Character("origami", "Origami Tobiichi", ("Origami", "โอริกามิ"), Path("origami.md")),
-        ]
-        captured = {}
 
-        async def fake_choice(shared_input, candidates):
-            captured["input"] = shared_input
-            captured["candidates"] = candidates
-            return "origami"
 
-        with patch.object(pipeline, "load_characters", return_value=chars), \
-             patch.object(pipeline, "decide_speaker", new=AsyncMock(side_effect=fake_choice)):
-            selected = await pipeline.select_characters({"text": "โอริกามิ ไปไหนมา",
-                                                        "session_key": "group:addressed"})
-        self.assertEqual([item.id for item in selected], ["origami"])
-        self.assertIn("ถูกเรียกชื่อในข้อความนี้", captured["candidates"]["origami"])
-        self.assertNotIn("ถูกเรียกชื่อในข้อความนี้", captured["candidates"]["isla"])
-        self.assertIn("เบาะแสเท่านั้น", captured["input"])
 
-    async def test_a_person_is_never_left_unanswered_when_the_choice_fails(self):
-        chars = [
-            Character("isla", "Isla", ("Isla",), Path("isla.md")),
-            Character("rem", "Rem", ("Rem",), Path("rem.md")),
-        ]
-        with patch.object(pipeline, "load_characters", return_value=chars), \
-             patch.object(pipeline, "decide_speaker", new=AsyncMock(side_effect=RuntimeError("down"))):
-            selected = await pipeline.select_characters({"text": "ข้อความทั่วไป", "session_key": "group:99"})
-        self.assertEqual(len(selected), 1)
-        self.assertIn(selected[0].id, {"isla", "rem"})
+    async def test_another_bots_message_is_not_answered(self):
+        selected = await pipeline.select_characters({
+            "text": "มีใครอยู่ไหม", "session_key": "group:1", "user_id": "bot", "user": "Bot",
+            "is_bot": True,
+        })
+        self.assertEqual(selected, [])
 
-    async def test_an_empty_choice_still_answers_somebody(self):
-        # decide_speaker returns "" when the model names somebody outside the roster.
-        chars = [Character("isla", "Isla", ("Isla",), Path("isla.md"))]
-        with patch.object(pipeline, "load_characters", return_value=chars), \
-             patch.object(pipeline, "decide_speaker", new=AsyncMock(return_value="")):
-            selected = await pipeline.select_characters({"text": "ข้อความทั่วไป", "session_key": "group:99"})
-        self.assertEqual([item.id for item in selected], ["isla"])
 
-    async def test_the_selector_sees_what_is_still_unanswered(self):
-        chars = [
-            Character("isla", "Isla", ("Isla",), Path("isla.md")),
-            Character("rem", "Rem", ("Rem",), Path("rem.md")),
-        ]
-        session = "group:silence"
-        self.store.save_message("model", "เดี๋ยวเรมไปดูให้นะคะ", utc_now(), session, None, "Rem", None, None, "rem")
-        self.store.save_message("user", "ว่าไงบ้าง", utc_now(), session, "1", "Farris", None, None)
-        self.store.save_message("user", "น้องเงียบเลย 5555", utc_now(), session, "2", "Yuuta", None, None)
-        captured = {}
 
-        async def fake_choice(shared_input, candidates):
-            captured["prompt"] = shared_input
-            return "rem"
+class RoomWindowTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.temp.name) / "window.db")
+        self.patch = patch.object(pipeline, "store", self.store)
+        self.patch.start()
 
-        with patch.object(pipeline, "load_characters", return_value=chars), \
-             patch.object(pipeline, "decide_speaker", new=AsyncMock(side_effect=fake_choice)):
-            selected = await pipeline.select_characters({
-                "text": "น้องเงียบเลย 5555", "session_key": session, "user_id": "2", "user": "Yuuta",
-            })
-        self.assertEqual([item.id for item in selected], ["rem"])
-        self.assertIn("จำนวนข้อความท้ายห้องที่ยังไม่มีตัวละครตอบ: 2", captured["prompt"])
-
-    async def test_a_laugh_from_a_person_still_gets_one_answer(self):
-        chars = [
-            Character("isla", "Isla", ("Isla",), Path("isla.md")),
-            Character("rem", "Rem", ("Rem",), Path("rem.md")),
-        ]
-        session = "group:noise"
-        self.store.save_message("model", "ค่ะ", utc_now(), session, None, "Rem", None, None, "rem")
-        self.store.save_message("user", "55555", utc_now(), session, "1", "Yuuta", None, None)
-        with patch.object(pipeline, "load_characters", return_value=chars), \
-             patch.object(pipeline, "decide_speaker", new=AsyncMock(return_value="rem")):
-            selected = await pipeline.select_characters({
-                "text": "55555", "session_key": session, "user_id": "1", "user": "Yuuta",
-            })
-        self.assertEqual([item.id for item in selected], ["rem"])
-
-    async def test_another_bots_message_still_needs_a_reason_to_be_answered(self):
-        chars = [
-            Character("isla", "Isla", ("Isla",), Path("isla.md")),
-            Character("rem", "Rem", ("Rem",), Path("rem.md")),
-        ]
-        with patch.object(pipeline, "load_characters", return_value=chars), \
-             patch.object(pipeline, "decide_speakers", new=AsyncMock(
-                 return_value={"isla": 0.12, "rem": 0.09})):
-            self.assertEqual(await pipeline.select_characters({
-                "text": "ระบบได้อัปเดตข้อมูลเรียบร้อย", "session_key": "group:bot", "is_bot": True,
-            }), [])
-
-    async def test_room_wide_greeting_asks_the_selector_for_everyone_named(self):
-        chars = [
-            Character("isla", "Isla", ("Isla",), Path("isla.md")),
-            Character("rem", "Rem", ("Rem",), Path("rem.md")),
-            Character("bocchi", "Bocchi", ("Bocchi", "โบจจิ", "บจจิ"), Path("bocchi.md")),
-            Character("origami", "Origami Tobiichi", ("Origami", "โอริกามิ"), Path("origami.md")),
-        ]
-        captured = {}
-
-        async def fake_generate(shared_input, questions):
-            captured["prompt"] = shared_input
-            return {"bocchi": 0.8, "isla": 0.75, "origami": 0.79, "rem": 0.81}
-
-        with patch.object(pipeline, "load_characters", return_value=chars), \
-             patch.object(pipeline, "decide_speakers", new=AsyncMock(side_effect=fake_generate)):
-            selected = await pipeline.select_characters({
-                "text": "บจจิ, เรม, โอริกามิ, ไอลาๆๆ ทักทายเพื่อนใหม่กันหน่อย",
-                "session_key": "group:greet",
-            })
-        self.assertEqual({item.id for item in selected}, {"bocchi", "isla", "origami", "rem"})
-        self.assertIn("ชื่อที่ตัวจับชื่อเห็นในข้อความนี้ (เบาะแสเท่านั้น", captured["prompt"])
-
-    async def test_broadcast_word_keeps_the_selector_in_charge(self):
-        chars = [
-            Character("isla", "Isla", ("Isla",), Path("isla.md")),
-            Character("rem", "Rem", ("Rem",), Path("rem.md")),
-            Character("origami", "Origami Tobiichi", ("Origami", "โอริกามิ"), Path("origami.md")),
-        ]
-        with patch.object(pipeline, "load_characters", return_value=chars), \
-             patch.object(pipeline, "decide_speakers", new=AsyncMock(
-                 return_value={"isla": 0.7, "rem": 0.66, "origami": 0.72})) as selector:
-            selected = await pipeline.select_characters({
-                "text": "ทุกคนทักทายโอริกามิกันหน่อย", "session_key": "group:greet2",
-            })
-        self.assertEqual({item.id for item in selected}, {"isla", "rem", "origami"})
-        selector.assert_awaited_once()
-
-    async def test_every_character_can_be_selected_in_one_turn(self):
-        chars = [
-            Character("isla", "Isla", ("Isla",), Path("isla.md")),
-            Character("rem", "Rem", ("Rem",), Path("rem.md")),
-            Character("bocchi", "Bocchi", ("Bocchi",), Path("bocchi.md")),
-            Character("origami", "Origami Tobiichi", ("Origami",), Path("origami.md")),
-        ]
-        captured = {}
-
-        async def fake_generate(shared_input, questions):
-            captured["prompt"] = shared_input
-            return {item.id: 0.8 for item in chars}
-
-        with patch.object(pipeline, "load_characters", return_value=chars), \
-             patch.object(pipeline, "decide_speakers", new=AsyncMock(side_effect=fake_generate)):
-            selected = await pipeline.select_characters({
-                "text": "ทุกคนทักทายโอริกามิกันหน่อย", "session_key": "group:all",
-            })
-        # Room-wide requests follow the room order, not the model's list order.
-        self.assertEqual([item.id for item in selected], [item.id for item in chars])
-
-    async def test_a_call_to_the_whole_room_wakes_every_character(self):
-        chars = [
-            Character("isla", "Isla", ("Isla",), Path("isla.md")),
-            Character("rem", "Rem", ("Rem",), Path("rem.md")),
-            Character("bocchi", "Bocchi", ("Bocchi",), Path("bocchi.md")),
-            Character("origami", "Origami Tobiichi", ("Origami",), Path("origami.md")),
-        ]
-        with patch.object(pipeline, "load_characters", return_value=chars), \
-             patch.object(pipeline, "decide_speakers", new=AsyncMock(
-                 return_value={item.id: 0.85 for item in chars})):
-            selected = await pipeline.select_characters({
-                "text": "ทุกคนคิดว่ายังไงบ้าง", "session_key": "group:room4",
-            })
-        self.assertEqual({item.id for item in selected}, {item.id for item in chars})
-
-    async def test_no_speaker_cap_lets_every_character_answer(self):
-        chars = [Character(f"c{index}", f"C{index}", (f"C{index}",), Path(f"c{index}.md"))
-                 for index in range(6)]
-        with patch.object(pipeline, "load_characters", return_value=chars), \
-             patch.object(pipeline, "decide_speakers", new=AsyncMock(
-                 return_value={item.id: 0.9 for item in chars})):
-            selected = await pipeline.select_characters({
-                "text": "ทุกคนช่วยแชร์ความเห็นหน่อย", "session_key": "group:nocap",
-            })
-        self.assertEqual({item.id for item in selected}, {item.id for item in chars})
-
-    async def test_the_model_names_the_line_the_room_still_owes(self):
-        session = "group:thread"
-        self.store.save_message("user", "แล้วพรุ่งนี้ไปไหนกันดี", utc_now(), session, "1", "Yuuta")
-        with patch.object(pipeline.gemini, "decide_open_thread", return_value="m1") as decided:
-            self.assertEqual(await pipeline.open_thread(session), "แล้วพรุ่งนี้ไปไหนกันดี")
-        self.assertTrue(decided.await_args.args[0].startswith("Yuuta: แล้วพรุ่งนี้ไปไหนกันดี"))
-
-    async def test_a_question_between_characters_is_settled_by_the_model(self):
-        session = "group:bantar"
-        self.store.save_message("model", "วันนี้ฝึกซ้อมกันหนักมากเลยนะคะ", utc_now(), session,
-                                None, "Rem", None, None, "rem")
-        self.store.save_message("model", "คุณโอริกามิจะซ้อมต่อไหมคะ?", utc_now(), session,
-                                None, "Isla", None, None, "isla")
-        with patch.object(pipeline.gemini, "decide_open_thread", return_value="none"):
-            self.assertEqual(await pipeline.open_thread(session), "")
-
-    async def test_one_message_is_judged_once(self):
-        session = "group:once"
-        self.store.save_message("user", "ไปไหนกันดี", utc_now(), session, "1", "Yuuta")
-        with patch.object(pipeline.gemini, "decide_open_thread", return_value="none") as decided:
-            await pipeline.open_thread(session)
-            await pipeline.open_thread(session)
-        self.assertEqual(decided.await_count, 1)
-
-    async def test_a_failed_judgement_leaves_the_room_settled(self):
-        session = "group:broken"
-        self.store.save_message("user", "ไปไหนกันดี", utc_now(), session, "1", "Yuuta")
-        with patch.object(pipeline.gemini, "decide_open_thread", side_effect=RuntimeError("down")):
-            self.assertEqual(await pipeline.open_thread(session), "")
+    def tearDown(self):
+        self.patch.stop()
+        self.store.close()
+        self.temp.cleanup()
 
     def test_the_room_is_read_back_to_a_token_window(self):
-        session = "group:window"
-        for index in range(200):
-            self.store.save_message("user", f"ข้อความยาวพอสมควรหมายเลข {index} " * 3, utc_now(),
-                                    session, "1", "Yuuta")
-        window = pipeline.room_history(session)
-        total = sum(pipeline.message_cost(row) for row in window)
-        self.assertLessEqual(total, HISTORY_WINDOW_TOKENS)
-        self.assertGreater(len(window), 1)
-        self.assertEqual(window[-1]["text"].strip(), ("ข้อความยาวพอสมควรหมายเลข 199 " * 3).strip())
+        for index in range(40):
+            self.store.save_message("user", f"ข้อความยาว {index} " * 40, utc_now(),
+                                    "group:9", "1", "Alice")
+        window = pipeline.room_history("group:9", token_budget=1500)
+        self.assertLess(len(window), 40)
+        self.assertEqual(window[-1]["text"], "ข้อความยาว 39 " * 40)
+        self.assertEqual(len(pipeline.room_history("group:9", token_budget=None)), 40)
 
-    def test_a_picture_in_the_room_shortens_the_window(self):
-        session = "group:window-media"
-        for index in range(80):
-            self.store.save_message("user", f"ข้อความ {index}", utc_now(), session, "1", "Yuuta")
-        plain = len(pipeline.room_history(session))
-        for index in range(20):
-            self.store.save_message("user", "ดูรูปนี้สิ", utc_now(), session, "1", "Yuuta",
-                                    media_summary="แนบรูป 2 รูป: ภาพทุ่งดอกไม้, ภาพพระอาทิตย์ตก")
-        with_media = len(pipeline.room_history(session))
-        self.assertLess(with_media, plain + 20)
 
     def test_the_invented_material_is_remembered_so_it_is_not_reused(self):
         session = "group:material"
@@ -594,10 +393,15 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         }, SimpleNamespace(parts=[], summary="", file_names=[]))
         self.assertEqual(result["session_key"], "user:alice")
         self.assertEqual(self.store.count_messages(session_key="user:alice"), 2)
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_a_reply_shows_which_line_it_answers(self):
+        row = self.store.save_message("user", "เป็นไงบ้าง", utc_now(), "group:9", "1", "Alice",
+                                      discord_message_id="m1")
+        self.store.save_message("model", "เรียบร้อย", utc_now(), "group:9", None, "Isla",
+                                "isla", reply_to_message_id="m1")
+        lines, _, _ = pipeline._transcript_with_replies(
+            self.store.get_history(10, "group:9"), {"isla": "Isla"})
+        self.assertTrue(any("ตอบกลับ Alice" in line for line in lines), lines)
+        self.assertTrue(row > 0)
 
 
 class FrameVarietyTests(unittest.IsolatedAsyncioTestCase):
@@ -611,41 +415,178 @@ class FrameVarietyTests(unittest.IsolatedAsyncioTestCase):
         self.gemini = gemini_module
         self.temp = tempfile.TemporaryDirectory()
         self.store = Store(Path(self.temp.name) / "frames.db")
-        self.patch = patch.object(pipeline, "store", self.store)
-        self.patch.start()
+
+
+class EmotionTests(unittest.IsolatedAsyncioTestCase):
+    """The reply's mood and frame come from the reply itself."""
+
+    async def test_a_reply_is_read_for_its_mood_and_frame(self):
+        from aira import gemini
+        answer = '{"mood":"ตื่นเต้น","color":"#9B7BE8","image":"gemini-chan_02.png"}'
+
+        class FakeModels:
+            async def generate_content(self, **_kwargs):
+                return SimpleNamespace(text=answer)
+
+        client = SimpleNamespace(aio=SimpleNamespace(models=FakeModels()))
+        with patch.object(gemini, "_live_client", return_value=client), \
+             patch.object(gemini, "_image_names",
+                          return_value=["gemini-chan_01.png", "gemini-chan_02.png"]):
+            emotion = await gemini.describe_emotion("เจอแล้ว!", "gemini-chan")
+        self.assertEqual(emotion["mood"], "ตื่นเต้น")
+        self.assertEqual(emotion["color"], 0x9B7BE8)
+        self.assertEqual(emotion["image"], "gemini-chan_02.png")
+
+    async def test_a_frame_outside_the_catalogue_becomes_the_least_used_one(self):
+        from aira import gemini
+
+        class FakeModels:
+            async def generate_content(self, **_kwargs):
+                return SimpleNamespace(text='{"mood":"เฉย","color":"#ffffff","image":"nope.png"}')
+
+        client = SimpleNamespace(aio=SimpleNamespace(models=FakeModels()))
+        with patch.object(gemini, "_live_client", return_value=client), \
+             patch.object(gemini, "_image_names", return_value=["x.png"]):
+            emotion = await gemini.describe_emotion("ok", "isla")
+        self.assertEqual(emotion["image"], "x.png")
+
+
+class PermissionTests(unittest.TestCase):
+    def test_a_command_costs_the_level_it_needs(self):
+        from aira import permissions
+        from aira.config import config
+        with patch.object(config, "permission_level", 3):
+            self.assertEqual(permissions.allowed("bash", {"command": "ls"}), "")
+            self.assertIn("ระดับ 4", permissions.allowed("bash", {"command": "git push origin main"}))
+            self.assertIn("ระดับ 5", permissions.allowed("bash", {"command": "pkill -f main.py"}))
+        with patch.object(config, "permission_level", 5):
+            self.assertEqual(permissions.allowed("bash", {"command": "git push origin main"}), "")
+
+
+class TaskGateTests(unittest.IsolatedAsyncioTestCase):
+    """Closing a task needs proof, and the workspace follows the task."""
+
+    async def asyncSetUp(self):
+        from aira import assistant
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.temp.name) / "gate.db")
+        self.patches = [patch.object(pipeline, "store", self.store),
+                        patch.object(assistant, "store", self.store)]
+        for item in self.patches:
+            item.start()
 
     async def asyncTearDown(self):
-        self.patch.stop()
+        for item in self.patches:
+            item.stop()
         self.store.close()
         self.temp.cleanup()
 
-    def test_the_catalogue_carries_the_description_and_skips_used_frames(self):
-        import tempfile
-        from pathlib import Path
-        with tempfile.TemporaryDirectory() as directory:
-            folder = Path(directory) / "isla"
-            folder.mkdir()
-            for name in ("a.jpg", "b.jpg", "c.jpg"):
-                (folder / name).write_bytes(b"x")
-            (folder / "manifest.json").write_text(
-                '{"a.jpg": "ยิ้มสงบ", "b.jpg": "โกรธ", "c.jpg": "ตกใจ"}', "utf-8")
-            with patch.object(self.gemini, "_character_image_dir", return_value=folder):
-                text = self.gemini._image_catalog_prompt("isla", ("a.jpg", "b.jpg"))
-        self.assertIn("c.jpg", text)
-        self.assertIn("ตกใจ", text)
-        self.assertNotIn("a.jpg", text)
+    def test_a_task_cannot_be_closed_without_evidence(self):
+        from aira import assistant
+        character = team()[0]
+        created = assistant._task_create("แก้บั๊ก", "", "group:1", character)
+        refused = assistant._task_update(created["task_id"], "completed", "", character)
+        self.assertIn("error", refused)
+        accepted = assistant._task_update(created["task_id"], "completed",
+                                          "python -m unittest: 164 OK", character)
+        self.assertEqual(accepted["status"], "completed")
 
-    def test_a_repeated_pick_becomes_the_longest_unused_frame(self):
+    def test_priority_orders_the_queue_and_dependencies_hold_a_task(self):
+        self.store.add_task("slow", "group:1", "ช้า", "", utc_now(), priority=5)
+        self.store.add_task("fast", "group:1", "ด่วน", "", utc_now(), priority=1,
+                            depends_on="slow")
+        self.assertEqual([row["id"] for row in self.store.open_tasks("group:1")], ["fast", "slow"])
+        self.assertEqual(self.store.get_task("fast")["depends_on"], "slow")
+
+    def test_a_workspace_can_be_chosen_and_left(self):
+        from aira import assistant
+        from aira.config import config
+        with patch.object(config, "workspace_root", Path(self.temp.name) / "ws"):
+            chosen = assistant._use_workspace("game")
+            self.assertEqual(chosen["workspace"], "game")
+            self.assertTrue((Path(self.temp.name) / "ws/game").is_dir())
+            assistant.set_workspace(None)
+            self.assertEqual(assistant.active_root(), assistant.ROOT)
+
+
+class AutonomyGateTests(unittest.TestCase):
+    """A blocked task is waiting for a person, so the team must not spin on it."""
+
+    def test_live_work_is_taken_and_finished_work_is_left_alone(self):
+        from aira.discord_app import _task_ready
+        self.assertTrue(_task_ready({"status": "reviewing"}))
+        self.assertTrue(_task_ready({"status": "running"}))
+        self.assertFalse(_task_ready({"status": "completed"}))
+        self.assertFalse(_task_ready({"status": "cancelled"}))
+
+    def test_blocked_work_gets_a_few_spaced_retries(self):
+        from datetime import datetime, timedelta, timezone
+        from aira.discord_app import TASK_RETRY_LIMIT, _task_ready
+        now = datetime.now(timezone.utc)
+        old = (now - timedelta(minutes=30)).isoformat()
+        recent = (now - timedelta(minutes=1)).isoformat()
+        self.assertTrue(_task_ready({"status": "blocked", "attempts": 1,
+                                     "last_attempt_at": old}, now))
+        self.assertFalse(_task_ready({"status": "blocked", "attempts": 1,
+                                      "last_attempt_at": recent}, now))
+        self.assertFalse(_task_ready({"status": "blocked", "attempts": TASK_RETRY_LIMIT,
+                                      "last_attempt_at": old}, now))
+
+    def test_an_attempt_is_counted_on_the_task(self):
+        from aira.store import Store
         import tempfile
         from pathlib import Path
         with tempfile.TemporaryDirectory() as directory:
+            store = Store(Path(directory) / "attempts.db")
+            store.add_task("a1", "group:1", "งาน", "", utc_now())
+            self.assertEqual(store.bump_task_attempt("a1"), 1)
+            self.assertEqual(store.bump_task_attempt("a1"), 2)
+            store.close()
+
+
+class ImageVarietyTests(unittest.IsolatedAsyncioTestCase):
+    """The catalogue says what each frame shows, and a face does not repeat immediately."""
+
+    async def asyncSetUp(self):
+        from aira import gemini as gemini_module
+        self.gemini = gemini_module
+
+    async def test_the_catalogue_carries_the_description(self):
+        import tempfile
+        from pathlib import Path
+        from aira import gemini
+        with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory) / "isla"
             folder.mkdir()
-            for name in ("a.jpg", "b.jpg", "c.jpg"):
-                (folder / name).write_bytes(b"x")
-            with patch.object(self.gemini, "_character_image_dir", return_value=folder):
-                self.store.remember_image("isla", "a.jpg")
-                chosen = pipeline._choose_frame("a.jpg", "isla")
-                self.assertNotEqual(chosen, "a.jpg")
-                self.assertIn(chosen, {"b.jpg", "c.jpg"})
-                self.assertEqual(self.store.recent_images("isla", 1), [chosen])
+            (folder / "isla_calm_01.jpg").write_bytes(b"x")
+            (folder / "isla_angry_02.jpg").write_bytes(b"x")
+            (folder / "manifest.json").write_text(
+                '{"isla_calm_01.jpg": "ยิ้มสงบ", "isla_angry_02.jpg": "โกรธ"}', "utf-8")
+            with patch.object(gemini, "_character_image_dir", return_value=folder):
+                text = gemini._image_catalog_prompt("isla")
+        self.assertIn("ยิ้มสงบ", text)
+        self.assertIn("โกรธ", text)
+
+
+
+class RoomRoutingTests(unittest.TestCase):
+    """One entry point, two kinds of room, chosen by the settings and nothing else."""
+
+    def test_a_named_work_room_is_a_work_room(self):
+        with patch.object(pipeline.config, "work_channels", ["42"]):
+            self.assertTrue(pipeline.is_work_room("42"))
+            self.assertTrue(pipeline.is_work_room(42))
+
+    def test_every_other_room_is_a_conversation(self):
+        with patch.object(pipeline.config, "work_channels", ["42"]):
+            self.assertFalse(pipeline.is_work_room("43"))
+            self.assertFalse(pipeline.is_work_room(None))
+
+    async def test_a_work_room_takes_the_tool_turn(self):
+        with patch.object(pipeline.config, "work_channels", ["42"]), \
+             patch.object(pipeline, "process_assistant_turn") as work:
+            work.return_value = {"text": "done"}
+            answer = await pipeline.process_character_reply(
+                {"session_key": "group:1", "channel": "42"}, Character("isla", "Isla", (), Path("isla.md")))
+        self.assertEqual(answer["text"], "done")
+        work.assert_awaited_once()

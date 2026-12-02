@@ -14,7 +14,7 @@ from .characters import (
 from .config import config
 from . import gemini
 from .gemini import (
-    generate_character_reply, decide_speakers, decide_speaker, SPEAKER_THRESHOLD,
+    generate_character_reply, decide_addressed, decide_speakers, decide_speaker, SPEAKER_THRESHOLD,
     thai_timestamp,
     current_time_block, _image_catalog_prompt,
 )
@@ -24,6 +24,12 @@ from .memory import (
 )
 from .store import store, utc_now
 from .token_budget import HISTORY_WINDOW_TOKENS, IMAGE_TOKENS, estimate_tokens
+
+from . import assistant_pipeline
+from .assistant_pipeline import (
+    build_handoff_question, build_question, decide_handoff, decide_task_owner,
+    process_assistant_turn, work_summary,
+)
 
 log = logging.getLogger("aira.pipeline")
 _background: set[asyncio.Task] = set()
@@ -405,8 +411,22 @@ async def decide_next_speaker(speaker: Character, spoken: str, session_key: str)
     return best if score >= SPEAKER_THRESHOLD else None
 
 
+def is_work_room(channel_id) -> bool:
+    """A work room is named in the settings; every other room is a conversation room."""
+    return str(channel_id or "") in {str(item) for item in config.work_channels}
+
+
 async def process_character_reply(message: dict, character: Character, prepared_media=None,
-                                  input_saved: bool = False, superseded=None) -> dict:
+                                  input_saved: bool = False, superseded=None,
+                                  on_tool=None, next_input=None) -> dict:
+    """One entry point: a character answers, in a work room with tools, elsewhere as a person."""
+    if is_work_room(message.get("channel")):
+        return await process_assistant_turn(message, character, on_tool, next_input)
+    return await _character_reply(message, character, prepared_media, input_saved, superseded)
+
+
+async def _character_reply(message: dict, character: Character, prepared_media=None,
+                           input_saved: bool = False, superseded=None) -> dict:
     """Generate every character turn through one shared memory/relationship/metadata pipeline."""
     started = datetime.now(timezone.utc)
     base_session = str(message["session_key"])
@@ -577,6 +597,7 @@ async def process_character_reply(message: dict, character: Character, prepared_
     raw_prompt = "\n".join([
         load_character_prompt(character),
         "คุณเป็นสมาชิกของกลุ่มแชทนี้ ไม่ใช่ผู้ช่วย และไม่ต้องตอบทุกข้อความ",
+        "ไม่ต้องเสนอตัวรับงานหรือประกาศว่าตัวเองทำอะไรได้ ถ้าไม่มีใครขอ ก็ไม่ต้องบอก",
         "เงียบได้เมื่อไม่มีอะไรอยากพูด แต่ถ้ามีคนเรียกชื่อคุณหรือถามตรง ๆ ให้ตอบ",
         "คุณคุยกับผู้ใช้และตัวละครอื่นได้โดยตรง อ้างบทพูดก่อนหน้าได้ แต่ห้ามพูดแทนคนอื่น",
         "ประวัติห้องทุกคนเห็นร่วมกัน ส่วนความทรงจำและความสัมพันธ์ของคุณเป็นของคุณคนเดียว",

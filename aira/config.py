@@ -1,5 +1,6 @@
 from __future__ import annotations
 import json
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,7 +23,30 @@ def _resolve_path(value: str) -> Path:
 def _load_owner_id() -> str:
     try: return (ROOT / ".aira" / "owner.id").read_text("utf-8").strip()
     except OSError: return ""
+def _env_keys(*names: str) -> list[str]:
+    """Keys from the environment first: a secret kept out of a file cannot be read there."""
+    for name in names:
+        value = os.environ.get(name, "").strip()
+        if value:
+            return _split_keys(value)
+    return []
+
+
+def _keys_from(env_names: tuple[str, ...], setting_names: tuple[str, ...]) -> list[str]:
+    from_env = _env_keys(*env_names)
+    if from_env:
+        return from_env
+    for name in setting_names:
+        value = _setting(name, [])
+        if value:
+            return _split_keys(value)
+    return []
+
+
 def _load_discord_token() -> str:
+    value = os.environ.get("AIRA_DISCORD_TOKEN", "").strip()
+    if value:
+        return value
     try: return (ROOT / ".aira" / "discord.token").read_text("utf-8").strip()
     except OSError: return ""
 @dataclass
@@ -32,23 +56,62 @@ class Config:
     chroma_collection: str = "aira_memories"
     episode_collection: str = "aira_episodes"
     response_channel_id: str = ""
-    gemini_keys: list[str] = field(default_factory=lambda: _split_keys(_setting("geminiApiKeys", [])))
-    gemini1_keys: list[str] = field(default_factory=lambda: _split_keys(_setting("gemini1ApiKeys", _setting("geminiApiKeys", []))))
-    gemini2_keys: list[str] = field(default_factory=lambda: _split_keys(_setting("gemini2ApiKeys", _setting("geminiApiKeys", []))))
-    embedding_keys: list[str] = field(default_factory=lambda: _split_keys(_setting("embeddingApiKeys", _setting("geminiApiKeys", []))))
-    gemini1_model: str = field(default_factory=lambda: _model_setting("gemini1Model", "gemini-3.8-live", ("gemini-3.1-flash-lite", "gemini-3.8-flash")))
+    # Rooms where the characters do work: read, run, write and send files back.
+    # Every other room is a conversation room. Set with AIRA_WORK_CHANNELS or
+    # "workChannels" in settings.json, comma separated channel ids.
+    work_channels: list[str] = field(default_factory=lambda: [
+        item.strip() for item in str(
+            os.environ.get("AIRA_WORK_CHANNELS")
+            or _setting("workChannels", "")
+            or "").split(",") if item.strip()])
+    gemini_keys: list[str] = field(default_factory=lambda: _keys_from(
+        ("AIRA_GEMINI_KEYS", "GEMINI_API_KEY"), ("geminiApiKeys",)))
+    gemini1_keys: list[str] = field(default_factory=lambda: _keys_from(
+        ("AIRA_GEMINI1_KEYS", "AIRA_GEMINI_KEYS", "GEMINI_API_KEY"),
+        ("gemini1ApiKeys", "geminiApiKeys")))
+    gemini2_keys: list[str] = field(default_factory=lambda: _keys_from(
+        ("AIRA_GEMINI2_KEYS", "AIRA_GEMINI_KEYS", "GEMINI_API_KEY"),
+        ("gemini2ApiKeys", "geminiApiKeys")))
+    embedding_keys: list[str] = field(default_factory=lambda: _keys_from(
+        ("AIRA_EMBEDDING_KEYS", "AIRA_GEMINI_KEYS", "GEMINI_API_KEY"),
+        ("embeddingApiKeys", "geminiApiKeys")))
+    gemini1_model: str = field(default_factory=lambda: _model_setting(
+        "gemini1Model", "gemini-3.8-live-extended-thinking",
+        ("gemini-3.1-flash-lite", "gemini-3.8-flash")))
+    # The cast speaks on the thinking model, which only returns its JSON answer at
+    # MEDIUM: at HIGH it finishes thinking after the turn closes and speaks prose.
+    cast_thinking_level: str = field(default_factory=lambda: str(
+        _setting("castThinkingLevel", "MEDIUM")))
     gemini2_model: str = field(default_factory=lambda: _model_setting("gemini2Model", "gemini-3.8-live", ("gemini-3.5-flash-lite", "gemini-3.8-flash")))
     decision_model: str = field(default_factory=lambda: str(_setting("decisionModel", "gemini-decision-1")))
+    assistant_model: str = field(default_factory=lambda: str(
+        _setting("assistantModel", "gemini-3.8-live")))
+    # The emotion and the expression frame are read off a finished reply by a small
+    # text model, because the Live model answers with speech rather than fields.
+    emotion_model: str = field(default_factory=lambda: str(
+        _setting("emotionModel", "gemini-3.5-flash-lite")))
+    # Search runs on a model that can be given Google Search grounding.
+    web_search_model: str = field(default_factory=lambda: str(
+        _setting("webSearchModel", "gemini-2.5-flash-native-audio-latest")))
     embedding_model: str = field(default_factory=lambda: str(_setting("embeddingModel", "gemini-embedding-2")))
     embedding_dimension: int = field(default_factory=lambda: int(_setting("embeddingDimension", 768)))
     sqlite_path: Path = field(default_factory=lambda: _resolve_path(".aira/aira.db"))
     timezone: str = field(default_factory=lambda: str(_setting("timezone", "Asia/Bangkok")))
+    # "tools" means the model acts only through the declared tools: no shell, no execution.
+    # "sandbox" additionally allows bash on this machine.
+    answer_mode: str = field(default_factory=lambda: str(
+        os.environ.get("AIRA_MODE", "").strip() or _setting("answerMode", "sandbox")))
     health_port: int = 8091
+    # Deployments start at "run commands inside the project" and an owner can open the
+    # higher levels from the environment (AIRA_PERMISSION_LEVEL=1..5).
+    idle_chat: bool = field(default_factory=lambda: os.environ.get(
+        "AIRA_IDLE_CHAT", "true").strip().lower() not in {"0", "false", "no"})
+    permission_level: int = field(default_factory=lambda: int(
+        os.environ.get("AIRA_PERMISSION_LEVEL", "3")))
+    workspace_root: Path = field(default_factory=lambda: _resolve_path("workspaces"))
     images_dir: Path = field(default_factory=lambda: _resolve_path("images"))
     image_base_url: str = field(default_factory=lambda: str(_setting(
         "imageBaseUrl", "https://raw.githubusercontent.com/Tulipskun/aira/main/images")).rstrip("/"))
-    gemini1_prompt: Path = field(default_factory=lambda: _resolve_path("prompts/isla.md"))
-    gemini2_prompt: Path = field(default_factory=lambda: _resolve_path("prompts/isla-state.md"))
     key_state_file: Path = field(default_factory=lambda: _resolve_path(".aira/gemini-key-state.json"))
     memory_max_results: int = field(default_factory=lambda: int(_setting("memoryMaxResults", 8)))
     memory_min_similarity: float = field(default_factory=lambda: float(_setting("memoryMinSimilarity", 0.6)))
@@ -56,7 +119,6 @@ class Config:
     episode_max_results: int = field(default_factory=lambda: int(_setting("episodeMaxResults", 5)))
     episode_min_similarity: float = field(default_factory=lambda: float(_setting("episodeMinSimilarity", 0.55)))
     episode_gap_minutes: int = field(default_factory=lambda: int(_setting("episodeGapMinutes", 30)))
-    idle_chat: bool = field(default_factory=lambda: bool(_setting("idleChat", True)))
     debug_payload: bool = field(default_factory=lambda: bool(_setting("debugPayload", False)))
     debug_payload_file: Path = field(default_factory=lambda: _resolve_path(".aira/logs/gemini-payload.json"))
     def validate(self) -> None:
@@ -74,4 +136,5 @@ def save_settings(settings: dict) -> None:
     temporary.replace(path)
     try: path.chmod(0o600)
     except OSError: pass
+
 config = Config()

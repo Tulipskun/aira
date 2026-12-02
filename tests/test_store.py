@@ -50,22 +50,6 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.db.delete_messages(session_key="group:cache", limit=1), 1)
         self.assertEqual([row["text"] for row in self.db.get_history(10, "group:cache")], ["keep"])
 
-    def test_the_idle_wait_survives_a_restart(self):
-        self.assertIsNone(self.db.idle_wait("group:9"))
-        self.db.set_idle_wait("group:9", 42, "2026-11-26T10:30:00+07:00")
-        self.assertEqual(self.db.idle_wait("group:9"),
-                         {"deadline": "2026-11-26T10:30:00+07:00", "marker": 42})
-        # a new message replaces the wait it was measured from
-        self.db.set_idle_wait("group:9", 43, "2026-11-26T11:00:00+07:00")
-        self.assertEqual(self.db.idle_wait("group:9"),
-                         {"deadline": "2026-11-26T11:00:00+07:00", "marker": 43})
-
-    def test_a_day_beat_only_happens_once(self):
-        self.assertFalse(self.db.idle_anchor_done("group:9", "morning", "2026-11-26"))
-        self.db.mark_idle_anchor("group:9", "morning", "2026-11-26")
-        self.assertTrue(self.db.idle_anchor_done("group:9", "morning", "2026-11-26"))
-        self.assertFalse(self.db.idle_anchor_done("group:9", "noon", "2026-11-26"))
-
     def test_a_placeholder_answer_never_becomes_a_relationship(self):
         self.assertFalse(self.db.save_character_pair_relationship("isla", "rem", "ยังไม่เคยสร้างความสัมพันธ์"))
         self.assertEqual(self.db.get_character_pair_relationship("isla", "rem"), "")
@@ -99,20 +83,6 @@ class StoreTests(unittest.TestCase):
                          {"isla": "Nova thinks Isla is kind"})
         self.db.save_character_pair_relationship("nova", "nova", "invalid")
         self.assertEqual(self.db.get_character_pair_relationship("nova", "nova"), "")
-
-
-    def test_autonomous_continuations_are_persisted_updated_and_deleted(self):
-        payload = {"created_at": 1000, "previous": {"character_id": "isla", "next_speaker_id": "rem"}}
-        self.db.save_autonomous_continuation("group:9", "9", payload)
-        self.assertEqual(self.db.autonomous_continuation_count(), 1)
-        payload = {**payload, "channel_id": "9"}
-        self.assertEqual(self.db.get_autonomous_continuation("group:9"), payload)
-        updated = {**payload, "previous": {"character_id": "rem", "next_speaker_id": "bocchi"}}
-        self.db.save_autonomous_continuation("group:9", "9", updated)
-        self.assertEqual(self.db.get_autonomous_continuation("group:9"), updated)
-        self.assertEqual(len(self.db.list_autonomous_continuations()), 1)
-        self.db.delete_autonomous_continuation("group:9")
-        self.assertEqual(self.db.autonomous_continuation_count(), 0)
 
 
     def test_character_profile_updates_are_idempotent_and_owner_scoped(self):

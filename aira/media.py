@@ -5,6 +5,7 @@ import base64
 import io
 import logging
 import mimetypes
+from pathlib import Path
 import re
 import shutil
 from dataclasses import dataclass
@@ -63,6 +64,23 @@ def _allowed_url(url: str) -> bool:
         return False
     host = parsed.hostname.lower().rstrip(".")
     return any(host == domain or host.endswith("." + domain) for domain in ALLOWED_MEDIA_HOSTS)
+
+
+def _store_attachment(inbox, filename: str, data: bytes) -> str:
+    """Write one attachment into the inbox, keeping its name and never overwriting."""
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(filename).name)[:80] or "attachment"
+    try:
+        inbox.mkdir(parents=True, exist_ok=True)
+        target = inbox / safe
+        counter = 1
+        while target.exists():
+            target = inbox / f"{Path(safe).stem}-{counter}{Path(safe).suffix}"
+            counter += 1
+        target.write_bytes(data)
+    except OSError:
+        log.warning("Could not keep attachment %s", filename)
+        return ""
+    return str(target)
 
 
 def _effective_mime(content_type: str | None, filename: str) -> str:
@@ -246,7 +264,13 @@ async def _fetch_source(session: aiohttp.ClientSession, source: dict) -> tuple[b
     return None, False
 
 
-async def prepare_attachments(attachments, content: str = "", embeds=None) -> PreparedMedia:
+async def prepare_attachments(attachments, content: str = "", embeds=None,
+                              inbox=None) -> PreparedMedia:
+    """Read what came in, and keep the raw bytes where a tool can open them again.
+
+    A package the person sent has to exist on disk before anything can be unpacked, edited or
+    sent back, and the model is told the path it can use.
+    """
     sources = list(attachments or [])
     sources.extend(_custom_emoji_sources(content))
     sources.extend(_embed_sources(embeds))
@@ -289,6 +313,10 @@ async def prepare_attachments(attachments, content: str = "", embeds=None) -> Pr
                 parts.append({"type": "text", "text": f"[{filename} — could not be downloaded]"})
                 continue
 
+            if inbox is not None:
+                inbox_path = _store_attachment(inbox, filename, data)
+                if inbox_path:
+                    descriptions.append(f"{filename} [saved at {inbox_path}]")
             actual = _sniff_mime(data)
             if actual:
                 mime = actual
@@ -347,10 +375,12 @@ async def prepare_attachments(attachments, content: str = "", embeds=None) -> Pr
                 text = data.decode("utf-8-sig", errors="replace").replace("\r\n", "\n")
                 truncated = len(text) > MAX_TEXT_CHARS
                 text = text[:MAX_TEXT_CHARS]
+                suffix = "\n[truncated]" if truncated else ""
                 parts.append({
                     "type": "text",
-                    "text": f"--- attached file: {filename} ({mime}, {len(text)} characters{' , truncated' if truncated else ''}) ---\n{text}"
-                            f"{'\n[truncated]' if truncated else ''}\n--- end of file ---",
+                    "text": f"--- attached file: {filename} ({mime}, {len(text)} characters"
+                            f"{' , truncated' if truncated else ''}) ---\n{text}{suffix}"
+                            "\n--- end of file ---",
                 })
                 descriptions.append(f"{filename} [text]")
                 names.append(filename)

@@ -7,7 +7,8 @@ from collections import Counter
 from typing import Callable
 
 log = logging.getLogger("aira.liveness")
-EVENTS = ("seen", "nonBot", "otherBot", "command", "offChannel", "dropped", "queued")
+EVENTS = ("seen", "nonBot", "otherBot", "ownWebhook", "command", "offChannel",
+          "dropped", "queued")
 
 
 class Liveness:

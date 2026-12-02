@@ -38,8 +38,17 @@ class DiscordAuthTests(unittest.TestCase):
             runtime=Path(directory)/".aira"; runtime.mkdir()
             (runtime/"discord.token").write_text("saved-token\n",encoding="utf-8")
             (runtime/"owner.id").write_text("123456789012345678\n",encoding="utf-8")
-            with patch.object(config_module,"ROOT",Path(directory)): cfg=config_module.Config()
+            clean = {k: v for k, v in os.environ.items()
+                     if k not in ("AIRA_DISCORD_TOKEN", "AIRA_GEMINI_KEYS", "GEMINI_API_KEY",
+                                  "AIRA_GEMINI1_KEYS", "AIRA_GEMINI2_KEYS", "AIRA_EMBEDDING_KEYS")}
+            (runtime/"settings.json").write_text(json.dumps({"geminiApiKeys": ["key-from-file"]}),
+                                                 encoding="utf-8")
+            with patch.object(config_module,"ROOT",Path(directory)), \
+                 patch.object(config_module,"SETTINGS_PATH",runtime/"settings.json"), \
+                 patch.dict(os.environ, clean, clear=True):
+                cfg=config_module.Config()
             self.assertEqual(cfg.discord_token,"saved-token")
+            self.assertEqual(cfg.gemini_keys, ["key-from-file"])
             self.assertEqual(cfg.owner_id,"123456789012345678")
 
     def test_token_whitespace_rejected_before_request(self):

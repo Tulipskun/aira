@@ -9,7 +9,6 @@ from pathlib import Path
 from .config import ROOT, config
 
 log = logging.getLogger("aira.characters")
-IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 
 
 @dataclass(frozen=True)
@@ -18,11 +17,16 @@ class Character:
     name: str
     aliases: tuple[str, ...]
     prompt_file: Path
-    enabled: bool = True
+    role: str = ""
+    color: int = 0x7C6EE6
     avatar_url: str | None = None
+    enabled: bool = True
+    assistant: bool = False
 
 
 CHAR_DIR = ROOT / "characters"
+DEFAULT_COLOR = 0x7C6EE6
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 
 
 def character_images(character_id: str) -> list[str]:
@@ -35,11 +39,7 @@ def character_images(character_id: str) -> list[str]:
 
 
 def avatar_url(character_id: str, avatar_file: str | None) -> str | None:
-    """Build the public URL from a frame that exists instead of storing a URL.
-
-    A stored URL survives image rebuilds as dead text and then 404s every time
-    the webhook tries to set it, so the file name is the only state kept.
-    """
+    """The public URL of a frame that exists, so a webhook can use it as its face."""
     available = character_images(character_id)
     if not available:
         return None
@@ -66,13 +66,24 @@ def _validate(value: object, filename: str) -> Character:
     prompt_path = (CHAR_DIR / prompt).resolve()
     if prompt_path != ROOT and ROOT not in prompt_path.parents:
         raise ValueError(f"Character prompt escapes project directory: {filename}")
+    role = value.get("role", "")
+    if not isinstance(role, str):
+        raise ValueError(f"Invalid role: {filename}")
+    color = value.get("color", DEFAULT_COLOR)
+    if isinstance(color, str):
+        raw = color.strip().lstrip("#")
+        if not re.fullmatch(r"[0-9a-fA-F]{6}", raw):
+            raise ValueError(f"Invalid color: {filename}")
+        color = int(raw, 16)
+    if not isinstance(color, int) or not 0 <= color <= 0xFFFFFF:
+        raise ValueError(f"Invalid color: {filename}")
     avatar_file = value.get("avatarFile")
     if avatar_file is not None and (not isinstance(avatar_file, str)
                                     or Path(avatar_file).name != avatar_file):
         raise ValueError(f"Invalid avatarFile: {filename}")
     return Character(character_id, name.strip(), tuple([name.strip(), *aliases]), prompt_path,
-                     value.get("enabled") is not False,
-                     avatar_url(character_id, avatar_file))
+                     role.strip(), color, avatar_url(character_id, avatar_file),
+                     value.get("enabled") is not False, value.get("assistant") is True)
 
 
 def load_characters() -> list[Character]:
@@ -143,8 +154,14 @@ def save_character(character_id: str, name: str, aliases: list[str], prompt: str
         "id": character_id, "name": name.strip(), "aliases": aliases,
         "promptFile": f"prompts/{character_id}.md", "enabled": enabled,
     }
+    if isinstance(previous.get("role"), str):
+        definition["role"] = previous["role"]
+    if isinstance(previous.get("color"), str):
+        definition["color"] = previous["color"]
     if isinstance(previous.get("avatarFile"), str):
         definition["avatarFile"] = previous["avatarFile"]
+    if previous.get("assistant") is True:
+        definition["assistant"] = True
     (CHAR_DIR / f"{character_id}.json").write_text(
         json.dumps(definition, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )

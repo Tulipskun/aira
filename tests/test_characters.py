@@ -1,76 +1,59 @@
-import json
-import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from aira.characters import (
     Character, _validate, find_mentioned_characters, resolve_character_speakers,
-    character_session_key,
+    character_session_key, load_character_prompt, load_characters,
 )
 
 
 class CharacterTests(unittest.TestCase):
-    def test_approved_anime_characters_are_registered_with_distinct_personalities(self):
-        from aira.characters import load_characters, load_character_prompt
+    def test_the_team_is_three_assistants_with_distinct_jobs(self):
         characters = {item.id: item for item in load_characters()}
-        self.assertTrue({"isla", "rem", "bocchi", "origami"}.issubset(characters))
-        self.assertEqual(characters["rem"].name, "Rem")
-        self.assertEqual(characters["bocchi"].name, "Hitori Gotoh")
-        self.assertEqual(characters["origami"].name, "Origami Tobiichi")
-        prompts = {slug: load_character_prompt(characters[slug])
-                   for slug in ("isla", "rem", "bocchi", "origami")}
+        self.assertEqual(set(characters), {"gemini-chan", "isla", "origami"})
+        for slug, character in characters.items():
+            self.assertTrue(character.assistant, slug)
+            self.assertGreater(len(character.role), 5, f"{slug} has no role")
+        roles = {item.id: item.role for item in characters.values()}
+        self.assertEqual(len(set(roles.values())), 3)
+
+    def test_every_prompt_is_written_for_its_own_job(self):
+        characters = {item.id: item for item in load_characters()}
+        prompts = {slug: load_character_prompt(characters[slug]) for slug in characters}
         for slug, prompt in prompts.items():
             self.assertGreater(len(prompt), 300, f"{slug} prompt is too thin")
-        # Each one has to be its own voice, not a copy with a different name.
-        self.assertEqual(len(set(prompts.values())), 4)
-        self.assertIn("เรม", prompts["rem"])
-        self.assertNotIn("แรม", prompts["rem"])
-        self.assertTrue("อ๊ะ" in prompts["bocchi"] or "あっ" in prompts["bocchi"])
-        # The prompts shape the voice; they must not become a biography to recite.
+        self.assertEqual(len(set(prompts.values())), 3)
+        # A role prompt says what the job is and never turns into a character sheet.
         for slug, prompt in prompts.items():
             self.assertNotIn("ไทม์ไลน์", prompt, slug)
             self.assertNotIn("วันเกิด", prompt, slug)
 
-    def test_the_avatar_comes_from_a_frame_that_exists(self):
-        from aira.characters import character_images
-        frame = character_images("rem")[0]
-        character = _validate({"id": "rem", "name": "Rem", "promptFile": "prompts/rem.md",
-                               "avatarFile": frame}, "rem.json")
-        self.assertTrue(character.avatar_url.endswith(f"/rem/{frame}"))
-        self.assertTrue(character.enabled)
-        stale = _validate({"id": "rem", "name": "Rem", "promptFile": "prompts/rem.md",
-                           "avatarFile": "rem_gone_99999.jpg"}, "rem.json")
-        self.assertNotIn("rem_gone_99999.jpg", stale.avatar_url)
-        with self.assertRaises(ValueError):
-            _validate({"id": "rem", "name": "Rem", "promptFile": "prompts/rem.md",
-                       "avatarFile": "../../etc/passwd"}, "rem.json")
+    def test_a_role_is_read_from_the_definition(self):
+        character = _validate({"id": "reviewer", "name": "Reviewer",
+                               "promptFile": "prompts/origami.md",
+                               "role": "ตรวจความปลอดภัย", "assistant": True}, "reviewer.json")
+        self.assertEqual(character.role, "ตรวจความปลอดภัย")
+        self.assertTrue(character.assistant)
 
     def test_prompt_path_must_stay_inside_repository(self):
         with self.assertRaises(ValueError):
             _validate({"id": "x", "name": "X", "promptFile": "../../etc/passwd"}, "x.json")
 
     def test_characters_may_speak_or_stay_silent(self):
-        isla = Character("isla", "Isla", ("Isla",), Path("isla.md"))
-        nova = Character("nova", "Nova", ("Nova", "N"), Path("nova.md"))
-        second = Character("second", "Second", ("Second",), Path("second.md"))
-        chars = [isla, nova, second]
+        writer = Character("writer", "Writer", ("Writer",), Path("writer.md"))
+        designer = Character("designer", "Designer", ("Designer",), Path("designer.md"))
+        reviewer = Character("reviewer", "Reviewer", ("Reviewer",), Path("reviewer.md"))
+        chars = [writer, designer, reviewer]
         self.assertEqual(resolve_character_speakers(chars, [], []), [])
-        mentioned = find_mentioned_characters("Nova ช่วยหน่อย", chars)
-        selected = resolve_character_speakers(chars, mentioned, ["isla", "second"])
-        self.assertEqual([x.id for x in selected], ["nova", "isla", "second"])
-        selected = resolve_character_speakers(chars, [], ["second", "nova"])
-        self.assertEqual([x.id for x in selected], ["second", "nova"])
-        selected = resolve_character_speakers(chars, [], ["nova", "isla"])
-        self.assertEqual([x.id for x in selected], ["nova", "isla"])
-        rem = Character("rem", "Rem", ("Rem",), Path("rem.md"))
-        bocchi = Character("bocchi", "Hitori Gotoh", ("Bocchi",), Path("bocchi.md"))
-        selected = resolve_character_speakers([isla, rem, bocchi], [], ["rem", "bocchi"])
-        self.assertEqual([x.id for x in selected], ["rem", "bocchi"])
+        mentioned = find_mentioned_characters("Designer ช่วยหน่อย", chars)
+        selected = resolve_character_speakers(chars, mentioned, ["writer", "reviewer"])
+        self.assertEqual([x.id for x in selected], ["designer", "writer", "reviewer"])
+        selected = resolve_character_speakers(chars, [], ["reviewer", "designer"])
+        self.assertEqual([x.id for x in selected], ["reviewer", "designer"])
 
-    def test_every_character_including_isla_has_an_isolated_memory_namespace(self):
+    def test_every_character_has_an_isolated_memory_namespace(self):
         self.assertEqual(character_session_key("group:9", "isla"), "group:9:character:isla")
-        self.assertEqual(character_session_key("group:9", "nova"), "group:9:character:nova")
+        self.assertEqual(character_session_key("group:9", "origami"), "group:9:character:origami")
 
 
 if __name__ == "__main__":

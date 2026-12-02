@@ -92,6 +92,28 @@ class MessageScheduler:
             import logging
             logging.getLogger("aira.scheduler").exception("Message flush failed")
 
+    def take_pending(self, channel_id: str | None = None) -> list[dict]:
+        """Hand over everything still waiting, oldest first, so it can ride along.
+
+        The batches taken here are cancelled before their own timer fires: their
+        messages are answered by the batch that is already being prepared, which is
+        one request instead of several.
+        """
+        taken: list[Pending] = []
+        for key in list(self.pending):
+            current = self.pending.pop(key, None)
+            if current is None:
+                continue
+            if channel_id is not None and any(
+                    str(item.get("channel_id")) != str(channel_id) for item in current.messages):
+                self.pending[key] = current
+                continue
+            if current.task and current.task is not asyncio.current_task():
+                current.task.cancel()
+            taken.append(current)
+        taken.sort(key=lambda pending: pending.first_at)
+        return [message for pending in taken for message in pending.messages]
+
     def interrupt_other_sessions(self, session_key: str) -> None:
         for key in list(self.pending):
             if key != session_key:

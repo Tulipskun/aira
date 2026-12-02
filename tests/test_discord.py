@@ -1,13 +1,16 @@
 import asyncio
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import discord
 
-from aira.discord_app import AiraBot, PanelView, build_footer, _rps_outcome
+from aira import discord_app
+from aira.discord_app import AiraBot, PanelView
 from aira.characters import Character
 
 
@@ -104,7 +107,8 @@ class DiscordTests(unittest.TestCase):
     def test_bot_registers_expected_slash_commands(self):
         bot = AiraBot()
         try:
-            self.assertEqual([command.name for command in bot.tree.get_commands()], ["aira"])
+            self.assertEqual([command.name for command in bot.tree.get_commands()],
+                             ["aira", "task"])
             self.assertEqual(len(PanelView(bot).children), 5)
             self.assertEqual(bot.liveness.state()["shards"], {0: False})
             self.assertFalse(bot.liveness.state()["ok"])
@@ -114,361 +118,382 @@ class DiscordTests(unittest.TestCase):
         finally:
             asyncio.run(bot.close())
 
-    def test_footer_shows_emotion_only_without_relationship_scores(self):
-        footer = build_footer("ดีใจ")
-        self.assertIn("ดีใจ", footer)
-        self.assertNotIn("xp", footer.lower())
-        self.assertNotIn("friend", footer.lower())
-        self.assertEqual(build_footer(""), "")
 
 
-    def test_every_character_embed_keeps_mood_color_and_expression_image(self):
-        async def run_test():
-            with tempfile.TemporaryDirectory() as directory:
-                image_dir = Path(directory) / "rem"
-                image_dir.mkdir()
-                image_path = image_dir / "smile.png"
-                image_path.write_bytes(b"image")
-                character = Character("rem", "Rem", ("Rem",), Path("rem.md"), avatar_url="https://example.com/rem.png")
-                webhook = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=456)))
-                channel = SimpleNamespace()
-                last = {"user_id": "1", "user": "Alice", "channel_id": "9",
-                        "message_id": "10", "session_key": "group:9"}
-                bot = AiraBot()
-                try:
-                    with patch("aira.discord_app.config.images_dir", Path(directory)), \
-                         patch.object(bot, "_character_webhook", new=AsyncMock(return_value=webhook)):
-                        await bot._send_character_output(channel, {
-                            "character": character, "text": "สวัสดี", "mood": "ดีใจ",
-                            "color": 0x12ABEF, "image": "smile.png", "character_turn": False,
-                        }, last, "batch")
-                    kwargs = webhook.send.await_args.kwargs
-                    embed = kwargs["embed"]
-                    self.assertEqual(embed.colour.value, 0x12ABEF)
-                    self.assertIn("ดีใจ", embed.footer.text)
-                    self.assertIn("attachment://smile.png", embed.image.url)
-                    self.assertEqual(kwargs["files"][0].filename, "smile.png")
-                    # The avatar belongs to the webhook itself; per-message overrides made
-                    # Discord drop the avatar whenever its URL fetch failed.
-                    self.assertNotIn("avatar_url", kwargs)
-                    self.assertNotIn("xp", embed.footer.text.lower())
-                    for file in kwargs.get("files", []):
-                        file.close()
-                finally:
-                    await bot.close()
-        asyncio.run(run_test())
+class QueueReactionTests(unittest.IsolatedAsyncioTestCase):
+    """A person can see whether their message is waiting or being worked on."""
 
-    def test_character_webhook_uploads_the_whole_avatar_body(self):
-        async def run_test():
-            import aira.discord_app as app
-            body = b"\x89PNG\r\n\x1a\n" + b"a" * 200_000
+    async def test_a_queued_message_shows_the_clock_and_then_the_tick(self):
+        bot = AiraBot()
+        me = SimpleNamespace(id=11)
+        message = SimpleNamespace(
+            id=77, add_reaction=AsyncMock(), remove_reaction=AsyncMock(),
+            channel=MagicMock(spec=discord.TextChannel),
+        )
+        with patch.object(discord_app, "log"), \
+             patch.object(AiraBot, "user", new_callable=PropertyMock, return_value=me):
+            await bot._queue_note(message.channel, 77, discord_app.QUEUE_WAITING, message=message)
+            await bot._queue_note(message.channel, 77, discord_app.QUEUE_WORKING,
+                                  discord_app.QUEUE_WAITING, message=message)
+        self.assertEqual(message.add_reaction.await_args_list[0].args, ("⏳",))
+        self.assertEqual(message.add_reaction.await_args_list[1].args, ("✅",))
+        self.assertEqual(message.remove_reaction.await_args_list[0].args, ("⏳", me))
+        await bot.close()
 
-            class FakeResponse:
-                headers = {"Content-Type": "image/png"}
-                content_length = len(body)
+    async def test_a_message_that_vanished_never_stops_the_queue(self):
+        bot = AiraBot()
+        channel = MagicMock(spec=discord.TextChannel)
+        channel.fetch_message = AsyncMock(side_effect=discord.NotFound(
+            SimpleNamespace(status=404, reason="Not Found"), "gone"))
+        with patch.object(discord_app, "log"):
+            await bot._queue_note(channel, 5, discord_app.QUEUE_WAITING)
+        channel.fetch_message.assert_awaited_once()
+        await bot.close()
 
-                def raise_for_status(self):
-                    return None
+    async def test_one_batch_is_answered_at_a_time_in_arrival_order(self):
+        bot = AiraBot()
+        order: list[str] = []
 
-                async def read(self):
-                    return body
+        async def work(messages):
+            order.append("start" + messages[0]["text"])
+            await asyncio.sleep(0.02)
+            order.append("end" + messages[0]["text"])
 
-            class FakeSession:
-                def __init__(self, *args, **kwargs):
-                    pass
+        channel = MagicMock(spec=discord.TextChannel)
+        first = {"channel_id": "9", "session_key": "group:9", "text": "first",
+                 "discord_message_id": "1", "is_bot": False}
+        second = {"channel_id": "9", "session_key": "group:9", "text": "second",
+                  "discord_message_id": "2", "is_bot": False}
+        with patch.object(discord_app, "get_response_channel_id", return_value="9"), \
+             patch.object(bot, "get_channel", return_value=channel), \
+             patch.object(discord_app.discord, "TextChannel", type(channel)), \
+             patch.object(bot, "_process_batch", new=work), \
+             patch.object(bot, "_mark_batch", new=AsyncMock()):
+            await asyncio.gather(bot._flush([first]), bot._flush([second]))
+        self.assertEqual(order, ["startfirst", "endfirst", "startsecond", "endsecond"])
+        await bot.close()
 
-                async def __aenter__(self):
-                    return self
+    async def test_the_batch_is_marked_before_the_work_starts(self):
+        bot = AiraBot()
+        seen: list[str] = []
 
-                async def __aexit__(self, *exc):
-                    return False
+        async def mark(messages, emoji, clear=None):
+            seen.append(emoji)
 
-                def get(self, url, allow_redirects=True):
-                    class Context:
-                        async def __aenter__(inner):
-                            return FakeResponse()
+        async def work(messages):
+            seen.append("work")
 
-                        async def __aexit__(inner, *exc):
-                            return False
-
-                    return Context()
-
-            parent = MagicMock(spec=discord.TextChannel)
-            parent.id = 9
-            parent.guild = SimpleNamespace(me=SimpleNamespace(id=1))
-            parent.permissions_for = lambda member: SimpleNamespace(manage_webhooks=True)
-            parent.webhooks = AsyncMock(return_value=[])
-            created = MagicMock()
-            created.id = 42
-            created.edit = AsyncMock(return_value=SimpleNamespace(id=42, avatar="hash"))
-            parent.create_webhook = AsyncMock(return_value=created)
-            character = Character("rem", "Rem", ("Rem",), Path("rem.md"),
-                                  avatar_url="https://example.com/rem.png")
-            bot = AiraBot()
-            try:
-                app.CHARACTER_WEBHOOKS.clear()
-                app.CHARACTER_WEBHOOK_AVATARS.clear()
-                with patch.object(app.aiohttp, "ClientSession", FakeSession):
-                    webhook = await bot._character_webhook(parent, character)
-                # A partial read used to send a truncated image, so Discord kept the old avatar.
-                self.assertEqual(created.edit.await_args.kwargs["avatar"], body)
-                self.assertIs(webhook, created.edit.return_value)
-            finally:
-                await bot.close()
-        asyncio.run(run_test())
-
-    def test_character_replies_wait_for_their_ten_second_beat(self):
-        async def run_test():
-            import time
-            import aira.discord_app as app
-            from aira.store import Store
-
-            class Beat(Exception):
-                pass
-
-            class FakeChannel:
-                pass
-
-            with tempfile.TemporaryDirectory() as directory:
-                test_store = Store(Path(directory) / "chat-beat.db")
-                bot = AiraBot()
-                test_store.save_autonomous_continuation("group:9", "9", {
-                    "created_at": time.time(), "batch_id": "batch-1", "hops": 1,
-                    "incoming": {"user_id": "1", "user": "Alice", "text": "คุยกัน",
-                                 "timestamp": "2026-01-01T00:00:00Z", "session_key": "group:9",
-                                 "speakers": [{"user_id": "1", "user": "Alice"}]},
-                    "last": {"user_id": "1", "user": "Alice", "channel_id": "9",
-                             "message_id": "10", "session_key": "group:9"},
-                    "previous": {"character_id": "isla", "character_name": "Isla",
-                                 "text": "Isla ตอบ", "next_speaker_id": "rem"},
-                    "pending_send": None,
-                })
-                generated = AsyncMock(return_value={
-                    "character": None, "text": "Rem ตอบต่อ", "mood": "", "color": None,
-                    "image": "", "rps": None, "next_speaker_id": "",
-                })
-                send = AsyncMock()
-                observed = AsyncMock(side_effect=Beat)
-                try:
-                    bot.last_ai_turn_at["9"] = time.time()
-                    with patch.object(app, "store", test_store), \
-                         patch.object(app, "process_character_reply", new=generated), \
-                         patch.object(bot, "get_channel", return_value=FakeChannel()), \
-                         patch.object(app.discord, "TextChannel", FakeChannel), \
-                         patch.object(app.discord, "Thread", FakeChannel), \
-                         patch.object(app.live_token_budget, "turn_interval_seconds", return_value=10.0), \
-                         patch.object(app.asyncio, "sleep", new=observed):
-                        with self.assertRaises(Beat):
-                            await bot._run_autonomous_continuation("group:9")
-                    observed.assert_awaited()
-                    generated.assert_not_awaited()
-                    self.assertEqual(test_store.autonomous_continuation_count(), 1)
-
-                    bot.last_ai_turn_at.clear()
-                    with patch.object(app, "store", test_store), \
-                         patch.object(app, "process_character_reply", new=generated), \
-                         patch.object(bot, "get_channel", return_value=FakeChannel()), \
-                         patch.object(app.discord, "TextChannel", FakeChannel), \
-                         patch.object(app.discord, "Thread", FakeChannel), \
-                         patch.object(app.live_token_budget, "turn_interval_seconds", return_value=0.0), \
-                         patch.object(app.live_token_budget, "remaining_turns", return_value=6), \
-                         patch.object(bot, "_send_character_output", new=send), \
-                         patch.object(bot, "_resolve_next_speaker", new=AsyncMock(return_value=None)), \
-                         patch.object(app.asyncio, "sleep", new=AsyncMock()):
-                        await bot._run_autonomous_continuation("group:9")
-                    generated.assert_awaited_once()
-                    send.assert_awaited_once()
-                    self.assertEqual(test_store.autonomous_continuation_count(), 0)
-                finally:
-                    await bot.close()
-                    test_store.close()
-
-        asyncio.run(run_test())
-
-    def test_a_self_started_line_is_answered_once_by_another_character(self):
-        async def run_test():
-            import time
-            import aira.discord_app as app
-            from aira.characters import Character
-            from aira.store import Store
-
-            class FakeChannel:
-                pass
-
-            isla = Character("isla", "Isla", ("Isla",), Path("isla.md"))
-            rem = Character("rem", "Rem", ("Rem",), Path("rem.md"))
-            with tempfile.TemporaryDirectory() as directory:
-                test_store = Store(Path(directory) / "idle-open.db")
-                bot = AiraBot()
-                test_store.save_message("user", "ไว้คุยกันใหม่", "2026-01-01T00:00:00Z",
-                                        "group:9", "1", "Alice")
-                reply = {"character": isla, "text": "ไอล่าว่าใครว่างบ้างคะ", "mood": "", "color": None,
-                         "image": "", "rps": None, "next_speaker_id": "", "message_row_id": 1}
-                try:
-                    with patch.object(app, "store", test_store), \
-                         patch.object(app, "process_character_reply", new=AsyncMock(return_value=reply)), \
-                         patch.object(app, "idle_candidate_order", return_value=[isla, rem]), \
-                         patch.object(bot, "get_channel", return_value=FakeChannel()), \
-                         patch.object(app.discord, "TextChannel", FakeChannel), \
-                         patch.object(app.discord, "Thread", FakeChannel), \
-                         patch.object(bot, "_send_character_output",
-                                      new=AsyncMock(return_value=SimpleNamespace(id="111"))), \
-                         patch.object(bot, "_resolve_next_speaker", new=AsyncMock(return_value=None)):
-                        started = await bot._start_idle_turn("9", "group:9", 40.0)
-                    self.assertTrue(started)
-                    state = test_store.get_autonomous_continuation("group:9")
-                    self.assertIsNotNone(state)
-                    self.assertEqual(state["previous"]["next_speaker_id"], "rem")
-                finally:
-                    await bot.close()
-                    test_store.close()
-
-        asyncio.run(run_test())
-
-    def test_a_user_message_cancels_the_character_exchange(self):
-        async def run_test():
-            import time
-            import aira.discord_app as app
-            from aira.store import Store
-
-            with tempfile.TemporaryDirectory() as directory:
-                test_store = Store(Path(directory) / "chat-cancel.db")
-                bot = AiraBot()
-                test_store.save_autonomous_continuation("group:9", "9", {
-                    "created_at": time.time(), "batch_id": "batch-1", "hops": 2,
-                    "incoming": {"user_id": "1", "user": "Alice", "text": "คุยกัน",
-                                 "timestamp": "2026-01-01T00:00:00Z", "session_key": "group:9",
-                                 "speakers": [{"user_id": "1", "user": "Alice"}]},
-                    "last": {"user_id": "1", "user": "Alice", "channel_id": "9",
-                             "message_id": "10", "session_key": "group:9"},
-                    "previous": {"character_id": "isla", "character_name": "Isla",
-                                 "text": "Isla ตอบ", "next_speaker_id": "rem"},
-                    "pending_send": None,
-                })
-                running = asyncio.create_task(asyncio.sleep(30))
-                bot.autonomous_tasks["group:9"] = running
-                try:
-                    with patch.object(app, "store", test_store):
-                        bot._cancel_autonomous_continuation("group:9")
-                    await asyncio.sleep(0)
-                    self.assertTrue(running.cancelled())
-                    self.assertEqual(test_store.autonomous_continuation_count(), 0)
-                    self.assertNotIn("group:9", bot.autonomous_tasks)
-                finally:
-                    await bot.close()
-                    test_store.close()
-
-        asyncio.run(run_test())
+        channel = MagicMock(spec=discord.TextChannel)
+        batch = [{"channel_id": "9", "session_key": "group:9", "text": "hi",
+                  "discord_message_id": "3", "is_bot": False}]
+        with patch.object(discord_app, "get_response_channel_id", return_value="9"), \
+             patch.object(bot, "get_channel", return_value=channel), \
+             patch.object(discord_app.discord, "TextChannel", type(channel)), \
+             patch.object(bot, "_mark_batch", new=mark), \
+             patch.object(bot, "_process_batch", new=work):
+            await bot._flush(batch)
+        self.assertEqual(seen, ["✅", "work"])
+        await bot.close()
 
 
-    def test_later_speakers_answer_the_previous_character_not_the_user_again(self):
-        async def run_test():
-            from aira.characters import Character
-            chars = [
-                Character("isla", "Isla", ("Isla",), Path("isla.md")),
-                Character("rem", "Rem", ("Rem",), Path("rem.md")),
-            ]
-            seen = []
+class BatchingTests(unittest.IsolatedAsyncioTestCase):
+    """Messages that pile up are answered together, not one request each."""
 
-            async def fake_reply(message, character, prepared_media=None, input_saved=False, superseded=None):
-                seen.append({"character": character.id, "text": message["text"],
-                             "character_turn": bool(message.get("character_turn")),
-                             "trigger": message.get("trigger_character_id")})
-                return {"character": character, "text": f"{character.id} พูดว่า...", "mood": "",
-                        "color": None, "image": "", "rps": None, "character_turn": True,
-                        "next_speaker_id": ""}
+    async def test_waiting_batches_ride_along_with_the_one_in_flight(self):
+        bot = AiraBot()
+        channel = MagicMock(spec=discord.TextChannel)
+        seen: list[list[str]] = []
 
-            bot = AiraBot()
-            channel = MagicMock(spec=discord.TextChannel)
-            channel.send = AsyncMock()
-            try:
-                with patch("aira.discord_app.select_characters", new=AsyncMock(return_value=chars)), \
-                     patch("aira.discord_app.process_character_reply", new=fake_reply), \
-                     patch("aira.discord_app.store.save_message"), \
-                     patch("aira.discord_app.store.get_response_channel_id", return_value="9", create=True), \
-                     patch.object(bot, "_send_character_output", new=AsyncMock()), \
-                     patch("aira.discord_app.prepare_attachments", new=AsyncMock(
-                         return_value=SimpleNamespace(parts=[], summary="", file_names=[]))), \
-                     patch("aira.discord_app.get_response_channel_id", return_value="9"), \
-                     patch.object(bot, "get_channel", return_value=channel):
-                    await bot._process_batch([{
-                        "user_id": "1", "user": "Yuuta", "text": "ทุกคนคิดยังไงบ้าง",
-                        "timestamp": "2026-11-25T17:00:00+00:00", "channel_id": "9",
-                        "message_id": "555", "session_key": "group:9", "attachments": [],
-                        "embeds": [], "raw_content": "ทุกคนคิดยังไงบ้าง", "file_name": None,
-                    }])
-            finally:
-                await bot.close()
-            self.assertEqual([item["character"] for item in seen], ["isla", "rem"])
-            self.assertIn("ทุกคนคิดยังไงบ้าง", seen[0]["text"])
-            self.assertFalse(seen[0]["character_turn"])
-            # The second speaker answers Isla's line, not the user's message again.
-            self.assertEqual(seen[1]["text"], "isla พูดว่า...")
-            self.assertTrue(seen[1]["character_turn"])
-            self.assertEqual(seen[1]["trigger"], "isla")
+        async def work(messages):
+            seen.append([item["text"] for item in messages])
 
-        asyncio.run(run_test())
+        first = {"channel_id": "9", "session_key": "group:9", "text": "one",
+                 "discord_message_id": "1", "is_bot": False}
+        second = {"channel_id": "9", "session_key": "group:9", "text": "two",
+                  "discord_message_id": "2", "is_bot": False}
+        third = {"channel_id": "9", "session_key": "group:9", "text": "three",
+                 "discord_message_id": "3", "is_bot": False}
+        with patch.object(discord_app, "get_response_channel_id", return_value="9"), \
+             patch.object(bot, "get_channel", return_value=channel), \
+             patch.object(discord_app.discord, "TextChannel", type(channel)), \
+             patch.object(bot, "_mark_batch", new=AsyncMock()), \
+             patch.object(bot, "_process_batch", new=work):
+            bot.scheduler.push(second)
+            bot.scheduler.push(third)
+            await bot._flush([first])
+        self.assertEqual(seen, [["one", "two", "three"]])
+        self.assertEqual(bot.scheduler.pending_count(), 0)
+        await bot.close()
 
-    def test_autonomous_worker_resumes_the_next_speaker_and_finishes_naturally(self):
-        async def run_test():
-            import time
-            import aira.discord_app as app
-            from aira.characters import load_characters
-            from aira.store import Store
-            with tempfile.TemporaryDirectory() as directory:
-                test_store = Store(Path(directory) / "continuation.db")
-                bot = AiraBot()
-                chars = load_characters()
-                rem = next(item for item in chars if item.id == "rem")
-                payload = {
-                    "created_at": time.time(), "batch_id": "batch-1",
-                    "incoming": {"user_id": "1", "user": "Alice", "text": "คุยกัน",
-                                 "timestamp": "2026-01-01T00:00:00Z", "session_key": "group:9",
-                                 "speakers": [{"user_id": "1", "user": "Alice"}]},
-                    "last": {"user_id": "1", "user": "Alice", "channel_id": "9",
-                             "message_id": "10", "session_key": "group:9"},
-                    "previous": {"character_id": "isla", "character_name": "Isla",
-                                 "text": "Isla ตอบก่อนหน้า", "next_speaker_id": "rem"},
-                    "pending_send": None,
-                }
-                test_store.save_autonomous_continuation("group:9", "9", payload)
-                class FakeChannel:
-                    pass
-                fake_channel = FakeChannel()
-                generated = AsyncMock(return_value={
-                    "text": "Rem ตอบต่อ", "mood": "สงบ", "color": 0x123456,
-                    "image": "", "rps": None, "next_speaker_id": "",
-                })
-                try:
-                    with patch.object(app, "store", test_store), \
-                         patch.object(app, "process_character_reply", new=generated), \
-                         patch.object(app.live_token_budget, "available_tokens", return_value=50000), \
-                         patch.object(app.discord, "TextChannel", FakeChannel), \
-                         patch.object(app.discord, "Thread", FakeChannel), \
-                         patch.object(bot, "get_channel", return_value=fake_channel), \
-                         patch.object(app.live_token_budget, "remaining_turns", return_value=5), \
-                         patch.object(app, "decide_next_speaker",
-                                      new=AsyncMock(return_value=None)) as decision, \
-                         patch.object(bot, "_send_character_output", new=AsyncMock()) as send:
-                        await bot._run_autonomous_continuation("group:9")
-                    generated.assert_awaited_once()
-                    self.assertEqual(generated.await_args.args[1].id, "rem")
-                    self.assertEqual(generated.await_args.args[0]["text"], "Isla ตอบก่อนหน้า")
-                    send.assert_awaited_once()
-                    sent = send.await_args.args[1]
-                    self.assertEqual(sent["text"], "Rem ตอบต่อ")
-                    decision.assert_awaited_once()
-                    self.assertEqual(test_store.autonomous_continuation_count(), 0)
-                finally:
-                    await bot.close()
-                    test_store.close()
+    async def test_messages_for_another_channel_are_left_waiting(self):
+        bot = AiraBot()
+        channel = MagicMock(spec=discord.TextChannel)
+        seen: list[list[str]] = []
 
-        asyncio.run(run_test())
+        async def work(messages):
+            seen.append([item["text"] for item in messages])
 
-    def test_rps(self):
-        self.assertIn("Isla ชนะ", _rps_outcome("rock", "scissors", "Alice"))
-        self.assertIn("เสมอ", _rps_outcome("paper", "paper", "Alice"))
+        mine = {"channel_id": "9", "session_key": "group:9", "text": "here",
+                "discord_message_id": "1", "is_bot": False}
+        other = {"channel_id": "10", "session_key": "group:10", "text": "elsewhere",
+                 "discord_message_id": "2", "is_bot": False}
+        with patch.object(discord_app, "get_response_channel_id", return_value="9"), \
+             patch.object(bot, "get_channel", return_value=channel), \
+             patch.object(discord_app.discord, "TextChannel", type(channel)), \
+             patch.object(bot, "_mark_batch", new=AsyncMock()), \
+             patch.object(bot, "_process_batch", new=work):
+            bot.scheduler.push(other)
+            await bot._flush([mine])
+        self.assertEqual(seen, [["here"]])
+        self.assertEqual(bot.scheduler.pending_count(), 1)
+        await bot.close()
 
 
-if __name__ == "__main__":
-    unittest.main()
+class CharacterTurnTests(unittest.IsolatedAsyncioTestCase):
+    """A turn is one message in the assistant's own name, edited as the work goes."""
+
+    def _turn(self, colour="9B7BE8"):
+        channel = MagicMock(spec=discord.TextChannel)
+        sent = SimpleNamespace(id=555, edit=AsyncMock())
+        webhook = SimpleNamespace(send=AsyncMock(return_value=sent), edit_message=AsyncMock(return_value=sent),
+                                  delete_message=AsyncMock())
+        isla = Character("isla", "Isla", ("Isla",), Path("isla.md"), "UX/UI", int(colour, 16), True, True)
+        turn = discord_app.CharacterTurn(channel, isla, AsyncMock(return_value=webhook))
+        return turn, isla, channel, webhook, sent
+
+    async def test_the_turn_says_it_is_thinking_before_any_tool(self):
+        turn, isla, channel, webhook, sent = self._turn()
+        await turn.start()
+        first = webhook.send.await_args.kwargs["embed"]
+        self.assertEqual(first.description, discord_app.CharacterTurn.THINKING)
+        self.assertEqual(first.colour.value, isla.color)
+        await turn.start()
+        self.assertEqual(webhook.send.await_count, 1)
+
+    async def test_a_silent_turn_takes_the_placeholder_back(self):
+        turn, isla, channel, webhook, sent = self._turn()
+        await turn.start()
+        await turn.discard()
+        webhook.delete_message.assert_awaited_once_with(555)
+
+    async def test_the_work_log_opens_one_message_and_is_edited_after(self):
+        turn, isla, channel, webhook, sent = self._turn()
+        await turn.note(isla, 'bash("ls -A")')
+        first = webhook.send.await_args.kwargs["embed"]
+        self.assertEqual(first.title, "🔧 กำลังทำงาน")
+        self.assertEqual(first.colour.value, isla.color)
+        self.assertIn('`bash("ls -A")`', first.description)
+        await turn.note(isla, 'read_file("aira/pipeline.py")')
+        edited = webhook.edit_message.await_args
+        self.assertEqual(edited.args[0], 555)
+        self.assertIn("read_file", edited.kwargs["embed"].description)
+        self.assertEqual(webhook.send.await_count, 1)
+
+    async def test_the_answer_replaces_the_log_in_the_same_message(self):
+        turn, isla, channel, webhook, sent = self._turn()
+        await turn.note(isla, 'bash("ls -A")')
+        await turn.finish("ทำเสร็จแล้ว")
+        embed = webhook.edit_message.await_args.kwargs["embed"]
+        self.assertEqual(embed.description, "ทำเสร็จแล้ว")
+        self.assertIsNone(embed.title)
+        self.assertEqual(embed.colour.value, isla.color)
+        self.assertEqual(webhook.send.await_count, 1)
+
+    async def test_a_turn_without_tools_is_a_single_new_message(self):
+        turn, isla, channel, webhook, sent = self._turn()
+        await turn.finish("ตอบเลย")
+        self.assertEqual(webhook.send.await_args.kwargs["embed"].description, "ตอบเลย")
+        webhook.edit_message.assert_not_awaited()
+
+    async def test_another_assistants_call_is_ignored(self):
+        turn, isla, channel, webhook, sent = self._turn()
+        origami = Character("origami", "Origami", ("Origami",), Path("origami.md"), "review",
+                            0xBFC7D1, True, True)
+        await turn.note(origami, 'bash("rm -rf /")')
+        webhook.send.assert_not_awaited()
+
+
+class BatchPipelineTests(unittest.IsolatedAsyncioTestCase):
+    """The whole batch path, so a missing local cannot hide behind a mock."""
+
+    async def test_a_batch_is_answered_and_sent_as_an_embed(self):
+        class FakeChannel:
+            def __init__(self):
+                self.sent = []
+                self.send = AsyncMock()
+
+        bot = AiraBot()
+        channel = FakeChannel()
+        webhook = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=4242)),
+                                  edit_message=AsyncMock(return_value=SimpleNamespace(id=4242)), id=1)
+        character = Character("isla", "Isla", ("Isla",), Path("isla.md"), "UX/UI", 0xC7A8E8, True, True)
+        batch = [{"channel_id": "9", "session_key": "group:9", "text": "ช่วยดูหน่อย",
+                  "message_id": "30", "discord_message_id": "30", "timestamp": "2026-01-01T00:00:00Z",
+                  "user_id": "1", "user": "Alice", "is_bot": False, "attachments": []}]
+        with patch.object(discord_app, "get_response_channel_id", return_value="9"), \
+             patch.object(bot, "get_channel", return_value=channel), \
+             patch.object(discord_app.discord, "TextChannel", FakeChannel), \
+             patch.object(discord_app.discord, "Thread", type(None)), \
+             patch.object(discord_app, "prepare_attachments",
+                          new=AsyncMock(return_value=SimpleNamespace(summary=""))), \
+             patch.object(discord_app, "_save_incoming_message"), \
+             patch.object(discord_app, "select_characters",
+                          new=AsyncMock(return_value=[character])), \
+             patch.object(discord_app, "decide_handoff",
+                          new=AsyncMock(return_value=None)), \
+             patch.object(discord_app, "process_character_reply",
+                          new=AsyncMock(return_value={"character": character, "text": "ได้เลย",
+                                                      "message_row_id": None})), \
+             patch.object(bot, "_character_webhook", new=AsyncMock(return_value=webhook)), \
+             patch.object(discord_app.store, "set_discord_message_id"), \
+             patch.object(discord_app.store, "open_tasks", return_value=[]), \
+             patch.object(bot, "_mark_batch", new=AsyncMock()):
+            await bot._process_batch(batch)
+        webhook.send.assert_awaited_once()
+        self.assertEqual(webhook.send.await_args.kwargs["embed"].description,
+                         discord_app.CharacterTurn.THINKING)
+        embed = webhook.edit_message.await_args.kwargs["embed"]
+        self.assertEqual(embed.description, "ได้เลย")
+        self.assertEqual(embed.colour.value, character.color)
+        channel.send.assert_not_awaited()
+        await bot.close()
+
+
+class HandoffChainTests(unittest.IsolatedAsyncioTestCase):
+    """A batch may continue through the team, and stops when the model says so."""
+
+    async def test_the_work_passes_on_until_the_model_ends_it(self):
+        class FakeChannel:
+            pass
+
+        bot = AiraBot()
+        channel = FakeChannel()
+        sent_ids = [100, 101]
+        webhook = SimpleNamespace(
+            send=AsyncMock(side_effect=[SimpleNamespace(id=pid) for pid in sent_ids]),
+            edit_message=AsyncMock(), id=1,
+        )
+        writer = Character("gemini-chan", "Gemini-chan", ("Gemini-chan",), Path("gemini-chan.md"),
+                           "เขียนโค้ด", 0x9B7BE8, True, True)
+        reviewer = Character("origami", "Origami", ("Origami",), Path("origami.md"),
+                             "รีวิวโค้ด", 0xBFC7D1, True, True)
+        answers = [{"character": writer, "text": "เขียนเสร็จแล้ว", "message_row_id": None},
+                   {"character": reviewer, "text": "เจอจุดเสี่ยงหนึ่งจุด", "message_row_id": None}]
+        batch = [{"channel_id": "9", "session_key": "group:9", "text": "เพิ่มฟังก์ชันให้หน่อย",
+                  "message_id": "40", "discord_message_id": "40",
+                  "timestamp": "2026-01-01T00:00:00Z", "user_id": "1", "user": "Alice",
+                  "is_bot": False, "attachments": []}]
+        with patch.object(discord_app, "get_response_channel_id", return_value="9"), \
+             patch.object(bot, "get_channel", return_value=channel), \
+             patch.object(discord_app.discord, "TextChannel", FakeChannel), \
+             patch.object(discord_app.discord, "Thread", type(None)), \
+             patch.object(discord_app, "prepare_attachments",
+                          new=AsyncMock(return_value=SimpleNamespace(summary=""))), \
+             patch.object(discord_app, "_save_incoming_message"), \
+             patch.object(discord_app, "load_characters", return_value=[writer, reviewer]), \
+             patch.object(discord_app, "select_characters", new=AsyncMock(return_value=[writer])), \
+             patch.object(discord_app, "process_character_reply",
+                          new=AsyncMock(side_effect=answers)), \
+             patch.object(discord_app, "decide_handoff",
+                          new=AsyncMock(side_effect=[reviewer, None])) as decider, \
+             patch.object(bot, "_character_webhook", new=AsyncMock(return_value=webhook)), \
+             patch.object(discord_app.store, "set_discord_message_id"), \
+             patch.object(discord_app.store, "open_tasks", return_value=[]), \
+             patch.object(bot, "_mark_batch", new=AsyncMock()):
+            await bot._process_batch(batch)
+        self.assertEqual(decider.await_count, 2)
+        # one thinking card per speaker, then their answer edits that card
+        self.assertEqual([call.kwargs["username"] for call in webhook.send.await_args_list],
+                         ["Gemini-chan", "Origami"])
+        self.assertEqual([call.kwargs["embed"].description for call in webhook.edit_message.await_args_list],
+                         ["เขียนเสร็จแล้ว", "เจอจุดเสี่ยงหนึ่งจุด"])
+        self.assertEqual(webhook.edit_message.await_args_list[1].kwargs["embed"].colour.value,
+                         reviewer.color)
+        await bot.close()
+
+
+class AvatarTests(unittest.IsolatedAsyncioTestCase):
+    """Each character shows its own face on its webhook."""
+
+    async def test_the_webhook_takes_the_character_avatar(self):
+        bot = AiraBot()
+        parent = MagicMock(spec=discord.TextChannel)
+        parent.id = 5
+        parent.guild.me = SimpleNamespace(id=1)
+        parent.permissions_for = MagicMock(return_value=SimpleNamespace(manage_webhooks=True))
+        webhook = SimpleNamespace(id=9, send=AsyncMock(), edit_message=AsyncMock(),
+                                  edit=AsyncMock(return_value=SimpleNamespace(id=9)))
+        parent.webhooks = AsyncMock(return_value=[])
+        parent.create_webhook = AsyncMock(return_value=webhook)
+        character = Character("isla", "Isla", ("Isla",), Path("isla.md"), "UX", 0xC7A8E8,
+                              "https://example.test/isla/isla_calm_03.jpg", True, True)
+        response = SimpleNamespace(status=200, headers={"Content-Type": "image/jpeg"},
+                                   read=AsyncMock(return_value=b"jpeg-bytes"),
+                                   raise_for_status=MagicMock())
+
+        class ResponseContext:
+            async def __aenter__(self_inner):
+                return response
+
+            async def __aexit__(self_inner, *_exc):
+                return False
+
+        session = SimpleNamespace(get=MagicMock(return_value=ResponseContext()))
+        class SessionContext:
+            async def __aenter__(self_inner):
+                return session
+
+            async def __aexit__(self_inner, *_exc):
+                return False
+
+        session_context = SessionContext()
+        with patch.object(discord_app.aiohttp, "ClientSession",
+                          MagicMock(return_value=session_context)), \
+             patch.object(discord_app, "CHARACTER_WEBHOOKS", {}), \
+             patch.object(discord_app, "CHARACTER_WEBHOOK_AVATARS", set()), \
+             patch.object(AiraBot, "user", new_callable=PropertyMock,
+                          return_value=SimpleNamespace(id=1)):
+            result = await bot._character_webhook(parent, character)
+        webhook.edit.assert_awaited_once()
+        self.assertEqual(webhook.edit.await_args.kwargs["avatar"], b"jpeg-bytes")
+        self.assertEqual(result.id, 9)
+        await bot.close()
+
+
+class QuietMeasureTests(unittest.IsolatedAsyncioTestCase):
+    """Silence is measured from the room, not from when the process started."""
+
+    async def test_a_restart_does_not_reset_the_silence(self):
+        import tempfile
+        import time
+        from datetime import timedelta, timezone
+        from pathlib import Path
+        from aira.store import Store
+
+        bot = AiraBot()
+        bot.last_turn_at = time.time()          # just booted
+        with tempfile.TemporaryDirectory() as directory:
+            test_store = Store(Path(directory) / "quiet.db")
+            old = (datetime.now(timezone.utc) - timedelta(minutes=28)).isoformat()
+            test_store.save_message("user", "ข้อความล่าสุด", old, "group:123", "1", "Alice")
+            with patch.object(discord_app, "store", test_store):
+                minutes = bot._quiet_minutes("123")
+        self.assertGreaterEqual(minutes, 27)
+        test_store.close()
+        await bot.close()
+
+    async def test_an_empty_room_falls_back_to_the_process_clock(self):
+        import tempfile
+        import time
+        from pathlib import Path
+        from aira.store import Store
+
+        bot = AiraBot()
+        bot.last_turn_at = time.time() - 15 * 60
+        with tempfile.TemporaryDirectory() as directory:
+            test_store = Store(Path(directory) / "quiet2.db")
+            with patch.object(discord_app, "store", test_store):
+                minutes = bot._quiet_minutes("123")
+        self.assertGreaterEqual(minutes, 14)
+        test_store.close()
+        await bot.close()
