@@ -847,7 +847,7 @@ def _salvage_character_reply(raw: str) -> dict | None:
             return None
         log.warning("Salvaged a prose character answer: chars=%s", len(spoken))
         return {"reply": spoken, "summary": "", "memory": "", "relationship": "",
-                "character_relationships": [], "next_speaker_id": "", "mood": "",
+                "character_relationships": [], "mood": "",
                 "color": None, "select_image": "none"}
     log.warning("Salvaged a truncated character answer: chars=%s raw_chars=%s", len(reply), len(raw or ""))
     return {"reply": reply, "summary": "", "memory": "", "relationship": "",
@@ -866,13 +866,12 @@ async def generate_character_reply(prompt: str, context: str,
         "character_relationships": {"type": "array", "items": {"type": "object", "properties": {
             "target_character_id": {"type": "string"}, "relationship": {"type": "string"}
         }, "required": ["target_character_id", "relationship"]}},
-        "next_speaker_id": {"type": "string", "description": "ID ของตัวละครอื่นที่ควรพูดต่อ หรือสตริงว่างเมื่อบทสนทนาจบ"},
         "mood": {"type": "string", "description": "อารมณ์ภาษาไทยสั้น ๆ 1-3 คำ"},
         "color": {"type": "string", "description": "สี HEX 6 หลักที่สื่ออารมณ์ เช่น #F1C40F"},
         "select_image": {"type": "string", "description": "ชื่อไฟล์รูปแสดงสีหน้าจากรายการที่ให้ไว้ หรือ none"},
         "rps": {"type": "string", "enum": ["rock", "paper", "scissors"]},
     }, "required": ["reply", "summary", "memory", "relationship", "character_relationships",
-                   "next_speaker_id", "mood", "color", "select_image"]}
+                   "mood", "color", "select_image"]}
     parsed = await generate_json("gemini1", context, prompt, media_parts=media_parts,
                                  schema=schema, debug_context=debug_context,
                                  salvage=_salvage_character_reply, retry_guard=retry_guard)
@@ -923,7 +922,6 @@ def character_reply_fields(parsed: dict, character_id: str) -> dict:
             "memory": str(parsed.get("memory") or "").strip(),
             "relationship": str(parsed.get("relationship") or "").strip()[:1200],
             "relationships": relationships, "facts": facts, "nicknames": nicknames,
-            "next_speaker_id": str(parsed.get("next_speaker_id") or "").strip(),
             "mood": str(parsed.get("mood") or "").strip()[:60],
             "color": normalize_color(parsed.get("color")),
             "image": _normalize_image(
