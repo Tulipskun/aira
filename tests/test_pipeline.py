@@ -672,7 +672,7 @@ class NobodyWouldSpeakTests(unittest.IsolatedAsyncioTestCase):
         self.store.close()
         self.temp.cleanup()
 
-    async def test_the_best_candidate_answers_when_nobody_passed_the_threshold(self):
+    async def test_a_human_message_gets_the_best_candidate_below_threshold(self):
         with patch.object(pipeline, "decide_speakers",
                           new=AsyncMock(return_value={"isla": 0.37, "origami": 0.15})):
             selected = await pipeline.select_characters(
