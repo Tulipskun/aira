@@ -515,8 +515,7 @@ def _record_work(session_key: str, request: str, character: Character,
     task_id = uuid.uuid4().hex[:8]
     db.add_task(task_id, session_key, title, "", utc_now(), priority=3)
     db.set_task_status(task_id, "reviewing", owner=character.id,
-                       evidence="ทำงานด้วยเครื่องมือ: 
-                          + ", ".join(sorted(set(tools_used))))
+                       evidence="ทำงานด้วยเครื่องมือ: " + ", ".join(sorted(set(tools_used))))
     log.info("Work recorded as task %s for review: character=%s tools=%s", task_id,
              character.id, sorted(set(tools_used)))
 
