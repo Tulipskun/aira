@@ -367,8 +367,8 @@ async def select_characters(message: dict, prepared_media=None, superseded=None)
     ranked = [(item, scores.get(item.id, 0.0)) for item in characters]
     ranked.sort(key=lambda pair: -pair[1])
     chosen = [item for item, score in ranked if score >= SPEAKER_THRESHOLD]
-    if (decided and not chosen and not message.get("character_turn")
-            and not message.get("ambient")):
+    if (decided and not chosen and not message.get("is_bot")
+            and not message.get("character_turn") and not message.get("ambient")):
         # A person spoke to the room and nobody felt like answering. Silence is right when the
         # room is talking to itself, but a person who says something to the cast gets a reply:
         # the one who came closest to wanting to speak answers.

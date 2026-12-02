@@ -672,15 +672,16 @@ class NobodyWouldSpeakTests(unittest.IsolatedAsyncioTestCase):
         self.store.close()
         self.temp.cleanup()
 
-    async def test_the_best_candidate_answers_when_nobody_passed_the_threshold(self):
+    async def test_a_human_message_gets_the_best_candidate_below_threshold(self):
         with patch.object(pipeline, "decide_speakers",
                           new=AsyncMock(return_value={"isla": 0.37, "origami": 0.15})):
             selected = await pipeline.select_characters(
                 {"text": "หวัดดีทุกคน", "session_key": "group:1", "user_id": "1"})
         self.assertEqual([item.id for item in selected], ["isla"])
 
-    async def test_a_message_from_a_bot_still_gets_no_reply(self):
+    async def test_a_message_from_a_bot_still_gets_no_reply_below_threshold(self):
         with patch.object(pipeline, "decide_speakers", new=AsyncMock(return_value={"isla": 0.2})):
             selected = await pipeline.select_characters(
-                {"text": "มีใครอยู่ไหม", "session_key": "group:1", "user_id": "bot", "is_bot": True})
+                {"text": "Isla มีใครอยู่ไหม", "session_key": "group:1",
+                 "user_id": "bot", "is_bot": True})
         self.assertEqual(selected, [])
