@@ -188,7 +188,11 @@ def _read_file(path: str, start_line: int = 1, end_line: int | None = None) -> d
     if start_line < 1 or (end_line is not None and end_line < start_line):
         return {"error": "ช่วงบรรทัดไม่ถูกต้อง"}
     lines = target.read_text("utf-8", errors="replace").splitlines(keepends=True)
-    last = min(len(lines), end_line or (start_line + READ_LIMIT_LINES - 1))
+    if start_line > len(lines):
+        return {"path": str(target.relative_to(active_root())), "start_line": start_line,
+                "end_line": start_line - 1, "total_lines": len(lines), "content": "", "truncated": False}
+    requested_end = end_line if end_line is not None else start_line + READ_LIMIT_LINES - 1
+    last = min(len(lines), requested_end, start_line + READ_LIMIT_LINES - 1)
     selected = "".join(lines[start_line - 1:last])
     truncated = last < len(lines) or len(selected) > READ_LIMIT_CHARS
     return {"path": str(target.relative_to(active_root())),
