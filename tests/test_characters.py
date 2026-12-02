@@ -10,7 +10,7 @@ from aira.characters import (
 class CharacterTests(unittest.TestCase):
     def test_the_room_holds_the_four_characters(self):
         characters = {item.id: item for item in load_characters()}
-        self.assertEqual(set(characters), {"bocchi", "isla", "origami", "rem"})
+        self.assertEqual(set(characters), {"bocchi", "gemini-chan", "isla", "origami", "rem"})
         for slug, character in characters.items():
             self.assertGreater(len(character.aliases), 0, f"{slug} has no alias")
 

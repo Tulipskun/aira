@@ -1,0 +1,15 @@
+{
+  "id": "gemini-chan",
+  "name": "Gemini-chan",
+  "aliases": [
+    "Gemini",
+    "เจมินี่",
+    "เจมินิ",
+    "เจมินี",
+    "จีนี่",
+    "gemini chan"
+  ],
+  "promptFile": "prompts/gemini-chan.md",
+  "enabled": true,
+  "avatarFile": "gemini-chan_01.png"
+}

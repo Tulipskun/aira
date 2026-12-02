@@ -356,15 +356,26 @@ async def select_characters(message: dict, prepared_media=None, superseded=None)
         log.info("Character selector decision: selected=[] mode=bot")
         return []
 
+    decided = True
     try:
         scores = await decide_speakers(shared_input, questions)
     except Exception:
         log.exception("Character participation decision failed; nobody will be forced to answer")
         scores = {}
+        decided = False
 
     ranked = [(item, scores.get(item.id, 0.0)) for item in characters]
-    chosen = [item for item, score in sorted(ranked, key=lambda pair: -pair[1])
-              if score >= SPEAKER_THRESHOLD]
+    ranked.sort(key=lambda pair: -pair[1])
+    chosen = [item for item, score in ranked if score >= SPEAKER_THRESHOLD]
+    if (decided and not chosen and not message.get("character_turn")
+            and not message.get("ambient")):
+        # A person spoke to the room and nobody felt like answering. Silence is right when the
+        # room is talking to itself, but a person who says something to the cast gets a reply:
+        # the one who came closest to wanting to speak answers.
+        chosen = [ranked[0][0]] if ranked else []
+        if chosen:
+            log.info("Nobody passed the threshold (%s); the room answers as %s",
+                     {item.id: round(score, 2) for item, score in ranked}, chosen[0].id)
     selected = resolve_character_speakers(characters, [], [item.id for item in chosen])
     log.info("Character selector decision: selected=%s scores=%s mode=%s",
              [item.id for item in selected],
