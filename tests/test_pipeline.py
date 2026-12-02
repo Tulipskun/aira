@@ -262,7 +262,7 @@ class RoomWindowTests(unittest.IsolatedAsyncioTestCase):
             await pipeline.process_character_reply(message, character, input_saved=True)
         context = self.generate.await_args.args[1]
         self.assertIn("ห้องเงียบมา 24 นาที", context)
-        self.assertIn("คุณกำลังเริ่มบทสนทนาเองตามธรรมชาติ", context)
+        self.assertIn("คุณได้รับเลือกให้เปิดบทสนทนาเองตามธรรมชาติ", context)
         # An opener needs its own memories, unlike a character answering another character.
         embedded.assert_awaited()
         # The quiet room adds no fake user message to the transcript.
