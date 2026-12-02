@@ -625,6 +625,22 @@ class AutonomousContextTests(unittest.IsolatedAsyncioTestCase):
         self.store.close()
         self.temp.cleanup()
 
+    async def test_spontaneous_memory_sampling_never_crosses_user_boundaries(self):
+        session = "group:memory:character:isla"
+        self.store.db.execute(
+            "INSERT INTO semantic_memories(id,text,embedding_json,user_id,timestamp,session_key,metadata_json) "
+            "VALUES(?,?,?,?,?,?,?)",
+            ("a", "Alice likes astronomy", "[]", "alice", utc_now(), session, "{}"),
+        )
+        self.store.db.execute(
+            "INSERT INTO semantic_memories(id,text,embedding_json,user_id,timestamp,session_key,metadata_json) "
+            "VALUES(?,?,?,?,?,?,?)",
+            ("b", "Bob likes football", "[]", "bob", utc_now(), session, "{}"),
+        )
+        self.assertEqual(pipeline.sample_memory(session, user_id="alice"), "Alice likes astronomy")
+        self.assertEqual(pipeline.sample_memory(session, user_id="bob"), "Bob likes football")
+        self.assertEqual(pipeline.sample_memory(session), "")
+
     async def test_an_ambient_opening_uses_pending_context_without_creating_a_fake_user(self):
         character = team()[1]
         message = {
