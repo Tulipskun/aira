@@ -23,7 +23,7 @@ from .media import prepare_attachments
 from .liveness import Liveness
 from .idle import idle_target_minutes, quiet_hours
 from .pipeline import (
-    _save_incoming_message, decide_handoff, process_character_reply,
+    _save_incoming_message, decide_handoff, decide_next_speaker, process_character_reply,
     room_history, select_characters, shutdown_pipeline, work_summary,
 )
 from .scheduler import MessageScheduler
@@ -738,19 +738,18 @@ class AiraBot(commands.Bot):
         await self._opening_exchange(channel, speaker, response["text"], session_key)
 
     async def _opening_exchange(self, channel, speaker, spoken: str, session_key: str) -> None:
-        """Let the team answer an opening on its own, exactly as it does for a request."""
-        conversation = [{"character": speaker, "text": spoken}]
+        """Let characters continue an idle-room conversation as themselves, not as work handoffs."""
+        previous_character = speaker
+        previous_text = spoken
         for _hop in range(MAX_HANDOFF_HOPS):
-            nxt = await decide_handoff("ห้องเงียบและมีคนเริ่มหัวข้อใหม่", conversation,
-                                       load_characters())
+            nxt = await decide_next_speaker(previous_character, previous_text, session_key)
             if nxt is None:
                 return
-            previous = conversation[-1]
             turn = {
-                "user_id": "0", "user": "ห้องแชท", "text": previous["text"],
-                "request": "ห้องเงียบและมีคนเริ่มหัวข้อใหม่",
-                "speaker": previous["character"].name, "role": nxt.role,
-                "handoff": True, "character_turn": True, "timestamp": utc_now(),
+                "user_id": "0", "user": previous_character.name, "text": previous_text,
+                "character_turn": True, "timestamp": utc_now(),
+                "trigger_character": previous_character.name,
+                "trigger_character_id": previous_character.id,
                 "session_key": session_key, "channel": channel,
             }
             card = CharacterTurn(channel, nxt, self._character_webhook)
@@ -759,7 +758,7 @@ class AiraBot(commands.Bot):
                 response = await process_character_reply(turn, nxt, None, input_saved=True,
                                                          on_tool=card.note)
             except Exception:
-                log.exception("Opening exchange failed: character=%s", nxt.id)
+                log.exception("Opening conversation failed: character=%s", nxt.id)
                 await card.discard()
                 return
             if not response.get("text"):
@@ -768,8 +767,9 @@ class AiraBot(commands.Bot):
             response["character"] = nxt
             await self._deliver_turn(channel, nxt, card, response,
                                      {"channel_id": str(channel.id), "user_id": "0",
-                                      "user": "ห้องแชท"}, "idle")
-            conversation.append({"character": nxt, "text": response["text"]})
+                                      "user": previous_character.name}, "idle")
+            previous_character = nxt
+            previous_text = response["text"]
 
     async def _flush(self, messages: list[dict]):
         if not messages or messages[0]["channel_id"] != get_response_channel_id():
