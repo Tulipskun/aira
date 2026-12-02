@@ -875,6 +875,8 @@ class AiraBot(commands.Bot):
             set_workspace(str(task["workspace"]))
         try:
             follow_up = {
+                "user_id": "0",
+                "user": "ห้องแชท",
                 "session_key": session_key,
                 "channel_id": str(channel.id),
                 "channel": channel,

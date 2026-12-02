@@ -434,7 +434,7 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
     started = datetime.now(timezone.utc)
     base_session = str(message["session_key"])
     session_key = character_session_key(base_session, character.id)
-    user_id = str(message["user_id"])
+    user_id = str(message.get("user_id") or "0")
     owner_name = str(message.get("user") or user_id)
     character_turn = bool(message.get("character_turn"))
     # An ambient turn is the cast restarting a quiet room on its own.

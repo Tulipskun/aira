@@ -603,3 +603,46 @@ class ImageVarietyTests(unittest.IsolatedAsyncioTestCase):
                 text = gemini._image_catalog_prompt("isla")
         self.assertIn("ยิ้มสงบ", text)
         self.assertIn("โกรธ", text)
+
+
+class AutonomyTurnTests(unittest.IsolatedAsyncioTestCase):
+    """A turn the team starts itself has no user behind it and must still work."""
+
+    async def asyncSetUp(self):
+        import json as json_module
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.temp.name) / "autonomy.db")
+
+        async def responder(question, *args, **kwargs):
+            return json_module.dumps({
+                "reply": "ทำต่อแล้วค่ะ", "summary": "", "memory": "", "relationship": "",
+                "relationships": [], "next_speaker_id": "", "mood": "ตั้งใจ",
+                "color": "#112233", "image": "", "rps": None}, ensure_ascii=False)
+
+        self.patches = [
+            patch.object(pipeline, "store", self.store),
+            patch("aira.assistant.respond", new=responder),
+            patch.object(pipeline, "load_character_prompt", return_value="prompt"),
+            patch.object(pipeline, "embed", new=AsyncMock(return_value=[0.1] * 8)),
+            patch.object(pipeline, "search_memories_by_vector", return_value=[]),
+            patch.object(pipeline, "recall_episodes", new=AsyncMock(return_value=[])),
+            patch.object(pipeline, "ingest_memory_background", new=AsyncMock()),
+            patch.object(pipeline, "persist_episode_background", new=AsyncMock()),
+        ]
+        for item in self.patches:
+            item.start()
+
+    async def asyncTearDown(self):
+        for item in reversed(self.patches):
+            item.stop()
+        self.store.close()
+        self.temp.cleanup()
+
+    async def test_a_task_turn_runs_without_a_user_id(self):
+        character = Character("isla", "Isla", ("Isla",), Path("isla.md"))
+        result = await pipeline.process_character_reply({
+            "session_key": "group:auto", "channel_id": "1", "text": "งานค้าง [abc] เขียนรายงาน",
+            "request": "ทำงานค้างต่อ", "character_turn": True, "autonomy": True,
+            "timestamp": utc_now(),
+        }, character, input_saved=True)
+        self.assertEqual(result["text"], "ทำต่อแล้วค่ะ")
