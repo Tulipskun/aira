@@ -23,11 +23,11 @@ from .media import prepare_attachments
 from .liveness import Liveness
 from .idle import day_anchor, idle_target_minutes, opening_reason, part_of_day, quiet_hours
 from .pipeline import (
-    _save_incoming_message, idle_candidate_order, open_thread, process_character_reply,
-    room_history, select_characters, shutdown_pipeline,
+    _save_incoming_message, process_character_reply, room_history, select_characters,
+    shutdown_pipeline,
 )
 from .scheduler import MessageScheduler
-from .orchestrator import ConversationOrchestrator
+from .orchestrator import orchestrate_speaker
 from .store import group_session_key, store, utc_now
 from .token_budget import assistant_token_budget, decision_token_budget, live_token_budget
 
@@ -679,33 +679,30 @@ class AiraBot(commands.Bot):
         recent_rows = store.get_history(50, session_key)
         memory_user_id = next((str(row.get("user_id")) for row in reversed(recent_rows)
                                if row.get("role") == "user" and row.get("user_id")), "")
-        pending_thread = await open_thread(session_key)
         now = datetime.now(ZoneInfo(config.timezone))
         anchor = day_anchor(now)
         day = now.date().isoformat()
+        idle_reason = opening_reason(
+            "", anchor,
+            store.idle_anchor_done(session_key, anchor, day) if anchor else True,
+        )
+        try:
+            decision = await orchestrate_speaker(
+                everyone, room_history(session_key), mode="idle_opening",
+                incoming={"user": "ห้องแชท", "text": "", "ambient": True},
+                idle_minutes=quiet_minutes, idle_reason=idle_reason,
+            )
+        except Exception:
+            log.exception("AI conversation orchestrator failed for idle opening")
+            return
+        speaker = decision["speaker"]
+        pending_thread = decision["resume_context"]
         reason = opening_reason(
             pending_thread, anchor,
             store.idle_anchor_done(session_key, anchor, day) if anchor else True,
         )
-        shared_input = "\n".join([
-            f"ห้อง Discord เงียบมา {int(quiet_minutes)} นาที",
-            "บทสนทนาล่าสุด:",
-            history[-1500:] or "(ยังไม่มี)",
-            f"เรื่องที่ยังค้างและอาจตอบต่อ: {pending_thread}" if pending_thread else "ไม่พบคำถามหรือเรื่องที่ยังต้องตอบ",
-            f"ช่วงเวลาของวัน: {part_of_day(now)} · เหตุผลที่กำลังพิจารณา: {reason}",
-            "เลือกตัวละครที่มีเหตุผลส่วนตัวจะพูดจริง ๆ ถ้าไม่มีใครอยากพูดให้เลือกความเงียบ",
-        ])
-        try:
-            ordered = idle_candidate_order(session_key)
-            chosen = await gemini.decide_opening(
-                shared_input,
-                {item.id: f"{item.name} ({item.role or 'ผู้ช่วย'})" for item in ordered})
-        except Exception:
-            log.exception("Opening decision failed; the room stays quiet")
-            return
-        speaker = next((item for item in everyone if item.id == chosen), None)
         if speaker is None:
-            log.info("Idle opening skipped: nobody had a reason to speak")
+            log.info("AI orchestrator declined idle opening: reason=%s", decision["reason"])
             self.last_turn_at = time.time()
             return
         card = CharacterTurn(channel, speaker, self._character_webhook)
