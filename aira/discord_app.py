@@ -27,6 +27,7 @@ from .pipeline import (
     room_history, select_characters, shutdown_pipeline,
 )
 from .scheduler import MessageScheduler
+from .orchestrator import ConversationOrchestrator
 from .store import group_session_key, store, utc_now
 from .token_budget import assistant_token_budget, decision_token_budget, live_token_budget
 
@@ -34,6 +35,15 @@ log = logging.getLogger("aira.discord")
 # A paced exchange may wait for the window to refill, but not forever.
 MAX_CHAIN_WAIT_SECONDS = 120.0
 IDLE_POLL_SECONDS = 20.0
+
+
+def _orchestrator_history(session_key: str) -> list[dict]:
+    """Use room history for fair rotation; keep orchestration available if history is unavailable."""
+    try:
+        return room_history(session_key)
+    except Exception:
+        log.exception("Could not load room history for conversation orchestration")
+        return []
 
 
 CHARACTER_WEBHOOK_PREFIX = "Aira Character ("
@@ -64,8 +74,6 @@ QUEUE_WORKING = "✅"
 # One colour for everything the bot posts, so a reply, a work log and a notice read
 # as the same product. It says nothing about mood.
 EMBED_COLOR = 0x7C6EE6
-# Bound spontaneous character-to-character conversation so it remains readable.
-MAX_CHARACTER_EXCHANGE_HOPS = 4
 
 def make_embed(description: str, title: str | None = None,
                color: int = EMBED_COLOR) -> discord.Embed:
@@ -739,34 +747,29 @@ class AiraBot(commands.Bot):
                                            session_key: str, already_spoken=None,
                                            batch_id: str = "conversation",
                                            should_stop=None) -> set[str]:
-        """Continue only when a character explicitly addresses another character.
+        """Run the room through the orchestrator until the dialogue naturally settles.
 
-        The reply generation already decides whether it wants a response and names that
-        character in next_speaker_id. Reuse that decision instead of spending another
-        model call to ask the same question from scratch.
+        There is no arbitrary hop limit. The controller handles interruption, valid
+        speaker routing, repeated directed cycles and duplicate lines.
         """
-        characters = {item.id: item for item in load_characters()}
+        characters = load_characters()
+        orchestrator = ConversationOrchestrator(
+            characters, history=_orchestrator_history(session_key))
         spoken_ids = already_spoken if already_spoken is not None else set()
         spoken_ids.add(speaker.id)
         previous_character = speaker
         previous_response = first_response
-        for hop in range(MAX_CHARACTER_EXCHANGE_HOPS):
+        turn_number = 0
+
+        while True:
             if should_stop is not None and should_stop():
-                log.info("Character exchange interrupted by new room activity: session=%s",
+                log.info("Conversation interrupted by new room activity: session=%s",
                          session_key)
                 break
-            target_id = str(previous_response.get("next_speaker_id") or "").strip()
-            if not target_id:
-                break
-            if target_id == previous_character.id or target_id in spoken_ids:
-                log.info("Character exchange stopped: repeated speaker=%s target=%s",
-                         previous_character.id, target_id)
-                break
-            nxt = characters.get(target_id)
+            nxt = orchestrator.next_speaker(previous_character, previous_response)
             if nxt is None:
-                log.warning("Character exchange stopped: unknown next_speaker_id=%s from=%s",
-                            target_id, previous_character.id)
                 break
+
             turn_message = {
                 "user_id": "0", "user": previous_character.name,
                 "text": str(previous_response.get("text") or ""),
@@ -787,16 +790,18 @@ class AiraBot(commands.Bot):
                 break
             if not response.get("text"):
                 await card.discard()
-                log.info("Character exchange ended in silence: character=%s", nxt.id)
+                log.info("Conversation ended in character silence: character=%s", nxt.id)
                 break
+
             response["character"] = nxt
             await self._deliver_turn(
                 channel, nxt, card, response,
                 {"channel_id": str(channel.id), "user_id": "0",
                  "user": previous_character.name}, batch_id)
             spoken_ids.add(nxt.id)
-            log.info("Character exchange turn: hop=%s from=%s to=%s chars=%s",
-                     hop + 1, previous_character.id, nxt.id, len(response["text"]))
+            turn_number += 1
+            log.info("Orchestrated conversation turn: turn=%s from=%s to=%s chars=%s",
+                     turn_number, previous_character.id, nxt.id, len(response["text"]))
             previous_character = nxt
             previous_response = response
         return spoken_ids
@@ -894,10 +899,17 @@ class AiraBot(commands.Bot):
                 return self.scheduler.has_pending_session(incoming["session_key"])
 
             selected = await select_characters(incoming, prepared, superseded=superseded)
-            log.info("Character selection complete: message=%s selected=%s",
+            orchestrator = ConversationOrchestrator(
+                load_characters(), history=_orchestrator_history(incoming["session_key"]))
+            selected = orchestrator.initial_speakers(
+                selected, human_message=not incoming.get("is_bot", False)
+                and not incoming.get("character_turn", False)
+                and not incoming.get("ambient", False))
+            log.info("Conversation orchestrator selected: message=%s selected=%s",
                      batch_id, [character.id for character in selected])
             if not selected:
-                log.info("No character chose to speak: message=%s channel=%s", batch_id, last["channel_id"])
+                log.info("Orchestrator found no eligible speaker: message=%s channel=%s",
+                         batch_id, last["channel_id"])
                 return
 
             outputs = []
