@@ -6,6 +6,7 @@ from collections.abc import Iterable
 
 from . import gemini
 from .characters import load_character_prompt
+from .store import store
 
 log = logging.getLogger("aira.orchestrator")
 
@@ -80,6 +81,7 @@ async def orchestrate_speaker(
             "aliases": list(getattr(item, "aliases", ()) or ()),
             "role": str(getattr(item, "role", "") or ""),
             "personality": load_character_prompt(item),
+            "character_relationships": store.get_character_pair_relationships(str(item.id)),
         }
         for item in cast
     ]
@@ -93,6 +95,9 @@ async def orchestrate_speaker(
             "text": str((incoming or {}).get("text") or ""),
             "is_bot": bool((incoming or {}).get("is_bot")),
             "ambient": bool((incoming or {}).get("ambient")),
+            "media_summary": str((incoming or {}).get("media_summary") or ""),
+            "reply_to_message_id": str((incoming or {}).get("reply_to_message_id") or ""),
+            "speakers": list((incoming or {}).get("speakers") or []),
         } if incoming else None,
         "characters": roster,
         "transcript": _transcript(history, by_id),
