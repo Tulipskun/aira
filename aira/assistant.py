@@ -8,7 +8,6 @@ turns never take a turn away from the characters.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
 import re
@@ -16,32 +15,17 @@ import shutil
 import tarfile
 import time
 import zipfile
-import uuid
 from pathlib import Path
 
 from google.genai import types
 
 from . import gemini, permissions
-from contextvars import ContextVar
 
 from .config import ROOT, config
-from .store import store, utc_now
+from .store import store
 from .token_budget import assistant_token_budget, estimate_tokens, usage_tpm_tokens
 
 log = logging.getLogger("aira.assistant")
-_ACTIVE_WORKSPACE: ContextVar[str | None] = ContextVar("aira_workspace", default=None)
-
-
-def set_workspace(name: str | None) -> None:
-    _ACTIVE_WORKSPACE.set(name or None)
-
-
-_OUTBOX: ContextVar[list | None] = ContextVar("aira_outbox", default=None)
-
-
-def set_outbox(box: list | None) -> None:
-    """Where a file the bot wants to hand over is collected for this turn."""
-    _OUTBOX.set(box)
 
 # A tool call arrives a few seconds after the turn completes, so the socket is read
 # until it goes quiet instead of closing when the first turn ends.
@@ -57,11 +41,6 @@ MAX_TOOL_RESULT_CHARS = 3000
 READ_LIMIT_CHARS = 8000
 SEARCH_RESULT_LIMIT = 20
 SEARCH_FILE_LIMIT = 300
-# Secrets and runtime state are readable by the process, never by her.
-BLOCKED_PARTS = {".aira", ".git", ".venv", "__pycache__", "node_modules"}
-# A package the person sent is opened in .aira/work and its result packed in .aira/outbox, so
-# the file tools may reach exactly those two places and nothing else under the private folder.
-WORK_PARTS = {("work",), ("outbox",), ("inbox",)}
 # A log the bot started a command into is the first thing it needs to read back.
 READABLE_SUFFIXES = {".py", ".md", ".json", ".txt", ".toml", ".yml", ".yaml", ".sh", ".html",
                      ".log", ".csv", ".ini", ".cfg", ".out",
@@ -81,172 +60,98 @@ TOOL_INSTRUCTIONS = (
     "ถ้าคำสั่งถูกปฏิเสธหรือเครื่องมือไม่มี ให้หยุดแล้วรายงานสาเหตุ ไม่ต้องลองซ้ำหลายวิธี\n"
     "\n"
     "สภาพแวดล้อม:\n"
-    "- container ผู้ใช้ธรรมดา ไม่มี sudo ไม่มี systemd\n"
-    "- Python ของโปรเจกต์ .venv/bin/python, เทสต์ .venv/bin/python -m unittest discover -s tests\n"
-    "- ห้ามแตะ .aira หรือไฟล์ความลับใด ๆ"
+    "- ทุก tool ไฟล์ (read_file, write_file, edit_file, unpack, pack) ทำงานใน workspace เดียวเท่านั้น\n"
+    "- ออกนอก workspace ไม่ได้ ไม่มี shell ไม่มี bash\n"
+    "- เข้าถึงอินเทอร์เน็ตได้ผ่าน web_search และ curl เท่านั้น"
 )
 
 DECLARATIONS = [
     types.FunctionDeclaration(
         name="read_file",
-        description="อ่านไฟล์ในโปรเจกต์ เช่น เอกสารหรือโค้ด",
+        description="อ่านไฟล์ข้อความใน workspace",
         parameters={"type": "object",
                     "properties": {"path": {"type": "string",
-                                            "description": "พาธเทียบจากรากโปรเจกต์"}},
+                                            "description": "พาธเทียบจากราก workspace"}},
                     "required": ["path"]}),
     types.FunctionDeclaration(
         name="write_file",
-        description="เขียนหรือแก้ไฟล์ในโปรเจกต์ (สร้างโฟลเดอร์ให้ถ้ายังไม่มี)",
+        description="เขียนไฟล์ใน workspace (เขียนทับไฟล์เดิมถ้ามี)",
         parameters={"type": "object",
-                    "properties": {"path": {"type": "string",
-                                            "description": "พาธเทียบจากรากโปรเจกต์"},
-                                   "content": {"type": "string",
-                                               "description": "เนื้อหาไฟล์ทั้งหมดที่จะเขียน"}},
+                    "properties": {"path": {"type": "string", "description": "พาธใน workspace"},
+                                   "content": {"type": "string", "description": "เนื้อหาไฟล์"}},
                     "required": ["path", "content"]}),
     types.FunctionDeclaration(
-        name="unpack",
-        description=("แตกไฟล์ที่ผู้ใช้ส่งมา (zip, apk, jar, aab, docx/xlsx, tar, tar.gz, "
-                     "tar.bz2, tar.xz) ลงโฟลเดอร์งานของตัวเอง (ไม่รันโค้ด)"),
+        name="edit_file",
+        description="แก้ไฟล์ใน workspace โดยแทนที่ข้อความเดิมที่ตรงกันทั้งหมดหนึ่งครั้ง",
         parameters={"type": "object",
-                    "properties": {"path": {"type": "string", "description": "ไฟล์ที่จะแตก"},
+                    "properties": {"path": {"type": "string", "description": "พาธใน workspace"},
+                                   "old_text": {"type": "string",
+                                                "description": "ข้อความเดิมที่ต้องมีอยู่จริง"},
+                                   "new_text": {"type": "string", "description": "ข้อความใหม่"}},
+                    "required": ["path", "old_text", "new_text"]}),
+    types.FunctionDeclaration(
+        name="unpack",
+        description="แตกไฟล์บีบอัดใน workspace ไปยังโฟลเดอร์ใน workspace",
+        parameters={"type": "object",
+                    "properties": {"path": {"type": "string", "description": "ไฟล์บีบอัดใน workspace"},
                                    "name": {"type": "string",
-                                            "description": "ชื่อโฟลเดอร์งาน (a-z 0-9 - _)"}},
+                                            "description": "ชื่อโฟลเดอร์ปลายทางใน workspace"}},
                     "required": ["path", "name"]}),
     types.FunctionDeclaration(
         name="pack",
-        description="ประกอบโฟลเดอร์งานกลับเป็นไฟล์เดียว เพื่อส่งคืนผู้ใช้",
+        description="บีบอัดโฟลเดอร์หรือไฟล์ใน workspace เป็น zip",
         parameters={"type": "object",
-                    "properties": {"path": {"type": "string", "description": "โฟลเดอร์งาน"},
+                    "properties": {"path": {"type": "string", "description": "โฟลเดอร์ใน workspace"},
                                    "name": {"type": "string",
-                                            "description": "ชื่อไฟล์ผลลัพธ์ (.zip/.apk/.jar)"}},
+                                            "description": "ชื่อไฟล์ zip ปลายทางใน workspace"}},
                     "required": ["path", "name"]}),
-    types.FunctionDeclaration(
-        name="send_file",
-        description="ส่งไฟล์ให้ผู้ใช้เป็นไฟล์แนบ (ใช้เมื่อแก้โค้ดหรือรีวิวเสร็จแล้ว)",
-        parameters={"type": "object",
-                    "properties": {"path": {"type": "string",
-                                            "description": "พาธไฟล์ที่ต้องการส่ง"}},
-                    "required": ["path"]}),
-    types.FunctionDeclaration(
-        name="remember",
-        description="จำข้อเท็จจริงหรือข้อสรุปไว้ใช้ครั้งต่อไป",
-        parameters={"type": "object",
-                    "properties": {"note": {"type": "string", "description": "สิ่งที่ต้องจำ"}},
-                    "required": ["note"]}),
-    types.FunctionDeclaration(
-        name="recall",
-        description="ค้นความทรงจำระยะยาวของตัวเองจากสิ่งที่เคยจำไว้",
-        parameters={"type": "object",
-                    "properties": {"query": {"type": "string", "description": "เรื่องที่อยากนึกออก"}},
-                    "required": ["query"]}),
-    types.FunctionDeclaration(
-        name="task_create",
-        description="สร้างงานที่ต้องทำต่อ (เก็บสถานะไว้ข้ามการรีสตาร์ท)",
-        parameters={"type": "object",
-                    "properties": {"title": {"type": "string", "description": "ชื่องาน"},
-                                   "detail": {"type": "string", "description": "รายละเอียด"},
-                                   "priority": {"type": "number",
-                                                "description": "1 (ด่วน) ถึง 5 (ช้า)"},
-                                   "deadline": {"type": "string",
-                                                "description": "กำหนดส่ง ISO ถ้ามี"},
-                                   "depends_on": {"type": "string",
-                                                  "description": "task_id ที่ต้องเสร็จก่อน"},
-                                   "workspace": {"type": "string",
-                                                 "description": "workspace ที่งานนี้ใช้"}},
-                    "required": ["title"]}),
-    types.FunctionDeclaration(
-        name="task_update",
-        description="เปลี่ยนสถานะงาน: pending, planning, assigned, running, reviewing, "
-                    "completed, blocked, failed, cancelled พร้อมหลักฐานได้",
-        parameters={"type": "object",
-                    "properties": {"task_id": {"type": "string"},
-                                   "status": {"type": "string"},
-                                   "evidence": {"type": "string",
-                                                "description": "ผลรัน/ลิงก์/ข้อความยืนยัน"}},
-                    "required": ["task_id", "status"]}),
-    types.FunctionDeclaration(
-        name="task_list",
-        description="ดูงานที่ยังไม่จบทั้งหมดพร้อมสถานะ",
-        parameters={"type": "object", "properties": {}}),
-    types.FunctionDeclaration(
-        name="project_remember",
-        description="จดความรู้หรือความคืบหน้าของโปรเจกต์ไว้ใช้ในงานครั้งต่อไป",
-        parameters={"type": "object",
-                    "properties": {"note": {"type": "string", "description": "เรื่องที่ต้องจำ"}},
-                    "required": ["note"]}),
-    types.FunctionDeclaration(
-        name="fetch_url",
-        description="เปิดอ่านหน้าเว็บหนึ่งหน้าและคืนข้อความ (เอกสาร API, issue, บทความ)",
-        parameters={"type": "object",
-                    "properties": {"url": {"type": "string", "description": "URL แบบ https"}},
-                    "required": ["url"]}),
-    types.FunctionDeclaration(
-        name="use_workspace",
-        description="เลือกโฟลเดอร์ทำงาน (workspaces/<name>) ให้ tool ไฟล์และ shell ใช้ที่นั่น",
-        parameters={"type": "object",
-                    "properties": {"name": {"type": "string",
-                                            "description": "ชื่อ workspace (a-z, 0-9, -, _) หรือ project เพื่อกลับมาที่โปรเจกต์"}},
-                    "required": ["name"]}),
-    types.FunctionDeclaration(
-        name="relationship_update",
-        description="บันทึกความรู้สึกหรือบทเรียนของคุณต่อตัวละครอื่น (ไม่ใช่ตัวเลข)",
-        parameters={"type": "object",
-                    "properties": {"target": {"type": "string", "description": "character id"},
-                                   "text": {"type": "string", "description": "ความรู้สึกสั้น ๆ"}},
-                    "required": ["target", "text"]}),
-    types.FunctionDeclaration(
-        name="check_page",
-        description="เปิด URL แล้วบอกสถานะ HTTP กับข้อความที่พบ (ใช้ตรวจเว็บที่เพิ่งรัน)",
-        parameters={"type": "object",
-                    "properties": {"url": {"type": "string"},
-                                   "expect": {"type": "string",
-                                              "description": "ข้อความที่ต้องมีในหน้า (ไม่บังคับ)"}},
-                    "required": ["url"]}),
     types.FunctionDeclaration(
         name="web_search",
         description="ค้นข้อมูลบนเว็บผ่าน Google Search",
         parameters={"type": "object",
                     "properties": {"query": {"type": "string", "description": "คำค้น"}},
                     "required": ["query"]}),
+    types.FunctionDeclaration(
+        name="curl",
+        description="เรียก HTTP ได้ทุกเมธอดและทุกปลายทาง ดาวน์โหลด/อัปโหลด/ส่ง JSON "
+                    "โดยไม่ผ่าน shell หากระบุ save_as ระบบจะเก็บไฟล์ตอบกลับไว้ใน workspace",
+        parameters={"type": "object",
+                    "properties": {
+                        "url": {"type": "string", "description": "ปลายทาง http หรือ https"},
+                        "method": {"type": "string", "description": "GET, POST, PUT, DELETE ..."},
+                        "headers": {"type": "string",
+                                    "description": "บรรทัดละ header เช่น Authorization: Bearer x"},
+                        "data": {"type": "string", "description": "ร่างกายคำขอ (ถ้ามี)"},
+                        "save_as": {"type": "string",
+                                    "description": "ชื่อไฟล์ใน workspace ที่จะเก็บคำตอบ (ถ้าต้องการ)"},
+                    },
+                    "required": ["url"]}),
+    types.FunctionDeclaration(
+        name="use_workspace",
+        description="บอกพาธ workspace ปัจจุบันที่ tool ไฟล์ทุกตัวใช้ร่วมกัน",
+        parameters={"type": "object", "properties": {}}),
 ]
 
-# Real commands do not finish in twenty seconds: a tunnel prints its address after fifteen,
 def active_root() -> Path:
-    """The directory tools work in: the task's workspace, or the project itself."""
-    name = _ACTIVE_WORKSPACE.get()
-    return (config.workspace_root / name).resolve() if name else ROOT
+    """The one directory every file tool works in."""
+    return config.workspace_root.resolve()
 
 
 def _safe_path(raw: str) -> Path | None:
+    """A path inside the workspace, or None: there is nowhere else to reach."""
+    value = str(raw or "").strip()
+    if not value or value.startswith(("/", "\\")):
+        return None
     base = active_root()
-    candidate = (base / str(raw or "").strip().lstrip("/")).resolve()
+    candidate = (base / value).resolve()
     if candidate != base and base not in candidate.parents:
         return None
-    parts = candidate.relative_to(ROOT).parts
-    if BLOCKED_PARTS & set(parts):
-        if not (len(parts) > 2 and parts[0] == ".aira" and (parts[1],) in WORK_PARTS):
-            return None
     return candidate
 
 
 WRITE_LIMIT_CHARS = 200_000
-
-
-DELIVER_LIMIT_BYTES = 8 * 1024 * 1024
-
-
-def _send_file(path: str) -> dict:
-    """Hand a file to the person: it is attached to the answer instead of being described."""
-    target = _safe_path(path)
-    if target is None or not target.is_file():
-        return {"error": "ไม่พบไฟล์ที่จะส่ง (ต้องอยู่ในโปรเจกต์)"}
-    if target.stat().st_size > DELIVER_LIMIT_BYTES:
-        return {"error": "ไฟล์ใหญ่เกิน 8 MB"}
-    box = _OUTBOX.get()
-    if box is None:
-        return {"error": "ส่งไฟล์ได้เฉพาะในเทิร์นที่กำลังตอบอยู่"}
-    box.append(target)
-    return {"sent": str(target.relative_to(ROOT)), "bytes": target.stat().st_size}
+CURL_TIMEOUT_SECONDS = 60
+CURL_OUTPUT_CHARS = 8000
 
 
 def _read_file(path: str) -> dict:
@@ -256,7 +161,7 @@ def _read_file(path: str) -> dict:
     if not target.is_file() or target.suffix.lower() not in READABLE_SUFFIXES:
         return {"error": "ไม่พบไฟล์ที่อ่านได้ในพาธนี้"}
     text = target.read_text("utf-8", errors="replace")
-    return {"path": str(target.relative_to(ROOT)),
+    return {"path": str(target.relative_to(active_root())),
             "content": text[:READ_LIMIT_CHARS],
             "truncated": len(text) > READ_LIMIT_CHARS}
 
@@ -271,7 +176,7 @@ def _write_file(path: str, content: str) -> dict:
         return {"error": f"เนื้อหายาวเกิน {WRITE_LIMIT_CHARS} ตัวอักษร"}
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(text, "utf-8")
-    return {"path": str(target.relative_to(ROOT)), "bytes": len(text.encode("utf-8")),
+    return {"path": str(target.relative_to(active_root())), "bytes": len(text.encode("utf-8")),
             "lines": text.count("\n") + 1 if text else 0}
 
 
@@ -293,8 +198,9 @@ UNPACK_LIMIT_BYTES = 64 * 1024 * 1024
 
 
 def _work_dir(name: str) -> Path:
+    """The folder an archive is extracted into: a named directory inside the workspace."""
     safe = re.sub(r"[^a-z0-9_-]+", "-", str(name or "").lower()).strip("-")[:40] or "work"
-    target = ROOT / ".aira" / "work" / safe
+    target = active_root() / safe
     target.mkdir(parents=True, exist_ok=True)
     return target
 
@@ -349,7 +255,7 @@ def _unpack(path: str, name: str) -> dict:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with archive.open(item) as handle, target.open("wb") as out:
                         shutil.copyfileobj(handle, out)
-                    extracted.append(str(target.relative_to(ROOT)))
+                    extracted.append(str(target.relative_to(active_root())))
         else:
             with tarfile.open(source) as archive:
                 members = archive.getmembers()[:UNPACK_LIMIT_FILES + 1]
@@ -375,11 +281,11 @@ def _unpack(path: str, name: str) -> dict:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with handle, target.open("wb") as out:
                         shutil.copyfileobj(handle, out)
-                    extracted.append(str(target.relative_to(ROOT)))
+                    extracted.append(str(target.relative_to(active_root())))
     except (zipfile.BadZipFile, tarfile.TarError):
         return {"error": "ไฟล์นี้ไม่ใช่ไฟล์บีบอัดที่อ่านได้"}
     log.info("Unpacked %s into %s (%s files)", source.name, destination.name, len(extracted))
-    return {"dir": str(destination.relative_to(ROOT)), "files": extracted[:200],
+    return {"dir": str(destination.relative_to(active_root())), "files": extracted[:200],
             "count": len(extracted), "total_bytes": total}
 
 
@@ -391,7 +297,7 @@ def _pack(path: str, name: str) -> dict:
     label = re.sub(r"[^A-Za-z0-9._-]+", "_", str(name or source.name))[:60] or "output.zip"
     if not label.lower().endswith((".zip", ".apk", ".jar")):
         label += ".zip"
-    destination = ROOT / ".aira" / "outbox" / label
+    destination = active_root() / label
     destination.parent.mkdir(parents=True, exist_ok=True)
     count = 0
     with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -400,15 +306,8 @@ def _pack(path: str, name: str) -> dict:
                 archive.write(item, item.relative_to(source))
                 count += 1
     log.info("Packed %s files from %s into %s", count, source.name, destination.name)
-    return {"file": str(destination.relative_to(ROOT)), "files": count,
+    return {"file": str(destination.relative_to(active_root())), "files": count,
             "bytes": destination.stat().st_size}
-
-
-def _service_paths(name: str) -> tuple[Path, Path] | None:
-    if not SERVICE_NAME.fullmatch(str(name or "").strip()):
-        return None
-    base = SERVICE_DIR / name
-    return base.with_suffix(".log"), base.with_suffix(".pid")
 
 
 def _service_command_path(name: str) -> Path:
@@ -435,119 +334,8 @@ def _tail(log_file: Path, limit: int = 1200) -> str:
     return _redact(text[-limit:])
 
 
-def _task_create(title: str, detail: str, session_key: str, character, priority: int = 3,
-                 deadline: str | None = None, depends_on: str | None = None,
-                 workspace: str | None = None) -> dict:
-    arguments_priority = max(1, min(5, int(priority or 3)))
-    arguments_deadline = str(deadline or "").strip() or None
-    arguments_depends = str(depends_on or "").strip() or None
-    arguments_workspace = str(workspace or "").strip() or None
-    text = " ".join(str(title or "").split())[:200]
-    if not text:
-        return {"error": "ต้องมีชื่องาน"}
-    task_id = uuid.uuid4().hex[:8]
-    store.add_task(task_id, session_key, text,
-                   " ".join(str(detail or "").split())[:2000], utc_now(),
-                   priority=int(arguments_priority), deadline=arguments_deadline,
-                   depends_on=arguments_depends, workspace=arguments_workspace)
-    store.set_task_status(task_id, "running", owner=character.id)
-    return {"task_id": task_id, "title": text, "status": "running"}
-
-
-def _task_update(task_id: str, status: str, evidence: str, character) -> dict:
-    value = str(status or "").strip()
-    if value not in store.TASK_STATES:
-        return {"error": f"สถานะไม่ถูกต้อง: {value}"}
-    proof = " ".join(str(evidence or "").split())[:500]
-    if value == "completed" and not proof:
-        return {"error": "จะปิดงานต้องแนบหลักฐานผลรันจริง เช่น ผลเทสต์หรือคำสั่งที่รันแล้ว"}
-    done = store.set_task_status(str(task_id).strip(), value, owner=character.id,
-                                 evidence=proof or None)
-    if not done:
-        return {"error": "ไม่พบงานนี้"}
-    return {"task_id": task_id, "status": value}
-
-
 WORKSPACE_NAME = re.compile(r"^[a-z0-9_-]{1,32}$")
 FETCH_LIMIT_CHARS = 6000
-
-
-def _use_workspace(name: str) -> dict:
-    """Point the file tools and the shell at one directory, or back at the project."""
-    value = str(name or "").strip().lower()
-    if value in {"", "project", "root"}:
-        set_workspace(None)
-        return {"workspace": "project", "path": str(ROOT)}
-    if not WORKSPACE_NAME.fullmatch(value):
-        return {"error": "ชื่อ workspace ต้องเป็น a-z, 0-9, - หรือ _ ไม่เกิน 32 ตัว"}
-    target = (config.workspace_root / value)
-    target.mkdir(parents=True, exist_ok=True)
-    set_workspace(value)
-    return {"workspace": value, "path": str(target)}
-
-
-def _relationship_update(target: str, text: str, character) -> dict:
-    value = " ".join(str(text or "").split())[:300]
-    target_id = str(target or "").strip()
-    if not value or not target_id:
-        return {"error": "ต้องระบุ target และข้อความ"}
-    if target_id == character.id:
-        return {"error": "บันทึกความรู้สึกต่อตัวเองไม่ได้"}
-    store.set_relationship(character.id, target_id, value)
-    return {"saved": {target_id: value}}
-
-
-async def _check_page(url: str, expect: str) -> dict:
-    """Fetch a page and say whether it answers and shows what it should."""
-    import aiohttp
-
-    target = str(url or "").strip()
-    if not re.match(r"^https?://", target):
-        return {"error": "ต้องเป็น URL แบบ http หรือ https"}
-    try:
-        timeout = aiohttp.ClientTimeout(total=20, connect=8)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(target, allow_redirects=True) as response:
-                body = await response.text(errors="replace")
-                status = response.status
-    except Exception as exc:
-        return {"error": f"เปิดหน้าเว็บไม่ได้: {type(exc).__name__}"}
-    needle = str(expect or "").strip()
-    return {"url": target, "status": status, "ok": 200 <= status < 400,
-            "found": (needle in body) if needle else None,
-            "chars": len(body)}
-
-
-def _project_remember(note: str) -> dict:
-    text = " ".join(str(note or "").split())[:600]
-    if not text:
-        return {"error": "ไม่มีอะไรจะจด"}
-    store.add_project_note(uuid.uuid4().hex[:10], ROOT.name, text, utc_now())
-    return {"saved": text}
-
-
-async def _fetch_url(url: str) -> dict:
-    import re
-    import aiohttp
-
-    target = str(url or "").strip()
-    if not re.match(r"^https://", target):
-        return {"error": "รับเฉพาะ URL แบบ https"}
-    try:
-        timeout = aiohttp.ClientTimeout(total=20, connect=8)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(target, allow_redirects=True) as response:
-                if response.status >= 400:
-                    return {"error": f"ปลายทางตอบ HTTP {response.status}"}
-                raw = await response.read()
-    except Exception as exc:
-        return {"error": f"เปิดหน้าเว็บไม่ได้: {type(exc).__name__}"}
-    html = raw.decode("utf-8", "replace")
-    html = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", html)
-    text = re.sub(r"<[^>]+>", " ", html)
-    text = re.sub(r"\s+", " ", text).strip()
-    return {"url": target, "content": text[:FETCH_LIMIT_CHARS],
-            "truncated": len(text) > FETCH_LIMIT_CHARS}
 
 
 def note_session(character) -> str:
@@ -555,26 +343,64 @@ def note_session(character) -> str:
     return f"assistant:{character.id}:notes"
 
 
-async def _remember(note: str, session_key: str, character) -> dict:
-    text = " ".join(str(note or "").split())[:500]
-    if not text:
-        return {"error": "ไม่มีอะไรจะจำ"}
-    from .memory import embed
-    vector = await embed(text, "document")
-    note_id = uuid.uuid4().hex
-    store.save_note(note_id, text, vector, utc_now(), note_session(character),
-                    metadata=json.dumps({"from": session_key}, ensure_ascii=False))
-    return {"remembered": text}
+def _edit_file(path: str, old_text: str, new_text: str) -> dict:
+    """Replace one exact passage, and refuse when the passage is not there exactly once."""
+    target = _safe_path(path)
+    if target is None or not target.is_file():
+        return {"error": "ไม่พบไฟล์นี้ใน workspace"}
+    if not old_text:
+        return {"error": "ต้องระบุ old_text ที่มีอยู่จริงในไฟล์"}
+    original = target.read_text("utf-8", errors="replace")
+    occurrences = original.count(old_text)
+    if occurrences == 0:
+        return {"error": "ไม่พบ old_text ในไฟล์นี้"}
+    if occurrences > 1:
+        return {"error": f"old_text ตรงกับไฟล์ {occurrences} จุด ต้องทำให้ไม่ซ้ำก่อน"}
+    updated = original.replace(old_text, new_text, 1)
+    if len(updated) > WRITE_LIMIT_CHARS:
+        return {"error": f"ไฟล์ใหญ่เกิน {WRITE_LIMIT_CHARS} ตัวอักษรหลังแก้"}
+    target.write_text(updated, "utf-8")
+    return {"path": str(target.relative_to(active_root())), "replaced": 1,
+            "bytes": len(updated.encode("utf-8"))}
 
 
-async def _recall(query: str, character) -> dict:
-    from .memory import embed, search_memories_by_vector
-    text = str(query or "").strip()
-    if not text:
-        return {"error": "ไม่มีคำค้น"}
-    vector = await embed(text, "query")
-    found = search_memories_by_vector(vector, note_session(character), 5, 0.4)
-    return {"notes": [item["text"] for item in found] or ["ยังไม่มีความทรงจำเรื่องนี้"]}
+async def _curl(url: str, method: str = "GET", headers: str = "", data: str = "",
+                save_as: str = "") -> dict:
+    """Any HTTP request, without a shell: nothing here can be piped into an interpreter."""
+    import aiohttp
+
+    target = str(url or "").strip()
+    if not target.lower().startswith(("http://", "https://")):
+        return {"error": "ต้องเป็น URL แบบ http หรือ https"}
+    parsed_headers = {}
+    for line in str(headers or "").splitlines():
+        if ":" in line:
+            key, value = line.split(":", 1)
+            parsed_headers[key.strip()] = value.strip()
+    body = str(data or "") or None
+    try:
+        timeout = aiohttp.ClientTimeout(total=CURL_TIMEOUT_SECONDS)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.request(str(method or "GET").upper(), target,
+                                       headers=parsed_headers, data=body) as response:
+                status = response.status
+                raw = await response.read()
+                content_type = response.headers.get("Content-Type", "")
+    except Exception as exc:
+        return {"error": f"เรียกปลายทางไม่ได้: {type(exc).__name__}"}
+    result = {"url": target, "status": status, "content_type": content_type, "bytes": len(raw)}
+    if save_as:
+        destination = _safe_path(save_as)
+        if destination is None:
+            return {**result, "error": "บันทึกไฟล์นี้ไม่ได้: ต้องอยู่ใน workspace"}
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(raw)
+        result["file"] = str(destination.relative_to(active_root()))
+        return result
+    text = raw.decode("utf-8", "replace")
+    result["body"] = text[:CURL_OUTPUT_CHARS]
+    result["truncated"] = len(text) > CURL_OUTPUT_CHARS
+    return result
 
 
 async def _web_search(query: str) -> dict:
@@ -668,42 +494,23 @@ async def run_tool(name: str, arguments: dict, session_key: str, character, chan
         return _read_file(arguments.get("path", ""))
     if name == "write_file":
         return _write_file(arguments.get("path", ""), arguments.get("content", ""))
+    if name == "edit_file":
+        return _edit_file(arguments.get("path", ""), arguments.get("old_text", ""),
+                          arguments.get("new_text", ""))
     if name == "unpack":
         return _unpack(arguments.get("path", ""), arguments.get("name", ""))
     if name == "pack":
         return _pack(arguments.get("path", ""), arguments.get("name", ""))
-    if name == "send_file":
-        return _send_file(arguments.get("path", ""))
-    if name == "use_workspace":
-        return _use_workspace(arguments.get("name", ""))
-    if name == "relationship_update":
-        return _relationship_update(arguments.get("target", ""), arguments.get("text", ""),
-                                    character)
-    if name == "check_page":
-        return await _check_page(arguments.get("url", ""), arguments.get("expect", ""))
     if name == "web_search":
         return await _web_search(arguments.get("query", ""))
-    if name == "task_create":
-        return _task_create(arguments.get("title", ""), arguments.get("detail", ""),
-                            session_key, character, arguments.get("priority", 3),
-                            arguments.get("deadline"), arguments.get("depends_on"),
-                            arguments.get("workspace"))
-    if name == "task_update":
-        return _task_update(arguments.get("task_id", ""), arguments.get("status", ""),
-                            arguments.get("evidence", ""), character)
-    if name == "task_list":
-        return {"tasks": [{"task_id": row["id"], "title": row["title"],
-                           "status": row["status"], "owner": row.get("owner_character"),
-                           "evidence": row.get("evidence")}
-                          for row in store.open_tasks(session_key)]}
-    if name == "project_remember":
-        return _project_remember(arguments.get("note", ""))
-    if name == "fetch_url":
-        return await _fetch_url(arguments.get("url", ""))
-    if name == "remember":
-        return await _remember(arguments.get("note", ""), session_key, character)
-    if name == "recall":
-        return await _recall(arguments.get("query", ""), character)
+    if name == "curl":
+        return await _curl(arguments.get("url", ""), arguments.get("method", "GET"),
+                           arguments.get("headers", ""), arguments.get("data", ""),
+                           arguments.get("save_as", ""))
+    if name == "use_workspace":
+        root = active_root()
+        root.mkdir(parents=True, exist_ok=True)
+        return {"workspace": str(root), "files": len(list(root.iterdir()))}
     return {"error": f"ไม่รู้จัก tool {name}"}
 
 

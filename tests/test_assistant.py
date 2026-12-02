@@ -17,62 +17,11 @@ def writer():
     return next(item for item in load_characters() if item.id == "origami")
 
 
-class AssistantToolTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.store = Store(Path(self.temp.name) / "tools.db")
-        self.patches = [
-            patch.object(assistant, "store", self.store),
-            patch.object(assistant, "ROOT", Path(self.temp.name)),
-        ]
-        for item in self.patches:
-            item.start()
-        (Path(self.temp.name) / "sample.txt").write_text("hello project", "utf-8")
-
-    async def asyncTearDown(self):
-        for item in reversed(self.patches):
-            item.stop()
-        self.store.close()
-        self.temp.cleanup()
 
 
 
 
 
-class WriteFileTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.store = Store(Path(self.temp.name) / "write.db")
-        self.patches = [
-            patch.object(assistant, "store", self.store),
-            patch.object(assistant, "ROOT", Path(self.temp.name)),
-        ]
-        for item in self.patches:
-            item.start()
-
-    async def asyncTearDown(self):
-        for item in reversed(self.patches):
-            item.stop()
-        self.store.close()
-        self.temp.cleanup()
-
-    async def test_a_file_can_be_created_with_its_folders(self):
-        result = await assistant.run_tool(
-            "write_file", {"path": "game/index.html", "content": "<h1>hi</h1>\n"}, "group:1",
-            writer())
-        self.assertEqual(result["bytes"], len("<h1>hi</h1>\n"))
-        self.assertEqual((Path(self.temp.name) / "game/index.html").read_text(), "<h1>hi</h1>\n")
-
-    async def test_the_secrets_directory_cannot_be_written(self):
-        result = await assistant.run_tool(
-            "write_file", {"path": ".aira/settings.json", "content": "{}"}, "group:1", writer())
-        self.assertIn("error", result)
-        self.assertFalse((Path(self.temp.name) / ".aira/settings.json").exists())
-
-    async def test_a_path_outside_the_project_is_refused(self):
-        result = await assistant.run_tool(
-            "write_file", {"path": "../../etc/x", "content": "x"}, "group:1", writer())
-        self.assertIn("error", result)
 
 
 class OpeningToolTests(unittest.IsolatedAsyncioTestCase):
@@ -229,143 +178,108 @@ class SlowToolInputTests(unittest.IsolatedAsyncioTestCase):
                         sent.index("tool-response"))
 
 
-class SendFileTests(unittest.IsolatedAsyncioTestCase):
-    """A finished file travels with the answer instead of being described."""
-
-    async def test_a_project_file_is_collected_for_the_reply(self):
-        box: list = []
-        with tempfile.TemporaryDirectory() as directory:
-            target = Path(directory) / "fixed.py"
-            target.write_text("print('ok')\n", "utf-8")
-            with patch.object(assistant, "ROOT", Path(directory)):
-                assistant.set_outbox(box)
-                result = assistant._send_file("fixed.py")
-                assistant.set_outbox(None)
-        self.assertEqual(result["sent"], "fixed.py")
-        self.assertEqual([path.name for path in box], ["fixed.py"])
-
-    async def test_a_missing_file_is_refused(self):
-        with patch.object(assistant, "ROOT", Path("/tmp")):
-            assistant.set_outbox([])
-            result = assistant._send_file("no-such-file.py")
-            assistant.set_outbox(None)
-        self.assertIn("error", result)
-
-    async def test_outside_the_turn_there_is_nowhere_to_put_it(self):
-        with tempfile.TemporaryDirectory() as directory:
-            target = Path(directory) / "a.py"
-            target.write_text("", "utf-8")
-            with patch.object(assistant, "ROOT", Path(directory)):
-                assistant.set_outbox(None)
-                result = assistant._send_file("a.py")
-        self.assertIn("error", result)
-
-
-class PackageToolTests(unittest.IsolatedAsyncioTestCase):
-    """The model works on a package through tools only: no shell, no execution."""
-
-    async def test_a_package_is_unpacked_into_its_own_work_folder(self):
-        import zipfile
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / ".aira").mkdir()
-            package = root / "app.apk"
-            with zipfile.ZipFile(package, "w") as archive:
-                archive.writestr("AndroidManifest.xml", "<manifest/>")
-                archive.writestr("classes.dex", b"\x00\x01\x02")
-            with patch.object(assistant, "ROOT", root):
-                assistant.set_workspace(None)
-                result = assistant._unpack("app.apk", "app")
-                self.assertEqual(result["count"], 2)
-                self.assertTrue((root / ".aira/work/app/AndroidManifest.xml").is_file())
-                readback = assistant._read_file(".aira/work/app/AndroidManifest.xml")
-                self.assertIn("manifest", readback["content"])
-
-    async def test_a_work_folder_is_packed_back_into_one_file(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            folder = root / ".aira/work/app"
-            folder.mkdir(parents=True)
-            (folder / "a.txt").write_text("hi", "utf-8")
-            with patch.object(assistant, "ROOT", root):
-                assistant.set_workspace(None)
-                result = assistant._pack(".aira/work/app", "app.apk")
-                self.assertTrue((root / result["file"]).is_file())
-                self.assertEqual(result["files"], 1)
-
-
-
-
-class BoundaryTests(unittest.IsolatedAsyncioTestCase):
-    """Nothing outside the allowed folders can be read, written or unpacked into."""
+class ToolSetTests(unittest.IsolatedAsyncioTestCase):
+    """The tools are a fixed list, and every file tool works in one place."""
 
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp.name)
-        (self.root / ".aira/work").mkdir(parents=True)
-        (self.root / "ok.txt").write_text("fine", "utf-8")
-        self.patch = patch.object(assistant, "ROOT", self.root)
-        self.patch.start()
-        assistant.set_workspace(None)
+        self.workspace = Path(self.temp.name) / "workspace"
+        self.workspace.mkdir()
+        self.store = Store(Path(self.temp.name) / "tools.db")
+        self.patches = [
+            patch.object(assistant, "store", self.store),
+            patch.object(assistant.config, "workspace_root", self.workspace),
+        ]
+        for item in self.patches:
+            item.start()
 
     async def asyncTearDown(self):
-        self.patch.stop()
-        assistant.set_workspace(None)
+        for item in reversed(self.patches):
+            item.stop()
+        self.store.close()
         self.temp.cleanup()
 
-    def test_paths_outside_the_allowed_folders_are_refused(self):
-        for path in ("../../etc/passwd", "../outside.txt", ".aira/aira.db",
-                     ".aira/settings.json", ".aira", "..", ".git/config"):
-            self.assertIsNone(assistant._safe_path(path), path)
+    def test_the_tool_list_is_exactly_the_eight_asked_for(self):
+        names = [item.name for item in assistant.declarations()]
+        self.assertEqual(names, ["read_file", "write_file", "edit_file", "unpack", "pack",
+                                 "web_search", "curl", "use_workspace"])
 
-    def test_only_work_outbox_and_inbox_under_aira_are_reachable(self):
-        self.assertIsNotNone(assistant._safe_path(".aira/work/x/y.txt"))
-        self.assertIsNotNone(assistant._safe_path(".aira/outbox/a.zip"))
-        self.assertIsNotNone(assistant._safe_path(".aira/inbox/a.zip"))
-        self.assertIsNone(assistant._safe_path(".aira/services/a.log"))
+    def test_there_is_no_shell_anywhere(self):
+        self.assertFalse(hasattr(assistant, "_bash"))
+        self.assertFalse(hasattr(assistant, "BASH_USER"))
 
-    def test_a_zip_member_cannot_escape_the_work_folder(self):
+    async def test_a_file_is_written_inside_the_workspace(self):
+        result = await assistant.run_tool(
+            "write_file", {"path": "game/index.html", "content": "<h1>hi</h1>\n"}, "group:1",
+            writer())
+        self.assertEqual(result["bytes"], len("<h1>hi</h1>\n"))
+        self.assertEqual((self.workspace / "game/index.html").read_text(), "<h1>hi</h1>\n")
+
+    async def test_a_path_outside_the_workspace_is_refused(self):
+        for path in ("../escape.txt", "/etc/passwd", "../../etc/x"):
+            result = await assistant.run_tool(
+                "write_file", {"path": path, "content": "x"}, "group:1", writer())
+            self.assertIn("error", result, path)
+
+    async def test_a_file_is_read_back_the_same(self):
+        (self.workspace / "note.txt").write_text("hello", "utf-8")
+        result = await assistant.run_tool("read_file", {"path": "note.txt"}, "group:1", writer())
+        self.assertEqual(result["content"], "hello")
+
+    async def test_edit_replaces_exactly_one_passage(self):
+        (self.workspace / "note.txt").write_text("alpha beta gamma", "utf-8")
+        result = await assistant.run_tool(
+            "edit_file", {"path": "note.txt", "old_text": "beta", "new_text": "BETA"},
+            "group:1", writer())
+        self.assertEqual(result["replaced"], 1)
+        self.assertEqual((self.workspace / "note.txt").read_text(), "alpha BETA gamma")
+
+    async def test_edit_refuses_a_passage_that_is_absent_or_repeated(self):
+        (self.workspace / "note.txt").write_text("same same", "utf-8")
+        missing = await assistant.run_tool(
+            "edit_file", {"path": "note.txt", "old_text": "nope", "new_text": "x"}, "group:1",
+            writer())
+        repeated = await assistant.run_tool(
+            "edit_file", {"path": "note.txt", "old_text": "same", "new_text": "x"}, "group:1",
+            writer())
+        self.assertIn("error", missing)
+        self.assertIn("error", repeated)
+        self.assertEqual((self.workspace / "note.txt").read_text(), "same same")
+
+    async def test_a_package_is_unpacked_inside_the_workspace(self):
         import zipfile
-        package = self.root / "evil.zip"
-        with zipfile.ZipFile(package, "w") as archive:
-            archive.writestr("../escaped.txt", "nope")
-            archive.writestr("/etc/cron.d/escaped", "nope")
-            archive.writestr("good.txt", "yes")
-        result = assistant._unpack("evil.zip", "evil")
-        # ".." is dropped entirely; an absolute member is kept, but inside the work folder.
-        self.assertEqual(result["count"], 2)
-        self.assertTrue((self.root / ".aira/work/evil/good.txt").is_file())
-        self.assertTrue((self.root / ".aira/work/evil/etc/cron.d/escaped").is_file())
-        self.assertFalse((self.root / "escaped.txt").exists())
-        self.assertFalse(Path("/etc/cron.d/escaped").exists())
+        archive = self.workspace / "pkg.zip"
+        with zipfile.ZipFile(archive, "w") as bundle:
+            bundle.writestr("app/main.py", "print(1)\n")
+        result = await assistant.run_tool(
+            "unpack", {"path": "pkg.zip", "name": "pkg"}, "group:1", writer())
+        self.assertIn("files", result)
+        self.assertTrue((self.workspace / "pkg/app/main.py").is_file())
 
-    def test_a_tar_symlink_is_not_written(self):
-        import tarfile
-        package = self.root / "evil.tar.gz"
-        target = self.root / "secret.txt"
-        target.write_text("secret", "utf-8")
-        with tarfile.open(package, "w:gz") as archive:
-            link = tarfile.TarInfo("link.txt")
-            link.type = tarfile.SYMTYPE
-            link.linkname = str(target)
-            archive.addfile(link)
-            inside = tarfile.TarInfo("ok.txt")
-            inside.size = 2
-            import io
-            archive.addfile(inside, io.BytesIO(b"hi"))
-        result = assistant._unpack("evil.tar.gz", "tarball")
-        self.assertEqual(result["count"], 1)
-        self.assertFalse((self.root / ".aira/work/tarball/link.txt").exists())
+    async def test_an_archive_member_cannot_escape_the_workspace(self):
+        import zipfile
+        archive = self.workspace / "evil.zip"
+        with zipfile.ZipFile(archive, "w") as bundle:
+            bundle.writestr("../../escaped.txt", "x")
+        result = await assistant.run_tool(
+            "unpack", {"path": "evil.zip", "name": "evil"}, "group:1", writer())
+        self.assertIn("files", result)                  # the member is dropped, not written
+        self.assertFalse((self.workspace.parent / "escaped.txt").exists())
 
-    def test_an_unsupported_archive_type_is_named(self):
-        package = self.root / "thing.rar"
-        package.write_bytes(b"Rar!\x1a\x07\x00")
-        result = assistant._unpack("thing.rar", "rar")
+    async def test_a_folder_is_packed_into_one_file_inside_the_workspace(self):
+        (self.workspace / "build").mkdir()
+        (self.workspace / "build/app.js").write_text("console.log(1)", "utf-8")
+        result = await assistant.run_tool(
+            "pack", {"path": "build", "name": "build.zip"}, "group:1", writer())
+        self.assertTrue((self.workspace / result["file"]).is_file())
+        self.assertEqual(result["files"], 1)
+
+    async def test_curl_refuses_a_url_that_is_not_http(self):
+        result = await assistant.run_tool("curl", {"url": "file:///etc/passwd"}, "group:1", writer())
         self.assertIn("error", result)
-        self.assertIn(".rar", result["error"])
 
-    def test_the_work_folders_are_the_only_writable_place_under_aira(self):
-        result = assistant._write_file(".aira/services/hack.log", "x")
-        self.assertIn("error", result)
-        written = assistant._write_file(".aira/work/note.txt", "ok")
-        self.assertEqual(written["path"], ".aira/work/note.txt")
+    async def test_use_workspace_reports_the_one_place(self):
+        result = await assistant.run_tool("use_workspace", {}, "group:1", writer())
+        self.assertEqual(result["workspace"], str(self.workspace.resolve()))
+
+

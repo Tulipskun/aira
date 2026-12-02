@@ -96,7 +96,7 @@ class Config:
         "AIRA_IDLE_CHAT", "true").strip().lower() not in {"0", "false", "no"})
     permission_level: int = field(default_factory=lambda: int(
         os.environ.get("AIRA_PERMISSION_LEVEL", "3")))
-    workspace_root: Path = field(default_factory=lambda: _resolve_path("workspaces"))
+    workspace_root: Path = field(default_factory=lambda: _resolve_path("workspace"))
     images_dir: Path = field(default_factory=lambda: _resolve_path("images"))
     image_base_url: str = field(default_factory=lambda: str(_setting(
         "imageBaseUrl", "https://raw.githubusercontent.com/Tulipskun/aira/main/images")).rstrip("/"))
