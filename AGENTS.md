@@ -44,14 +44,19 @@
 - **Single-turn override scope (CRITICAL):** Any user instruction to skip, pause, or alter steps in this delivery flow (e.g., "do not commit yet", "commit only", "skip deploy/release") applies **STRICTLY ONCE to the current turn/task only**.
 - **Automatic reset on the next turn:** Never carry over a delivery-flow skip from earlier messages in the conversation history. On the very next user prompt or task, automatically revert to executing the full **Commit -> Push -> Deploy -> Release** pipeline by default, unless the user explicitly repeats the override in their latest message.
 
-## Python 3.13 migration
-- The production runtime is Python 3.13. Do not reintroduce Node.js, Bun, TypeScript, shell installers, or a second runtime.
-- Install dependencies with python -m pip install -r requirements.txt; start with python main.py in the foreground.
-- .aira/ is private persistent runtime state. Never delete it, include it in Git, or replace it during a code update.
-- SQLite schema changes must be additive and preserve conversation history, profiles, relationships and session data.
-- Chroma is durable application data. Preserve collection names, IDs, embeddings, metadata and remote CHROMA_URL support.
-- Preserve the owner-only Discord Control Panel, per-channel conversation sessions, per-user profiles, character limits, relationship thresholds and Gemini thought-signature flow.
-- Isla is always primary; at most one additional character may speak per turn. Direct character mentions take priority.
-- Do not run global Discord command sync on every startup; preserve unrelated application commands.
-- Keep secrets out of source, logs, tests, CI output and commits. Keep payload dumps private and redacted.
-- Pterodactyl owns process supervision. Handle SIGTERM/SIGINT and log to stdout/stderr.
+## 7. Do Only What You Are Asked
+- **The instruction is the whole scope.** Do exactly what was asked and nothing beyond it. Extra steps,
+  extra files, extra data changes and extra safeguards are out of scope even when they look helpful.
+- **No unrequested artifacts.** Do not create backups, copies, snapshots, indexes, reports or
+  scaffolding that nobody asked for. Ordinary code and test changes are the work; side files are not.
+- **Never substitute the tool you were told to use.** If the named tool or service fails (a tunnel that
+  does not come up, an API that refuses, a package that will not install), stop and report exactly what
+  failed. Do not quietly reach for a different tool, service or workaround in its place.
+- **No unrequested cleanups or migrations.** Do not delete, move, rewrite or migrate data, files,
+  branches or history past the stated target.
+- **No unrequested scope growth.** Do not add features, guards, limits, flags, configuration or
+  refactors that were not asked for.
+- **Only exception:** Section 6 (Commit -> Push -> Deploy -> Release) is standing instruction for a
+  verified change; it is ordered work, not extra work.
+- **When the sensible next step is not obvious, do the requested part, state what is still open, and
+  ask.** Do not decide it yourself.
