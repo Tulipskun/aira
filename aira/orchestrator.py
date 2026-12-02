@@ -102,9 +102,19 @@ async def orchestrate_speaker(
         + json.dumps(state, ensure_ascii=False, separators=(",", ":"))
         + "\nเลือกผู้พูดถัดไปหนึ่งคน หรือคืนค่าว่างเพื่อจบ/ไม่เปิดบทสนทนา"
     )
+    schema = {
+        **ORCHESTRATOR_SCHEMA,
+        "properties": {
+            **ORCHESTRATOR_SCHEMA["properties"],
+            "speaker_id": {
+                **ORCHESTRATOR_SCHEMA["properties"]["speaker_id"],
+                "enum": [*by_id, ""],
+            },
+        },
+    }
     result = await gemini.generate_json(
         "gemini1", prompt, ORCHESTRATOR_INSTRUCTION,
-        schema=ORCHESTRATOR_SCHEMA,
+        schema=schema,
         debug_context={
             "turn_id": f"orchestrator:{mode}",
             "user_id": str((incoming or {}).get("user_id") or ""),
