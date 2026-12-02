@@ -23,7 +23,7 @@ from .media import prepare_attachments
 from .liveness import Liveness
 from .idle import idle_target_minutes, quiet_hours
 from .pipeline import (
-    _save_incoming_message, decide_handoff, decide_task_owner, process_character_reply,
+    _save_incoming_message, decide_handoff, process_character_reply,
     room_history, select_characters, shutdown_pipeline, work_summary,
 )
 from .scheduler import MessageScheduler
@@ -68,7 +68,6 @@ EMBED_COLOR = 0x7C6EE6
 MAX_HANDOFF_HOPS = 4
 # The team keeps working on an open task while each step changes something. Two steps
 # without progress end the batch and leave the task waiting for a person.
-AUTONOMY_STALL_LIMIT = 2
 
 
 def make_embed(description: str, title: str | None = None,
@@ -159,39 +158,6 @@ def batch_incoming(messages: list[dict], media_summary: str, channel) -> dict:
 
 
 # A task in one of these states is still the team's to move.
-AUTONOMY_STATES = {"pending", "planning", "assigned", "running", "reviewing"}
-# Blocked work is not dead: the reason it stopped may no longer hold, so it gets a few more
-# attempts, spaced out, and then stays with a person for good.
-TASK_RETRY_LIMIT = 3
-TASK_RETRY_COOLDOWN_MINUTES = 10.0
-
-
-def _task_ready(task: dict, now: datetime | None = None) -> bool:
-    """A task the team may work on now: live, or blocked but worth another try."""
-    status = str(task.get("status") or "")
-    if status not in AUTONOMY_STATES:
-        if status != "blocked":
-            return False
-        if int(task.get("attempts") or 0) >= TASK_RETRY_LIMIT:
-            return False
-        last = str(task.get("last_attempt_at") or "")
-        if last:
-            try:
-                moment = datetime.fromisoformat(last.replace("Z", "+00:00"))
-                if moment.tzinfo is None:
-                    moment = moment.replace(tzinfo=timezone.utc)
-                waited = ((now or datetime.now(timezone.utc)) - moment).total_seconds() / 60
-                if waited < TASK_RETRY_COOLDOWN_MINUTES:
-                    return False
-            except ValueError:
-                log.warning("Unreadable attempt time on task %s: %s", task.get("id"), last)
-    depends = str(task.get("depends_on") or "").strip()
-    if not depends:
-        return True
-    parent = store.get_task(depends)
-    return bool(parent) and parent.get("status") in {"completed"}
-
-
 class CharacterTurn:
     """One message per turn, sent in the assistant's own name and edited as it works.
 
@@ -721,28 +687,14 @@ class AiraBot(commands.Bot):
     async def _try_opening(self, channel, quiet_minutes: float) -> None:
         everyone = load_characters()
         session_key = group_session_key(str(channel.id))
-        if await self._autonomy_step(channel, session_key):
-            log.info("Idle opening used for pending work instead of a new topic")
-            return
         history = self._room_transcript(session_key)
         tasks = store.open_tasks(session_key, limit=5)
-        work = "\n".join(
-            f"- [{row['status']}] {row['title']}"
-            + (f" (ทำโดย {row['owner_character']})" if row.get("owner_character") else "")
-            + (f" (ลองแล้ว {row.get('attempts') or 0} ครั้ง)" if row.get("status") == "blocked"
-               else "")
-            for row in tasks) or "(ไม่มีงานค้าง)"
+        work = "\n".join(f"- [{row['status']}] {row['title']}" for row in tasks) or "(ไม่มีงานค้าง)"
         shared_input = "\n".join([
             f"ห้อง Discord เงียบมา {int(quiet_minutes)} นาที",
-            "งานที่ยังค้างอยู่:",
-            work,
             "บทสนทนาล่าสุด:",
             history[-1500:] or "(ยังไม่มี)",
-            "หลักการ: งานที่สถานะ reviewing คือยังไม่มีใครตรวจและยังไม่มีผลเทสต์จริง "
-            "คนที่ไม่ใช่คนที่ทำต้องเป็นคนตรวจ ถ้ามีงานแบบนี้ถือว่ามีเรื่องต้องพูดเสมอ",
-            "งานที่สถานะ blocked คือเคยหยุดเพราะเหตุที่อาจหมดไปแล้ว (เครื่องมือเปลี่ยน) "
-            "ถ้ายังมีสิทธิ์ลองซ้ำ ถือว่าควรพูดและลงมือต่อ",
-            "ถ้าไม่มีงานค้างและไม่มีเรื่องค้างคาในบทสนทนาจริง ๆ ให้เงียบ",
+            "ถ้าไม่มีเรื่องค้างคาในบทสนทนาจริง ๆ ให้เงียบ",
         ])
         try:
             chosen = await gemini.decide_opening(
@@ -854,62 +806,6 @@ class AiraBot(commands.Bot):
                          f"{' '.join(str(item.get('text') or '').split())}" for item in items)
         return ("มีข้อความใหม่จากคนระหว่างที่คุณกำลังทำงาน:\n" + lines[:1500]
                 + "\nทำตามที่เขาบอกต่อจากงานที่กำลังทำอยู่")
-
-    async def _autonomy_step(self, channel, session_key: str, last: dict | None = None) -> str:
-        """One step of real work on whatever task is ready. Returns the task id, or "".
-
-        Both the batch loop and a quiet room use this, so the team starts working on its own
-        whether a person just spoke or not.
-        """
-        task = next((item for item in store.open_tasks(session_key) if _task_ready(item)), None)
-        if task is None:
-            return ""
-        owner = await decide_task_owner(task, load_characters())
-        if owner is None:
-            log.info("Autonomy: nobody took task %s; it waits for a person", task["id"])
-            return ""
-        store.bump_task_attempt(task["id"])
-        log.info("Autonomy step: task=%s status=%s owner=%s", task["id"], task["status"], owner.id)
-        if task.get("workspace"):
-            from .assistant import set_workspace
-            set_workspace(str(task["workspace"]))
-        try:
-            follow_up = {
-                "user_id": "0",
-                "user": "ห้องแชท",
-                "session_key": session_key,
-                "channel_id": str(channel.id),
-                "channel": channel,
-                "text": (f"งานค้าง [{task['id']}] {task['title']} (สถานะ {task['status']})\n"
-                         "ทำขั้นต่อไปให้เสร็จ แล้วอัปเดตสถานะด้วย task_update "
-                         "พร้อมหลักฐานผลรันจริง ถ้าติดที่ต้องขอข้อมูลจากคน ให้ตั้งเป็น blocked"),
-                "request": f"ทำงานค้าง {task['title']} ต่อ",
-                "speaker": "ทีมผู้ช่วย",
-                "character_turn": True,
-                "autonomy": True,
-                "timestamp": utc_now(),
-                "discord_message_id": (last or {}).get("message_id"),
-            }
-            card = CharacterTurn(channel, owner, self._character_webhook)
-            await card.start()
-            try:
-                response = await process_character_reply(follow_up, owner, None,
-                                                         input_saved=True, on_tool=card.note)
-            except Exception:
-                log.exception("Autonomy step failed: task=%s", task["id"])
-                await card.discard()
-                return ""
-            if not response["text"]:
-                await card.discard()
-                return ""
-            response["character"] = owner
-            await self._deliver_turn(channel, owner, card, response,
-                                     {"channel_id": str(channel.id)}, task["id"])
-            log.info("Autonomy step answered: task=%s character=%s", task["id"], owner.id)
-            return task["id"]
-        finally:
-            from .assistant import set_workspace
-            set_workspace(None)
 
     async def _deliver_turn(self, channel, character, turn: CharacterTurn, response: dict,
                             last: dict, batch_id: str):
@@ -1037,24 +933,6 @@ class AiraBot(commands.Bot):
                     spoken.append({"character": nxt, "text": response["text"],
                                    "tools": response.get("tools") or [],
                                    "discord_message_id": str(sent.id)})
-
-            # Unfinished tasks keep the team working without a new instruction from the
-            # person: the open task is handed back with what is still missing.
-            stalls = 0
-            while stalls < AUTONOMY_STALL_LIMIT:
-                before = {row["id"]: row["status"]
-                          for row in store.open_tasks(incoming["session_key"])}
-                worked = await self._autonomy_step(channel, incoming["session_key"], last)
-                if not worked:
-                    break
-                after = {row["id"]: row["status"]
-                         for row in store.open_tasks(incoming["session_key"])}
-                stalls = stalls + 1 if before == after else 0
-                if stalls >= AUTONOMY_STALL_LIMIT:
-                    log.info("Autonomy stopped: task %s made no progress", worked)
-                    store.set_task_status(worked, "blocked",
-                                          evidence="ไม่มีความคืบหน้าหลังลองต่อเนื่อง")
-                    break
 
             if failed and not outputs and len(failed) == len(selected):
                 raise RuntimeError("All selected characters failed: " + ", ".join(failed))

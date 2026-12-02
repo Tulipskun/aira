@@ -546,39 +546,6 @@ class TaskGateTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(assistant.active_root(), assistant.ROOT)
 
 
-class AutonomyGateTests(unittest.TestCase):
-    """A blocked task is waiting for a person, so the team must not spin on it."""
-
-    def test_live_work_is_taken_and_finished_work_is_left_alone(self):
-        from aira.discord_app import _task_ready
-        self.assertTrue(_task_ready({"status": "reviewing"}))
-        self.assertTrue(_task_ready({"status": "running"}))
-        self.assertFalse(_task_ready({"status": "completed"}))
-        self.assertFalse(_task_ready({"status": "cancelled"}))
-
-    def test_blocked_work_gets_a_few_spaced_retries(self):
-        from datetime import datetime, timedelta, timezone
-        from aira.discord_app import TASK_RETRY_LIMIT, _task_ready
-        now = datetime.now(timezone.utc)
-        old = (now - timedelta(minutes=30)).isoformat()
-        recent = (now - timedelta(minutes=1)).isoformat()
-        self.assertTrue(_task_ready({"status": "blocked", "attempts": 1,
-                                     "last_attempt_at": old}, now))
-        self.assertFalse(_task_ready({"status": "blocked", "attempts": 1,
-                                      "last_attempt_at": recent}, now))
-        self.assertFalse(_task_ready({"status": "blocked", "attempts": TASK_RETRY_LIMIT,
-                                      "last_attempt_at": old}, now))
-
-    def test_an_attempt_is_counted_on_the_task(self):
-        from aira.store import Store
-        import tempfile
-        from pathlib import Path
-        with tempfile.TemporaryDirectory() as directory:
-            store = Store(Path(directory) / "attempts.db")
-            store.add_task("a1", "group:1", "งาน", "", utc_now())
-            self.assertEqual(store.bump_task_attempt("a1"), 1)
-            self.assertEqual(store.bump_task_attempt("a1"), 2)
-            store.close()
 
 
 class ImageVarietyTests(unittest.IsolatedAsyncioTestCase):

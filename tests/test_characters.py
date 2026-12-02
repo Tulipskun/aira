@@ -8,22 +8,19 @@ from aira.characters import (
 
 
 class CharacterTests(unittest.TestCase):
-    def test_the_team_is_three_assistants_with_distinct_jobs(self):
+    def test_the_room_holds_the_four_characters(self):
         characters = {item.id: item for item in load_characters()}
-        self.assertEqual(set(characters), {"gemini-chan", "isla", "origami"})
+        self.assertEqual(set(characters), {"bocchi", "isla", "origami", "rem"})
         for slug, character in characters.items():
-            self.assertTrue(character.assistant, slug)
-            self.assertGreater(len(character.role), 5, f"{slug} has no role")
-        roles = {item.id: item.role for item in characters.values()}
-        self.assertEqual(len(set(roles.values())), 3)
+            self.assertGreater(len(character.aliases), 0, f"{slug} has no alias")
 
-    def test_every_prompt_is_written_for_its_own_job(self):
+    def test_every_prompt_is_written_for_its_own_character(self):
         characters = {item.id: item for item in load_characters()}
         prompts = {slug: load_character_prompt(characters[slug]) for slug in characters}
         for slug, prompt in prompts.items():
             self.assertGreater(len(prompt), 300, f"{slug} prompt is too thin")
-        self.assertEqual(len(set(prompts.values())), 3)
-        # A role prompt says what the job is and never turns into a character sheet.
+        self.assertEqual(len(set(prompts.values())), len(prompts))
+        # A character prompt describes a person, never the job she is supposed to do.
         for slug, prompt in prompts.items():
             self.assertNotIn("ไทม์ไลน์", prompt, slug)
             self.assertNotIn("วันเกิด", prompt, slug)

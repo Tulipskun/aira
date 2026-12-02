@@ -5,10 +5,8 @@
     "ไอล่า",
     "ไอลา"
   ],
-  "role": "ดูแล UX/UI และสิ่งที่ผู้ใช้เห็น",
   "color": "#C7A8E8",
   "promptFile": "prompts/isla.md",
   "enabled": true,
-  "assistant": true,
-  "avatarFile": "isla_calm_03.jpg"
+  "avatarFile": "isla_01.jpg"
 }

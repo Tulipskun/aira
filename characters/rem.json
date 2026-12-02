@@ -1,0 +1,11 @@
+{
+  "id": "rem",
+  "name": "Rem",
+  "aliases": [
+    "เรม",
+    "เรม Re Zero"
+  ],
+  "promptFile": "prompts/rem.md",
+  "enabled": true,
+  "avatarFile": "rem_02.jpg"
+}

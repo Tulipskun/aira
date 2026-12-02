@@ -14,7 +14,7 @@ from aira.store import Store, utc_now
 
 
 def writer():
-    return next(item for item in load_characters() if item.id == "gemini-chan")
+    return next(item for item in load_characters() if item.id == "origami")
 
 
 class AssistantToolTests(unittest.IsolatedAsyncioTestCase):
@@ -138,13 +138,13 @@ class OpeningToolTests(unittest.IsolatedAsyncioTestCase):
     async def test_the_room_opens_only_when_the_model_has_a_reason(self):
         from aira import gemini
         with patch.object(gemini, "decide_speakers",
-                          new=AsyncMock(return_value={"isla": 0.1, "gemini-chan": 0.05})):
+                          new=AsyncMock(return_value={"isla": 0.1, "origami": 0.05})):
             self.assertEqual(await gemini.decide_opening("เงียบแล้ว", {"isla": "Isla",
-                                                                     "gemini-chan": "Chan"}), "")
+                                                                     "origami": "Chan"}), "")
         with patch.object(gemini, "decide_speakers",
-                          new=AsyncMock(return_value={"isla": 0.9, "gemini-chan": 0.1})):
+                          new=AsyncMock(return_value={"isla": 0.9, "origami": 0.1})):
             self.assertEqual(await gemini.decide_opening("เงียบแล้ว", {"isla": "Isla",
-                                                                     "gemini-chan": "Chan"}), "isla")
+                                                                     "origami": "Chan"}), "isla")
 
 
 class ShellEnvironmentTests(unittest.IsolatedAsyncioTestCase):

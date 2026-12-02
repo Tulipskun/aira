@@ -354,44 +354,6 @@ class TaskOwnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(owner.id, "origami")
 
 
-class IdleWorkTests(unittest.IsolatedAsyncioTestCase):
-    """A quiet room works on pending work instead of asking whether to chat."""
-
-    async def test_a_ready_task_is_handed_to_the_model_picked_owner(self):
-        import tempfile
-        from pathlib import Path
-        from aira.store import Store
-        from aira import discord_app
-        from aira.discord_app import AiraBot
-
-        with tempfile.TemporaryDirectory() as directory:
-            test_store = Store(Path(directory) / "idle.db")
-            test_store.add_task("t1", "group:1", "ทำเกมให้โฮสต์ได้", "", utc_now())
-            bot = AiraBot()
-            calls = []
-
-            async def fake_reply(turn, character, prepared=None, input_saved=False, on_tool=None):
-                calls.append((turn.get("autonomy"), character.id, turn.get("text", "")[:30]))
-                return {"text": "ทำงานต่อแล้วค่ะ", "character": character}
-
-            async def no_deliver(*args, **kwargs):
-                calls.append(("delivered",))
-
-            channel = type("Channel", (), {"id": 1, "send": None})()
-            with patch.object(discord_app, "store", test_store), \
-                 patch.object(discord_app, "decide_task_owner",
-                              new=AsyncMock(return_value=team()[2])), \
-                 patch.object(discord_app, "process_character_reply", new=fake_reply), \
-                 patch.object(AiraBot, "_deliver_turn", new=no_deliver), \
-                 patch.object(discord_app, "CharacterTurn") as card:
-                card.return_value.start = AsyncMock()
-                card.return_value.note = AsyncMock()
-                worked = await bot._autonomy_step(channel, "group:1")
-            test_store.close()
-            await bot.close()
-        self.assertEqual(worked, "t1")
-        self.assertEqual(calls[0][0], True)                 # delivered as an autonomy turn
-        self.assertEqual(calls[0][1], "origami")
 
 
 class NoSelfFeedingTests(unittest.IsolatedAsyncioTestCase):
