@@ -33,7 +33,7 @@ class AssistantTurnTests(unittest.IsolatedAsyncioTestCase):
         for item in self.patches:
             item.start()
 
-    async def tearDown(self):
+    async def asyncTearDown(self):
         for item in reversed(self.patches):
             item.stop()
         self.store.close()
