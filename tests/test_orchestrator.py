@@ -38,6 +38,28 @@ class ConversationOrchestratorTests(unittest.TestCase):
                 current, {"text": f"ประเด็นใหม่จาก {current.id}", "next_speaker_id": target.id}),
                 target)
 
+    def test_controller_routes_a_room_question_without_model_handoff(self):
+        controller = ConversationOrchestrator(self.cast, history=[
+            {"role": "model", "character_id": "isla"},
+            {"role": "model", "character_id": "rem"},
+            {"role": "model", "character_id": "origami"},
+        ])
+        # Isla asks the room. The controller, not next_speaker_id, chooses the
+        # least-recently-spoken eligible character.
+        chosen = controller.next_speaker(
+            self.cast[0],
+            {"text": "ทุกคนคิดยังไงกับเรื่องนี้?", "next_speaker_id": ""},
+        )
+        self.assertEqual(chosen.id, "bocchi")
+
+    def test_controller_routes_a_named_character_without_model_handoff(self):
+        controller = ConversationOrchestrator(self.cast)
+        chosen = controller.next_speaker(
+            self.cast[0],
+            {"text": "Rem คิดเหมือนกันไหม?", "next_speaker_id": ""},
+        )
+        self.assertEqual(chosen.id, "rem")
+
     def test_repeated_directed_cycle_is_stopped_by_the_controller(self):
         controller = ConversationOrchestrator(self.cast)
         self.assertIs(controller.next_speaker(
