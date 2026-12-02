@@ -108,7 +108,7 @@ class DiscordTests(unittest.TestCase):
         bot = AiraBot()
         try:
             self.assertEqual([command.name for command in bot.tree.get_commands()],
-                             ["aira"]
+                             ["aira"])
             self.assertEqual(len(PanelView(bot).children), 5)
             self.assertEqual(bot.liveness.state()["shards"], {0: False})
             self.assertFalse(bot.liveness.state()["ok"])
