@@ -404,8 +404,7 @@ class HistoryRebuildTests(unittest.IsolatedAsyncioTestCase):
         webhook_id = None
         embeds = []
         if character:
-            author = SimpleNamespace(id=1, name=f"Aira Character ({character})",
-                                    display_name=character)
+            author = SimpleNamespace(id=1, name=character, display_name=character)
             webhook_id = 500
             embeds = [SimpleNamespace(description=text, title=None)]
         return SimpleNamespace(

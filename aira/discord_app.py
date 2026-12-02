@@ -60,16 +60,35 @@ def _is_character_webhook(message: discord.Message) -> bool:
     return bool(getattr(message, "webhook_id", None)) and name.startswith(CHARACTER_WEBHOOK_PREFIX)
 
 
-def _character_from_webhook(message) -> str:
-    """Which character a webhook message belongs to, from the name the webhook carries."""
+def _character_from_webhook(message, names: dict[str, str]) -> str:
+    """Which character a webhook message belongs to, from the name it was posted under.
+
+    A character's line is sent with the character's own name as the webhook username, so the
+    name on the message is the only thing that says who spoke; the webhook's own name is an
+    internal label and is not what the room sees.
+    """
     author = getattr(message, "author", None)
-    name = str(getattr(author, "name", "") or "")
-    if not name.startswith(CHARACTER_WEBHOOK_PREFIX):
-        return ""
-    return name[len(CHARACTER_WEBHOOK_PREFIX):].rstrip(")").strip()
+    for value in (getattr(author, "name", ""), getattr(author, "display_name", "")):
+        name = " ".join(str(value or "").split()).casefold()
+        if not name:
+            continue
+        if name in names:
+            return names[name]
+    return ""
 
 
-def _discord_row(message, cast: dict) -> dict | None:
+def _character_lookup() -> dict[str, str]:
+    """Every name and alias a character can be posted under, mapped to its id."""
+    lookup: dict[str, str] = {}
+    for item in load_characters():
+        for value in {item.name, *(item.aliases or ())}:
+            name = " ".join(str(value or "").split()).casefold()
+            if name:
+                lookup[name] = item.id
+    return lookup
+
+
+def _discord_row(message, cast: dict, names: dict[str, str]) -> dict | None:
     """One Discord message as a history row, or None when it carries no conversation.
 
     The work log and the thinking placeholder are the bot talking to itself, so they are
@@ -78,7 +97,7 @@ def _discord_row(message, cast: dict) -> dict | None:
     websocket_author = getattr(message, "author", None)
     if not websocket_author:
         return None
-    character_id = _character_from_webhook(message) if getattr(message, "webhook_id", None) else ""
+    character_id = _character_from_webhook(message, names) if getattr(message, "webhook_id", None) else ""
     if getattr(message, "webhook_id", None) and not character_id:
         return None
     text = ""
@@ -533,7 +552,9 @@ class AiraBot(commands.Bot):
         An empty database is not an empty room: everything said in the channel is still
         there, so history is rebuilt from Discord instead of starting from nothing.
         """
-        cast = {item.id: item for item in load_characters()}
+        characters = load_characters()
+        cast = {item.id: item for item in characters}
+        names = _character_lookup()
         session_key = group_session_key(str(channel.id))
         known = {
             str(row["discord_message_id"])
@@ -542,18 +563,22 @@ class AiraBot(commands.Bot):
                 "AND discord_message_id IS NOT NULL", (session_key,)).fetchall()
         }
         collected: list[dict] = []
+        seen = 0
         total = 0
         async for message in channel.history(limit=HISTORY_SCAN_LIMIT):
-            if str(message.id) in known:
-                continue
-            row = _discord_row(message, cast)
+            row = _discord_row(message, cast, names)
             if row is None:
                 continue
+            # The window counts what the room said, whether or not it is already stored,
+            # so a reconnect never reaches further back than a fresh start would.
             cost = message_cost(row)
-            if collected and total + cost > HISTORY_WINDOW_TOKENS:
+            if seen and total + cost > HISTORY_WINDOW_TOKENS:
                 break
-            collected.append(row)
+            seen += 1
             total += cost
+            if str(message.id) in known:
+                continue
+            collected.append(row)
         for row in reversed(collected):
             store.save_message(
                 row["role"], row["text"], row["timestamp"], session_key,
