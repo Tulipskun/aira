@@ -694,6 +694,8 @@ class AiraBot(commands.Bot):
         except Exception:
             log.exception("AI conversation orchestrator failed for idle opening")
             return
+        if self.scheduler.has_pending_session(session_key):
+            return
         speaker = decision["speaker"]
         pending_thread = decision["resume_context"]
         reason = opening_reason(
@@ -766,6 +768,10 @@ class AiraBot(commands.Bot):
             except Exception:
                 log.exception("AI conversation orchestration failed: previous=%s",
                               previous_character.id)
+                break
+            if should_stop is not None and should_stop():
+                log.info("Conversation interrupted while orchestrator was deciding: session=%s",
+                         session_key)
                 break
             nxt = decision["speaker"]
             if nxt is None:
