@@ -27,7 +27,9 @@ class AssistantTurnTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.store = Store(Path(self.temp.name) / "turns.db")
-        self.patches = [patch.object(pipeline, "store", self.store)]
+        self.patches = [patch.object(pipeline, "store", self.store),
+                        patch.object(pipeline.gemini, "describe_emotion",
+                                     new=AsyncMock(return_value={"mood": "", "color": None, "image": ""}))]
         for item in self.patches:
             item.start()
 
@@ -133,6 +135,8 @@ class HandoffTests(unittest.IsolatedAsyncioTestCase):
         self.patches = [
             patch.object(pipeline, "store", self.store),
             patch.object(pipeline, "room_history", return_value=[]),
+            patch.object(pipeline.gemini, "describe_emotion",
+                         new=AsyncMock(return_value={"mood": "", "color": None, "image": ""})),
         ]
         for item in self.patches:
             item.start()
