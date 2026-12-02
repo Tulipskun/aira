@@ -421,6 +421,26 @@ class CharacterExchangeTests(unittest.IsolatedAsyncioTestCase):
         process.assert_not_awaited()
         await bot.close()
 
+    async def test_new_human_activity_during_orchestration_prevents_the_selected_turn(self):
+        bot = AiraBot()
+        channel = MagicMock(spec=discord.TextChannel)
+        isla = Character("isla", "Isla", ("Isla",), Path("isla.md"))
+        pending = False
+
+        async def decide(*_args, **_kwargs):
+            nonlocal pending
+            pending = True
+            return {"speaker": isla, "reason": "picked", "resume_context": ""}
+
+        with patch.object(discord_app, "load_characters", return_value=[isla]), \
+             patch.object(discord_app, "_orchestrator_history", return_value=[]), \
+             patch.object(discord_app, "orchestrate_speaker", new=AsyncMock(side_effect=decide)), \
+             patch.object(discord_app, "process_character_reply", new=AsyncMock()) as process:
+            await bot._continue_character_exchange(
+                channel, isla, {"text": "ก่อนมีข้อความใหม่"}, "group:9",
+                should_stop=lambda: pending)
+        process.assert_not_awaited()
+        await bot.close()
     async def test_new_human_activity_interrupts_before_another_orchestration_call(self):
         bot = AiraBot()
         channel = MagicMock(spec=discord.TextChannel)
