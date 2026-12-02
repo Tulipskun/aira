@@ -6,8 +6,8 @@ Discord AI character bot powered by Gemini and SQLite. Runtime: Python 3.13.
 
 - One Discord bot with Isla and multiple configurable characters.
 - Gemini 1 generates character dialogue; Gemini 2 selects speakers and analyzes relationship state, facts and memory.
-- Multi-user group chats with a social speaker scheduler: characters may stay silent or join when relevant.
-- The speaker decision model (`gemini-decision-1`) answers one yes/no question per character and reads whether a message is addressed to a character or only mentions them; the number of voices per turn is not capped.
+- Multi-user group chats where each character independently decides whether to join; ordinary messages can receive no reply, direct address can draw a response, and room-wide questions can invite several voices.
+- The speaker decision model (`gemini-decision-1`) scores each character's willingness to speak independently. It distinguishes direct address from a passing mention, permits silence, and allows multiple characters to join when each has something natural to add.
 - Each character has isolated semantic/episodic memories and its own perspective on other characters.
 - Shared per-channel conversation history, per-user relationship state and SQLite long-term memory.
 - Owner-only Discord Control Panel for Gemini keys/models, response channel and character prompts.
