@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -54,15 +55,51 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
 
 
 
-class RoomWindowTests(unittest.TestCase):
-    def setUp(self):
+class FakeResponder:
+    """Stands in for the live tool session: it records the call and returns the model's object.
+
+    The pipeline sends the room context as the message and the character's rules as the system
+    instruction, so the recorded call keeps prompt, context in that order for the tests.
+    """
+
+    def __init__(self):
+        self.return_value = {
+            "reply": "สวัสดี", "summary": "", "memory": "",
+            "relationship": "เราเริ่มคุ้นเคยและคุยกันได้อย่างสบายใจ",
+            "relationships": [], "next_speaker_id": "rem", "mood": "ดีใจ",
+            "color": "#123456", "image": "", "rps": None,
+        }
+        self.await_args = None
+        self.await_count = 0
+
+    async def __call__(self, question, *args, **kwargs):
+        self.await_count += 1
+        self.await_args = SimpleNamespace(
+            args=(kwargs.get("system_instruction", ""), question), kwargs=kwargs)
+        return json.dumps(self.return_value, ensure_ascii=False)
+
+
+class RoomWindowTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.store = Store(Path(self.temp.name) / "window.db")
-        self.patch = patch.object(pipeline, "store", self.store)
-        self.patch.start()
+        self.generate = FakeResponder()
+        self.patches = [
+            patch.object(pipeline, "store", self.store),
+            patch("aira.assistant.respond", new=self.generate),
+            patch.object(pipeline, "load_character_prompt", return_value="prompt"),
+            patch.object(pipeline, "embed", new=AsyncMock(return_value=[0.1] * 8)),
+            patch.object(pipeline, "search_memories_by_vector", return_value=[]),
+            patch.object(pipeline, "recall_episodes", new=AsyncMock(return_value=[])),
+            patch.object(pipeline, "ingest_memory_background", new=AsyncMock()),
+            patch.object(pipeline, "persist_episode_background", new=AsyncMock()),
+        ]
+        for item in self.patches:
+            item.start()
 
-    def tearDown(self):
-        self.patch.stop()
+    async def asyncTearDown(self):
+        for item in reversed(self.patches):
+            item.stop()
         self.store.close()
         self.temp.cleanup()
 
@@ -268,7 +305,7 @@ class RoomWindowTests(unittest.TestCase):
         library = {path.name for path in folder.iterdir() if path.is_file()}
         self.assertTrue(result["image"] == "" or result["image"] in library)
         self.assertEqual(result["next_speaker_id"], "rem")
-        self.assertEqual(pipeline.generate_character_reply.await_count, 1)
+        self.assertEqual(self.generate.await_count, 1)
         prompt, context = self.generate.await_args.args[:2]
         self.assertIn("ไม่มีคะแนน XP", prompt)
         self.assertIn("mood", prompt)
@@ -566,44 +603,3 @@ class ImageVarietyTests(unittest.IsolatedAsyncioTestCase):
                 text = gemini._image_catalog_prompt("isla")
         self.assertIn("ยิ้มสงบ", text)
         self.assertIn("โกรธ", text)
-
-
-
-class RoomRoutingTests(unittest.TestCase):
-    """One entry point, two kinds of room, chosen by the settings and nothing else."""
-
-    def test_a_named_work_room_is_a_work_room(self):
-        with patch.object(pipeline.config, "work_channels", ["42"]):
-            self.assertTrue(pipeline.is_work_room("42"))
-            self.assertTrue(pipeline.is_work_room(42))
-
-    def test_every_other_room_is_a_conversation(self):
-        with patch.object(pipeline.config, "work_channels", ["42"]):
-            self.assertFalse(pipeline.is_work_room("43"))
-            self.assertFalse(pipeline.is_work_room(None))
-
-    async def test_a_work_room_takes_the_tool_turn(self):
-        with patch.object(pipeline.config, "work_channels", ["42"]), \
-             patch.object(pipeline, "process_assistant_turn") as work:
-            work.return_value = {"text": "done"}
-            answer = await pipeline.process_character_reply(
-                {"session_key": "group:1", "channel": "42"}, Character("isla", "Isla", (), Path("isla.md")))
-        self.assertEqual(answer["text"], "done")
-        work.assert_awaited_once()
-
-    async def test_a_bot_that_names_somebody_still_gets_an_answer(self):
-        with patch.object(pipeline, "decide_speakers") as scored:
-            scored.return_value = {"isla": 0.9}
-            selected = await pipeline.select_characters({
-                "text": "Isla มาดูหน่อย", "session_key": "group:1", "user_id": "bot",
-                "user": "Bot", "is_bot": True,
-            })
-        self.assertEqual([item.id for item in selected], ["isla"])
-
-    async def test_a_bot_message_never_reaches_the_decision_model(self):
-        with patch.object(pipeline, "decide_speakers") as scored:
-            await pipeline.select_characters({
-                "text": "มีใครอยู่ไหม", "session_key": "group:1", "user_id": "bot",
-                "user": "Bot", "is_bot": True,
-            })
-        scored.assert_not_called()

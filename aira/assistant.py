@@ -837,7 +837,8 @@ async def _tool_responses(call, session_key: str, character, channel=None,
 
 
 async def respond(question: str, session_key: str, character, channel=None,
-                  on_tool=None, next_input=None) -> str:
+                  on_tool=None, next_input=None, system_instruction: str | None = None,
+                  extra_parts: list[dict] | None = None) -> str:
     """One open Live session: she reads what she needs, then answers.
 
     The whole turn is on a clock. A socket that stops answering used to hold the room's
@@ -853,10 +854,15 @@ async def respond(question: str, session_key: str, character, channel=None,
 
     async def session_body_for(model: str) -> None:
         nonlocal calls
-        async with client.aio.live.connect(model=model, config=_live_config(_persona(character))) as session:
+        async with client.aio.live.connect(
+                model=model,
+                config=_live_config(system_instruction or _persona(character))) as session:
             await asyncio.wait_for(
                 session.send_client_content(
-                    turns=types.Content(role="user", parts=[types.Part.from_text(text=question)]),
+                    turns=types.Content(
+                        role="user",
+                        parts=[types.Part.from_text(text=question),
+                               *gemini._live_parts(extra_parts or [])]),
                     turn_complete=True),
                 timeout=SEND_TIMEOUT_SECONDS,
             )

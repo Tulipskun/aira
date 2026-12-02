@@ -25,6 +25,7 @@ from .memory import (
 from .store import store, utc_now
 from .token_budget import HISTORY_WINDOW_TOKENS, IMAGE_TOKENS, estimate_tokens
 
+from . import assistant as assistant
 from . import assistant_pipeline
 from .assistant_pipeline import (
     build_handoff_question, build_question, decide_handoff, decide_task_owner,
@@ -418,22 +419,17 @@ async def decide_next_speaker(speaker: Character, spoken: str, session_key: str)
     return best if score >= SPEAKER_THRESHOLD else None
 
 
-def is_work_room(channel_id) -> bool:
-    """A work room is named in the settings; every other room is a conversation room."""
-    return str(channel_id or "") in {str(item) for item in config.work_channels}
-
-
 async def process_character_reply(message: dict, character: Character, prepared_media=None,
                                   input_saved: bool = False, superseded=None,
                                   on_tool=None, next_input=None) -> dict:
-    """One entry point: a character answers, in a work room with tools, elsewhere as a person."""
-    if is_work_room(message.get("channel")):
-        return await process_assistant_turn(message, character, on_tool, next_input)
-    return await _character_reply(message, character, prepared_media, input_saved, superseded)
+    """One entry point, one room: she answers as herself, and reaches for tools when it helps."""
+    return await _character_reply(message, character, prepared_media, input_saved, superseded,
+                                  on_tool, next_input)
 
 
 async def _character_reply(message: dict, character: Character, prepared_media=None,
-                           input_saved: bool = False, superseded=None) -> dict:
+                           input_saved: bool = False, superseded=None,
+                           on_tool=None, next_input=None) -> dict:
     """Generate every character turn through one shared memory/relationship/metadata pipeline."""
     started = datetime.now(timezone.utc)
     base_session = str(message["session_key"])
@@ -670,13 +666,26 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
     raw_prompt += "\n\nตัวละครอื่นที่อาจตอบต่อ: " + ", ".join(
         f"{item.id} ({item.name})" for item in available_characters
     )
-    result = await generate_character_reply(
-        raw_prompt, "\n".join(context_lines), media.parts if not character_turn else [],
-        debug_context={"user_id": user_id, "user_name": owner_name,
-                       "character_id": character.id, "turn_id": str(uuid.uuid4())},
-        retry_guard=superseded,
+    tools_used: list[str] = []
+
+    async def note_tool(_user, call: str) -> None:
+        tools_used.append(call.split("(", 1)[0])
+        if on_tool is not None:
+            await on_tool(_user, call)
+
+    raw = await assistant.respond(
+        "\n".join(context_lines), base_session, character, message.get("channel"),
+        note_tool, next_input, system_instruction=raw_prompt,
+        extra_parts=media.parts if not character_turn else [],
     )
+    result = gemini.parse_character_reply(raw, character.id)
+    if result is None:
+        log.error("Character answer was not readable; nothing is sent: character=%s", character.id)
+        raise ValueError("Gemini returned an unreadable character answer; raw output was not sent")
     text = result["reply"]
+    if tools_used and not (character_turn or ambient):
+        assistant_pipeline._record_work(base_session, str(message.get("text") or ""),
+                                        character, tools_used)
     if text and (character_turn or ambient) and any(
             overlap_ratio(text, line) >= 0.6 for line in own_recent):
         log.info("Character repeated its own recent line and stays silent: character=%s", character.id)

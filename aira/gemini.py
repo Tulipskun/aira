@@ -859,6 +859,7 @@ async def generate_character_reply(prompt: str, context: str,
                                    media_parts: list[dict] | None = None,
                                    debug_context: dict | None = None,
                                    retry_guard=None) -> dict:
+    """One schema call that answers as the character, then the fields the room stores."""
     schema = {"type": "object", "properties": {
         "reply": {"type": "string"}, "summary": {"type": "string"},
         "memory": {"type": "string"}, "relationship": {"type": "string"},
@@ -879,6 +880,22 @@ async def generate_character_reply(prompt: str, context: str,
         # Never expose malformed model output (including fenced/raw JSON) as a Discord reply.
         log.error("Gemini character response was not valid JSON; refusing to publish raw output")
         raise ValueError("Gemini returned an invalid character response; raw output was not sent")
+    character_id = str((debug_context or {}).get("character_id") or "isla")
+    return character_reply_fields(parsed, character_id)
+
+
+def parse_character_reply(raw: str, character_id: str) -> dict | None:
+    """The same fields from text a tool-using turn produced instead of a schema call."""
+    parsed = _extract_object(raw or "")
+    if parsed is None:
+        parsed = _salvage_character_reply(raw or "")
+    if not parsed:
+        return None
+    return character_reply_fields(parsed, character_id)
+
+
+def character_reply_fields(parsed: dict, character_id: str) -> dict:
+    """Turn the model's object into the fields the room stores, whoever produced it."""
     facts = []
     for item in (parsed.get("add_facts") or parsed.get("facts") or [])[:3]:
         if isinstance(item, dict):
@@ -911,6 +928,6 @@ async def generate_character_reply(prompt: str, context: str,
             "color": normalize_color(parsed.get("color")),
             "image": _normalize_image(
                 str(parsed.get("select_image") or parsed.get("image") or ""),
-                str((debug_context or {}).get("character_id") or "isla"),
+                character_id,
             ),
             "rps": rps if rps in {"rock", "paper", "scissors"} else None}

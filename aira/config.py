@@ -56,14 +56,6 @@ class Config:
     chroma_collection: str = "aira_memories"
     episode_collection: str = "aira_episodes"
     response_channel_id: str = ""
-    # Rooms where the characters do work: read, run, write and send files back.
-    # Every other room is a conversation room. Set with AIRA_WORK_CHANNELS or
-    # "workChannels" in settings.json, comma separated channel ids.
-    work_channels: list[str] = field(default_factory=lambda: [
-        item.strip() for item in str(
-            os.environ.get("AIRA_WORK_CHANNELS")
-            or _setting("workChannels", "")
-            or "").split(",") if item.strip()])
     gemini_keys: list[str] = field(default_factory=lambda: _keys_from(
         ("AIRA_GEMINI_KEYS", "GEMINI_API_KEY"), ("geminiApiKeys",)))
     gemini1_keys: list[str] = field(default_factory=lambda: _keys_from(
