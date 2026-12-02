@@ -154,7 +154,6 @@ def batch_incoming(messages: list[dict], media_summary: str, channel) -> dict:
     }
 
 
-# A task in one of these states is still the team's to move.
 class CharacterTurn:
     """One message per turn, sent in the assistant's own name and edited as it works.
 
