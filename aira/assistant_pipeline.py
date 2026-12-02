@@ -4,7 +4,6 @@ import asyncio
 import logging
 import re
 import time
-import uuid
 from datetime import datetime, timezone
 
 from .characters import (
@@ -246,22 +245,6 @@ async def select_characters(message: dict, prepared_media=None, superseded=None)
     return resolve_character_speakers(everyone, [], [picked])
 
 
-def build_handoff_question(message: dict) -> str:
-    """What a teammate is asked when the work is passed on to them."""
-    answer = " ".join(str(message.get("text") or "").split())
-    request = " ".join(str(message.get("request") or "").split())
-    speaker = str(message.get("speaker") or "เพื่อนร่วมทีม")
-    return "\n".join([
-        f"คำขอเดิมจากผู้ใช้:\n{request or '(ไม่ระบุ)'}",
-        "",
-        f"{speaker} ตอบไว้ในห้องว่า:\n{answer}",
-        "",
-        f"ในฐานะ{message.get('role') or 'ผู้ช่วย'} จงทำงานส่วนที่เหลือของคุณต่อจากคำตอบนี้ "
-        "หรือแสดงความเห็นถ้าคำตอบนั้นยังไม่ถูกต้อง แล้วตอบเป็นภาษาไทย กระชับ "
-        "ถ้าคุณเห็นว่าไม่ต้องมีใครทำงานต่อ ให้บอกตรง ๆ ว่าจบงานแล้ว",
-    ])
-
-
 def _reply_target(message: dict, session_key: str) -> dict | None:
     """The line the request answers, when it answers one."""
     target_id = str(message.get("reply_to_message_id") or "")
@@ -326,11 +309,6 @@ def build_question(message: dict) -> str:
         lines.append("โครงสร้างโปรเจกต์ตอนนี้:")
         lines.append(structure)
         lines.append("")
-    tasks = message.get("open_tasks") or []
-    if tasks:
-        lines.append("งานที่ยังไม่จบในห้องนี้:")
-        lines += [f"- [{item['id']}] {item['title']} — {item['status']}" for item in tasks]
-        lines.append("")
     notes = message.get("project_notes") or []
     if notes:
         lines.append("สิ่งที่ทีมเรียนรู้เกี่ยวกับโปรเจกต์นี้:")
@@ -352,120 +330,22 @@ def build_question(message: dict) -> str:
     return "\n".join(lines)
 
 
-def work_summary(session_key: str, limit: int = 5) -> str:
-    """What the room still owes, written the way the decision models read it."""
-    rows = store.open_tasks(session_key, limit=limit)
-    if not rows:
-        return ""
-    return "\n".join(
-        f"- [{row['status']}] {row['title']}"
-        + (f" (ทำโดย {row['owner_character']})" if row.get("owner_character") else "")
-        for row in rows)
-
-
-async def decide_task_owner(task: dict, characters: list[Character]) -> Character | None:
-    """Who moves this task next. The state decides the question, the model decides the who."""
-    if not characters:
-        return None
-    roster = "\n".join(f"{item.id}: {item.name} ({item.role or 'ผู้ช่วย'})" for item in characters)
-    shared_input = "\n".join([
-        "ทีมผู้ช่วย AI:",
-        roster,
-        f"งาน: {task.get('title') or '(ไม่มีชื่อ)'}",
-        f"สถานะ: {task.get('status')}",
-        f"คนที่ทำ: {task.get('owner_character') or '(ยังไม่มี)'}",
-        f"หลักฐานล่าสุด: {str(task.get('evidence') or '')[:300] or '(ไม่มี)'}",
-        "หลักการ: งานที่ยังไม่ผ่านการตรวจและยังไม่มีผลเทสต์จริง ต้องให้คนที่ไม่ได้ทำเป็นคนทำต่อ "
-        "ส่วนงานที่ยังทำไม่เสร็จให้คนที่ทำอยู่ทำต่อ",
-    ])
-    try:
-        picked = await decide_speaker(shared_input, {
-            item.id: f"{item.name} ({item.role or 'ผู้ช่วย'})" for item in characters})
-    except Exception:
-        log.exception("Task owner decision failed; the work waits for a person")
-        return None
-    return next((item for item in characters if item.id == picked), None)
-
-
-async def decide_handoff(request: str, spoken: list[dict],
-                         characters: list[Character], work: str = "") -> Character | None:
-    """Whether the work should now pass to another assistant, and to whom.
-
-    Nothing here maps a request to a role: the decision model reads what was asked and
-    what has been said and reports who, if anyone, still has work to do. The room's
-    chatter is deliberately left out; with it in view the model judged every answer
-    finished and no one ever reviewed the work.
-    """
-    if not spoken:
-        return None
-    said = [item for item in spoken if item.get("text")]
-    if not said:
-        return None
-    roster = ", ".join(f"{item.id} ({item.name} — {item.role or 'ผู้ช่วย'})" for item in characters)
-    shared_input = "\n".join([
-        f"ทีมผู้ช่วย AI: {roster}",
-        ("เครื่องมือที่ใช้ในเทิร์นนี้: " + ", ".join(spoken[-1].get("tools") or []))
-        if spoken[-1].get("tools") else "",
-        f"คำขอของผู้ใช้: {' '.join(request.split())[:600] or '(ไม่ระบุ)'}",
-        ("งานที่ค้างอยู่ในห้อง:\n" + work) if work else "",
-        "ที่คุยกันในเทิร์นนี้ (ล่าสุดอยู่ท้าย):",
-        "\n".join(f"{item['character'].name}: {' '.join(item['text'].split())[:600]}"
-                   for item in said),
-        "หลักการ: ให้คนต่อไปทำงานต่อเมื่อยังมีส่วนของคำขอที่หน้าที่ของเขายังไม่ได้ทำ "
-        "หรือมีข้อผิดพลาดที่เขาควรจับได้ ถ้าคำขอถูกทำครบและไม่มีอะไรต้องตรวจแล้ว ให้ไม่มีใครตอบ",
-    ])
-    done = {item["character"].id for item in said}
-    candidates = [item for item in characters if item.id not in done]
-    if not candidates:
-        return None
-    questions = {
-        item.id: (f"งานของ {item.name} ({item.role or 'ผู้ช่วย'}) ในคำขอนี้ยังไม่ถูกทำ "
-                  "หรือยังไม่ได้ตรวจหรือไม่ ถ้ามีส่วนที่ค้างหรือมีข้อผิดพลาดที่เขาควรจับ ให้ตอบใช่ "
-                  "ถ้าครบแล้วให้ตอบไม่")
-        for item in candidates
-    }
-    # A plan or an opinion is not a work item: the model says whether this is the kind of
-    # subject the others should speak on too, so a discussion can actually happen.
-    questions["discuss"] = ("เรื่องนี้เป็นเรื่องที่ควรให้หลายคนช่วยกันออกความเห็นหรือวางแผนต่อ "
-                            "มากกว่าจะจบในคนเดียวหรือไม่")
-    try:
-        scores = await decide_speakers(shared_input, questions)
-    except Exception:
-        log.exception("Handoff decision failed; the turn ends here")
-        return None
-    best = max(candidates, key=lambda item: scores.get(item.id, 0.0))
-    if scores.get("discuss", 0.0) >= SPEAKER_THRESHOLD:
-        log.info("Handoff continues as a discussion: best=%s", best.id)
-        return best
-    chosen = best if scores.get(best.id, 0.0) >= SPEAKER_THRESHOLD else None
-    log.info("Handoff decision: scores=%s chosen=%s",
-             {item.id: round(scores.get(item.id, 0.0), 2) for item in candidates},
-             chosen.id if chosen else "none")
-    return chosen
-
-
 async def process_assistant_turn(message: dict, character: Character,
                                  on_tool=None, next_input=None) -> dict:
-    """One assistant answers, with its tools, and nobody starts a conversation alone.
-
-    A turn that came from another assistant or from an idle opener returns no text:
-    the team answers people, it does not talk to itself.
-    """
+    """One character uses its tools to answer a person, without autonomous team handoffs."""
     from .assistant import respond
 
     base_session = str(message["session_key"])
     empty = {"character": character, "text": "", "message_row_id": None,
              "character_turn": False, "next_speaker_id": "", "mood": "",
              "color": None, "image": ""}
-    allowed_turn = (message.get("handoff") or message.get("autonomy")
-                    or message.get("opening"))
+    allowed_turn = message.get("autonomy") or message.get("opening")
     if message.get("ambient") or (message.get("character_turn") and not allowed_turn):
         log.info("Assistant stays out of this turn: character=%s source=%s", character.id,
-                 "handoff" if message.get("handoff") else "not a person")
+                 "ambient" if message.get("ambient") else "not a person")
         return empty
-    question = (build_handoff_question(message) if message.get("handoff")
-                else build_question({**message, "recent_lines": _recent_lines(base_session),
-                                     "reply_target": _reply_target(message, base_session)}))
+    question = build_question({**message, "recent_lines": _recent_lines(base_session),
+                                "reply_target": _reply_target(message, base_session)})
     tools_used: list[str] = []
 
     async def note_tool(user, call: str) -> None:
@@ -481,10 +361,6 @@ async def process_assistant_turn(message: dict, character: Character,
         return empty
     if not reply:
         return empty
-    from_person = not (message.get("autonomy") or message.get("handoff")
-                       or message.get("opening") or message.get("character_turn"))
-    if tools_used and message.get("request") and from_person:
-        _record_work(base_session, message["request"], character, tools_used)
     emotion = await gemini.describe_emotion(
         reply, character.id, exclude=tuple(store.recent_images(character.id)))
     if emotion.get("image"):
@@ -497,27 +373,6 @@ async def process_assistant_turn(message: dict, character: Character,
             "mood": emotion.get("mood", ""), "color": emotion.get("color"),
             "image": emotion.get("image", ""),
             "files": []}
-
-
-def _record_work(session_key: str, request: str, character: Character,
-                 tools_used: list[str], store_instance=None) -> None:
-    """A turn that touched real files or commands leaves work behind to be finished.
-
-    Without this the room forgets the job the moment the answer is posted, and no teammate
-    can review it or pick it up again: the task is the only thing that outlives a turn.
-    """
-    db = store_instance or store
-    title = " ".join(request.split())[:200]
-    for row in db.open_tasks(session_key, limit=20):
-        if row["title"] == title:
-            log.info("Work continues on task %s: owner=%s", row["id"], character.id)
-            return
-    task_id = uuid.uuid4().hex[:8]
-    db.add_task(task_id, session_key, title, "", utc_now(), priority=3)
-    db.set_task_status(task_id, "reviewing", owner=character.id,
-                       evidence="ทำงานด้วยเครื่องมือ: " + ", ".join(sorted(set(tools_used))))
-    log.info("Work recorded as task %s for review: character=%s tools=%s", task_id,
-             character.id, sorted(set(tools_used)))
 
 
 async def process_character_reply(message: dict, character: Character, prepared_media=None,

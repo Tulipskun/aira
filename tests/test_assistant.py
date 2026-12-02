@@ -199,7 +199,7 @@ class ToolSetTests(unittest.IsolatedAsyncioTestCase):
         self.store.close()
         self.temp.cleanup()
 
-    def test_the_tool_list_exposes_workspace_discovery_and_task_tracking_without_a_shell(self):
+    def test_the_tool_list_exposes_workspace_tools_without_a_shell(self):
         names = [item.name for item in assistant.declarations()]
         self.assertEqual(names, ["read_file", "list_files", "write_file", "edit_file", "unpack", "pack",
                                  "web_search", "curl"])
