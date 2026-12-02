@@ -42,6 +42,15 @@ def day_anchor(now: datetime) -> str | None:
     return None
 
 
+def opening_reason(pending_thread: str, anchor: str | None, anchor_done: bool) -> str:
+    """Choose why the room is waking without inventing a topic or repeating a daily greeting."""
+    if str(pending_thread or "").strip():
+        return "pending"
+    if anchor and not anchor_done:
+        return "day_greeting"
+    return "spontaneous"
+
+
 def quiet_hours(now: datetime) -> bool:
     """The stretch of the night when the cast starts nothing on its own.
 

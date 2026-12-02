@@ -199,10 +199,10 @@ class ToolSetTests(unittest.IsolatedAsyncioTestCase):
         self.store.close()
         self.temp.cleanup()
 
-    def test_the_tool_list_is_exactly_the_eight_asked_for(self):
+    def test_the_tool_list_exposes_workspace_discovery_and_task_tracking_without_a_shell(self):
         names = [item.name for item in assistant.declarations()]
-        self.assertEqual(names, ["read_file", "write_file", "edit_file", "unpack", "pack",
-                                 "web_search", "curl", "use_workspace"])
+        self.assertEqual(names, ["read_file", "list_files", "write_file", "edit_file", "unpack", "pack",
+                                 "web_search", "curl", "use_workspace", "update_task"])
 
     def test_there_is_no_shell_anywhere(self):
         self.assertFalse(hasattr(assistant, "_bash"))
@@ -225,6 +225,57 @@ class ToolSetTests(unittest.IsolatedAsyncioTestCase):
         (self.workspace / "note.txt").write_text("hello", "utf-8")
         result = await assistant.run_tool("read_file", {"path": "note.txt"}, "group:1", writer())
         self.assertEqual(result["content"], "hello")
+
+    async def test_read_file_returns_numbered_line_ranges(self):
+        (self.workspace / "lines.py").write_text("one\ntwo\nthree\nfour\n", "utf-8")
+        result = await assistant.run_tool(
+            "read_file", {"path": "lines.py", "start_line": 2, "end_line": 3}, "group:1", writer())
+        self.assertEqual(result["content"], "two\nthree\n")
+        self.assertEqual((result["start_line"], result["end_line"], result["total_lines"]), (2, 3, 4))
+
+    async def test_list_files_discovers_project_files_but_skips_runtime_and_hidden_data(self):
+        (self.workspace / "src").mkdir()
+        (self.workspace / "src/main.py").write_text("pass\n", "utf-8")
+        for folder in (".git", ".aira", ".venv", "node_modules", "__pycache__"):
+            (self.workspace / folder).mkdir()
+            (self.workspace / folder / "secret.py").write_text("secret", "utf-8")
+        (self.workspace / ".github" / "workflows").mkdir(parents=True)
+        (self.workspace / ".github" / "workflows" / "ci.yml").write_text("name: CI", "utf-8")
+        result = await assistant.run_tool("list_files", {}, "group:1", writer())
+        self.assertEqual([item["path"] for item in result["files"]],
+                         [".github/workflows/ci.yml", "src/main.py"])
+        self.assertFalse(result["truncated"])
+
+    async def test_list_files_refuses_paths_outside_the_workspace(self):
+        result = await assistant.run_tool("list_files", {"path": "../"}, "group:1", writer())
+        self.assertIn("error", result)
+
+    async def test_edit_file_requires_write_permission(self):
+        (self.workspace / "note.txt").write_text("before", "utf-8")
+        with patch.object(assistant.config, "permission_level", 1):
+            result = await assistant.run_tool(
+                "edit_file", {"path": "note.txt", "old_text": "before", "new_text": "after"},
+                "group:1", writer())
+        self.assertIn("error", result)
+        self.assertEqual((self.workspace / "note.txt").read_text(), "before")
+
+    async def test_update_task_is_limited_to_the_current_room_and_requires_evidence(self):
+        self.store.add_task("task-a", "group:1", "เพิ่มเทสต์", "", utc_now())
+        self.store.add_task("task-b", "group:2", "งานอีกห้อง", "", utc_now())
+        missing = await assistant.run_tool(
+            "update_task", {"task_id": "task-a", "status": "completed", "evidence": ""},
+            "group:1", writer())
+        wrong_room = await assistant.run_tool(
+            "update_task", {"task_id": "task-b", "status": "completed", "evidence": "ตรวจแล้ว"},
+            "group:1", writer())
+        completed = await assistant.run_tool(
+            "update_task", {"task_id": "task-a", "status": "completed",
+                            "evidence": "ตรวจไฟล์และยืนยันผลเทสต์ผ่าน"},
+            "group:1", writer())
+        self.assertIn("error", missing)
+        self.assertIn("error", wrong_room)
+        self.assertEqual(completed["status"], "completed")
+        self.assertEqual(self.store.get_task("task-a")["evidence"], "ตรวจไฟล์และยืนยันผลเทสต์ผ่าน")
 
     async def test_edit_replaces_exactly_one_passage(self):
         (self.workspace / "note.txt").write_text("alpha beta gamma", "utf-8")

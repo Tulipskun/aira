@@ -90,8 +90,8 @@ class Config:
     sqlite_path: Path = field(default_factory=lambda: _resolve_path(".aira/aira.db"))
     timezone: str = field(default_factory=lambda: str(_setting("timezone", "Asia/Bangkok")))
     health_port: int = 8091
-    # Reading is 1 and writing inside the project is 2; there are no higher levels because
-    # this deployment offers no shell (AIRA_PERMISSION_LEVEL).
+    # Reading is level 1; file edits and task-state changes are level 2.
+    # No permission level exposes a shell or arbitrary command execution.
     idle_chat: bool = field(default_factory=lambda: os.environ.get(
         "AIRA_IDLE_CHAT", "true").strip().lower() not in {"0", "false", "no"})
     permission_level: int = field(default_factory=lambda: int(

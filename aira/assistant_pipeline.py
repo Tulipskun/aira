@@ -500,22 +500,22 @@ async def process_assistant_turn(message: dict, character: Character,
 
 
 def _record_work(session_key: str, request: str, character: Character,
-                 tools_used: list[str]) -> None:
+                 tools_used: list[str], store_instance=None) -> None:
     """A turn that touched real files or commands leaves work behind to be finished.
 
     Without this the room forgets the job the moment the answer is posted, and no teammate
     can review it or pick it up again: the task is the only thing that outlives a turn.
     """
+    db = store_instance or store
     title = " ".join(request.split())[:200]
-    for row in store.open_tasks(session_key, limit=20):
+    for row in db.open_tasks(session_key, limit=20):
         if row["title"] == title:
             log.info("Work continues on task %s: owner=%s", row["id"], character.id)
             return
     task_id = uuid.uuid4().hex[:8]
-    store.add_task(task_id, session_key, title, "", utc_now(), priority=3)
-    store.set_task_status(task_id, "reviewing", owner=character.id,
-                          evidence="ทำงานด้วยเครื่องมือ: "
-                          + ", ".join(sorted(set(tools_used))))
+    db.add_task(task_id, session_key, title, "", utc_now(), priority=3)
+    db.set_task_status(task_id, "reviewing", owner=character.id,
+                       evidence="ทำงานด้วยเครื่องมือ: " + ", ".join(sorted(set(tools_used))))
     log.info("Work recorded as task %s for review: character=%s tools=%s", task_id,
              character.id, sorted(set(tools_used)))
 

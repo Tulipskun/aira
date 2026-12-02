@@ -39,6 +39,11 @@ SEARCH_TIMEOUT_SECONDS = 90.0
 SEND_TIMEOUT_SECONDS = 20.0
 MAX_TOOL_RESULT_CHARS = 3000
 READ_LIMIT_CHARS = 8000
+READ_LIMIT_LINES = 300
+LIST_LIMIT_FILES = 200
+IGNORED_WORKSPACE_DIRS = {".git", ".aira", ".venv", "venv", "node_modules", "__pycache__",
+                          ".pytest_cache", ".mypy_cache", ".ruff_cache", "dist", "build"}
+VISIBLE_HIDDEN_DIRS = {".github"}
 SEARCH_RESULT_LIMIT = 20
 SEARCH_FILE_LIMIT = 300
 # A log the bot started a command into is the first thing it needs to read back.
@@ -52,11 +57,14 @@ READABLE_SUFFIXES = {".py", ".md", ".json", ".txt", ".toml", ".yml", ".yaml", ".
 TOOL_INSTRUCTIONS = (
     "กติกาการทำงาน:\n"
     "1. อ่านคำขอให้จบ แล้วลงมือทำตามหน้าที่ของคุณ ไม่ใช่เล่าหรือทวนคำขอ\n"
-    "2. ใช้ tool เมื่อจำเป็น: อ่านโค้ดด้วย read_file, เขียน/แก้ด้วย write_file, "
-    "ค้นข้อมูลภายนอกด้วย web_search\n"
-    "3. ตอบจากผลที่ได้จริง ไม่เดา ไม่แต่งเลขบรรทัด ไม่กุผลลัพธ์\n"
-    "4. รายงานเป็นภาษาไทย กระชับ: ทำอะไรไป ผลเป็นอย่างไร ใส่โค้ดใน ``` เมื่อจำเป็น\n"
-    "5. ถ้าทำไม่ได้หรือไม่พบข้อมูล ให้บอกตรง ๆ พร้อมสิ่งที่ลองแล้ว "
+    "2. สำรวจโปรเจกต์ด้วย list_files ก่อนอ่านไฟล์ ใช้ read_file อ่านเป็นช่วงเมื่อไฟล์ยาว "
+    "และใช้ edit_file หรือ write_file เมื่อต้องแก้จริง\n"
+    "3. หลังแก้ไฟล์ให้อ่านกลับเพื่อตรวจผล ห้ามอ้างว่าทดสอบผ่านถ้ายังไม่ได้รันการทดสอบจริง\n"
+    "4. ค้นข้อมูลภายนอกด้วย web_search และ curl เมื่อจำเป็น\n"
+    "5. ตอบจากผลที่ได้จริง ไม่เดา ไม่แต่งเลขบรรทัด ไม่กุผลลัพธ์\n"
+    "6. รายงานเป็นภาษาไทย กระชับ: ทำอะไรไป ผลเป็นอย่างไร ใส่โค้ดใน ``` เมื่อจำเป็น\n"
+    "7. จัดการงานค้างด้วย update_task เฉพาะเมื่อมีหลักฐานจริง และห้ามปิดงานว่า completed หากยังไม่ได้ตรวจ\n"
+    "8. ถ้าทำไม่ได้หรือไม่พบข้อมูล ให้บอกตรง ๆ พร้อมสิ่งที่ลองแล้ว "
     "ถ้าคำสั่งถูกปฏิเสธหรือเครื่องมือไม่มี ให้หยุดแล้วรายงานสาเหตุ ไม่ต้องลองซ้ำหลายวิธี\n"
     "\n"
     "สภาพแวดล้อม:\n"
@@ -71,8 +79,18 @@ DECLARATIONS = [
         description="อ่านไฟล์ข้อความใน workspace",
         parameters={"type": "object",
                     "properties": {"path": {"type": "string",
-                                            "description": "พาธเทียบจากราก workspace"}},
+                                            "description": "พาธเทียบจากราก workspace"},
+                                   "start_line": {"type": "integer", "minimum": 1},
+                                   "end_line": {"type": "integer", "minimum": 1}},
                     "required": ["path"]}),
+    types.FunctionDeclaration(
+        name="list_files",
+        description="สำรวจรายชื่อไฟล์ใน workspace โดยไม่เปิดไฟล์",
+        parameters={"type": "object",
+                    "properties": {"path": {"type": "string", "description": "โฟลเดอร์เทียบจาก workspace (เว้นว่างเพื่อเริ่มจากราก)"},
+                                   "recursive": {"type": "boolean"},
+                                   "limit": {"type": "integer", "minimum": 1, "maximum": 200}},
+                    "required": []}),
     types.FunctionDeclaration(
         name="write_file",
         description="เขียนไฟล์ใน workspace (เขียนทับไฟล์เดิมถ้ามี)",
@@ -130,6 +148,14 @@ DECLARATIONS = [
         name="use_workspace",
         description="บอกพาธ workspace ปัจจุบันที่ tool ไฟล์ทุกตัวใช้ร่วมกัน",
         parameters={"type": "object", "properties": {}}),
+    types.FunctionDeclaration(
+        name="update_task",
+        description="อัปเดตสถานะงานที่ทีมกำลังติดตาม โดยต้องอยู่ในห้องเดียวกัน",
+        parameters={"type": "object",
+                    "properties": {"task_id": {"type": "string"},
+                                   "status": {"type": "string", "enum": ["running", "reviewing", "completed", "blocked"]},
+                                   "evidence": {"type": "string", "description": "หลักฐานหรือเหตุผลของการเปลี่ยนสถานะ"}},
+                    "required": ["task_id", "status", "evidence"]}),
 ]
 
 def active_root() -> Path:
@@ -154,16 +180,54 @@ CURL_TIMEOUT_SECONDS = 60
 CURL_OUTPUT_CHARS = 8000
 
 
-def _read_file(path: str) -> dict:
+def _read_file(path: str, start_line: int = 1, end_line: int | None = None) -> dict:
     target = _safe_path(path)
     if target is None:
         return {"error": "อ่านไฟล์นี้ไม่ได้"}
     if not target.is_file() or target.suffix.lower() not in READABLE_SUFFIXES:
         return {"error": "ไม่พบไฟล์ที่อ่านได้ในพาธนี้"}
-    text = target.read_text("utf-8", errors="replace")
+    if start_line < 1 or (end_line is not None and end_line < start_line):
+        return {"error": "ช่วงบรรทัดไม่ถูกต้อง"}
+    lines = target.read_text("utf-8", errors="replace").splitlines(keepends=True)
+    if start_line > len(lines):
+        return {"path": str(target.relative_to(active_root())), "start_line": start_line,
+                "end_line": start_line - 1, "total_lines": len(lines), "content": "", "truncated": False}
+    requested_end = end_line if end_line is not None else start_line + READ_LIMIT_LINES - 1
+    last = min(len(lines), requested_end, start_line + READ_LIMIT_LINES - 1)
+    selected = "".join(lines[start_line - 1:last])
+    truncated = last < len(lines) or len(selected) > READ_LIMIT_CHARS
     return {"path": str(target.relative_to(active_root())),
-            "content": text[:READ_LIMIT_CHARS],
-            "truncated": len(text) > READ_LIMIT_CHARS}
+            "start_line": start_line, "end_line": last, "total_lines": len(lines),
+            "content": selected[:READ_LIMIT_CHARS], "truncated": truncated}
+
+
+def _list_files(path: str = "", recursive: bool = True, limit: int = LIST_LIMIT_FILES) -> dict:
+    target = _safe_path(path) if path else active_root()
+    if target is None or not target.is_dir():
+        return {"error": "ไม่พบโฟลเดอร์นี้ใน workspace"}
+    limit = max(1, min(int(limit), LIST_LIMIT_FILES))
+    found: list[dict] = []
+    for current, dirs, files in os.walk(target, followlinks=False):
+        dirs[:] = sorted(name for name in dirs
+                         if name not in IGNORED_WORKSPACE_DIRS
+                         and (not name.startswith(".") or name in VISIBLE_HIDDEN_DIRS)
+                         and not (Path(current) / name).is_symlink())
+        for name in sorted(files):
+            item = Path(current) / name
+            if item.is_symlink() or name.startswith("."):
+                continue
+            try:
+                relative = item.relative_to(active_root()).as_posix()
+                found.append({"path": relative, "bytes": item.stat().st_size})
+            except OSError:
+                continue
+            if len(found) >= limit:
+                return {"directory": str(target.relative_to(active_root())) if target != active_root() else ".",
+                        "files": found, "count": len(found), "truncated": True}
+        if not recursive:
+            break
+    return {"directory": str(target.relative_to(active_root())) if target != active_root() else ".",
+            "files": found, "count": len(found), "truncated": False}
 
 
 def _write_file(path: str, content: str) -> dict:
@@ -469,7 +533,7 @@ def describe_tool_call(name: str, arguments: dict) -> str:
     """How a tool call reads in the room: `read_file("aira/pipeline.py")`."""
     if not arguments:
         return f"{name}()"
-    key = next((item for item in ("command", "path", "text", "query", "note", "limit")
+    key = next((item for item in ("task_id", "path", "status", "text", "query", "note", "limit")
                 if item in arguments), next(iter(arguments)))
     value = str(arguments.get(key) or "")
     if len(value) > 120:
@@ -491,7 +555,26 @@ async def run_tool(name: str, arguments: dict, session_key: str, character, chan
     if on_tool is not None:
         await on_tool(character, describe_tool_call(name, arguments))
     if name == "read_file":
-        return _read_file(arguments.get("path", ""))
+        return _read_file(arguments.get("path", ""), int(arguments.get("start_line", 1) or 1),
+                          int(arguments["end_line"]) if arguments.get("end_line") is not None else None)
+    if name == "list_files":
+        return _list_files(arguments.get("path", ""), bool(arguments.get("recursive", True)),
+                           int(arguments.get("limit", LIST_LIMIT_FILES) or LIST_LIMIT_FILES))
+    if name == "update_task":
+        task_id = str(arguments.get("task_id") or "").strip()
+        status = str(arguments.get("status") or "").strip()
+        evidence = str(arguments.get("evidence") or "").strip()[:1000]
+        task = store.get_task(task_id) if task_id else None
+        if not task or str(task.get("session_key")) != str(session_key):
+            return {"error": "ไม่พบงานนี้ในห้องปัจจุบัน"}
+        if status not in {"running", "reviewing", "completed", "blocked"}:
+            return {"error": "สถานะงานไม่ถูกต้อง"}
+        if status in {"completed", "blocked"} and not evidence:
+            return {"error": "ต้องระบุหลักฐานก่อนปิดหรือบล็อกงาน"}
+        owner = character.id if status in {"running", "reviewing"} else None
+        if not store.set_task_status(task_id, status, owner=owner, evidence=evidence):
+            return {"error": "อัปเดตสถานะงานไม่สำเร็จ"}
+        return {"task_id": task_id, "status": status, "evidence": evidence}
     if name == "write_file":
         return _write_file(arguments.get("path", ""), arguments.get("content", ""))
     if name == "edit_file":

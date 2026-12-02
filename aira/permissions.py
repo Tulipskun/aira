@@ -13,7 +13,7 @@ WRITE = 2
 
 
 def level_of_tool(name: str, arguments: dict) -> int:
-    if name == "write_file":
+    if name in {"write_file", "edit_file", "update_task"}:
         return WRITE
     return READ
 

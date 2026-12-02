@@ -13,5 +13,7 @@ The runtime is Python 3.13. Pterodactyl starts main.py in the foreground; Discor
 - aira/characters.py: character definitions, prompts and selection.
 - aira/media.py: safe attachment download, MIME detection and image preprocessing.
 - aira/liveness.py: gateway/queue activity and health metrics.
+- aira/assistant.py: character tool sessions and workspace operations (file discovery, bounded reads/writes, archive handling, web search and HTTP).
+- aira/permissions.py: read/write permission gates; no shell or arbitrary command execution.
 
-SQLite is authoritative for shared room history, per-user state, per-character semantic/episodic memories and directed character-to-character relationship perspectives. Each selected character receives the same public room history but retrieves only its own long-term memories. Runtime settings and secrets are stored under .aira/, which is Git-ignored. The bot runs as a single foreground process; Pterodactyl handles process supervision and restarts.
+SQLite is authoritative for shared room history, per-user state, per-character semantic/episodic memories, review tasks and directed character-to-character relationship perspectives. Each selected character receives the same public room history but retrieves only its own long-term memories. Autonomous public openings may use only the selected character's memory associated with the last participant in that room; room and character turns never create synthetic user profiles. Runtime settings and secrets are stored under .aira/, which is Git-ignored. The bot runs as a single foreground process; Pterodactyl handles process supervision and restarts.
