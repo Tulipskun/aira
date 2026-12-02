@@ -19,3 +19,6 @@ build/
 
 # scratch bin: delete a file by moving it here, empty the folder when the job is done
 .trash/
+
+# the one place the tools work in
+workspace/
