@@ -409,6 +409,10 @@ class CharacterExchangeTests(unittest.IsolatedAsyncioTestCase):
                 channel, isla, {"text": "จบแล้ว", "next_speaker_id": ""},
                 "group:9", already_spoken={"isla"})
             self.assertEqual(spoken, {"isla"})
+            spoken = await bot._continue_character_exchange(
+                channel, isla, {"text": "มีคนพิมพ์เข้ามา", "next_speaker_id": "rem"},
+                "group:9", already_spoken={"isla"}, should_stop=lambda: True)
+            self.assertEqual(spoken, {"isla"})
             process.assert_not_awaited()
         await bot.close()
 
