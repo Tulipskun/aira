@@ -447,7 +447,7 @@ class HistoryRebuildTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first[0], "user")
         last = saved.call_args_list[-1].args
         self.assertEqual(last[0], "model")
-        self.assertEqual(last[8], "isla")
+        self.assertEqual(last[5], "isla")
         await bot.close()
 
     async def test_the_work_log_and_the_placeholder_are_not_history(self):
