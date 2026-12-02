@@ -50,7 +50,7 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
     async def test_the_orchestrator_selects_one_character_for_a_human_message(self):
         with patch.object(pipeline, "orchestrate_speaker", new=AsyncMock(
                 return_value={"speaker": team()[1], "reason": "directly addressed",
-                              "resume_context": ""})) as orchestrator:
+                              "unused_placeholder": ""})) as orchestrator:
             selected = await pipeline.select_characters({
                 "text": "Isla ช่วยดูรูปนี้หน่อย", "session_key": "group:direct",
                 "user_id": "1", "user": "Alice",
@@ -61,7 +61,7 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
     async def test_the_orchestrator_alone_can_choose_no_speaker(self):
         with patch.object(pipeline, "orchestrate_speaker", new=AsyncMock(
                 return_value={"speaker": None, "reason": "ไม่มีใครควรตอบ",
-                              "resume_context": ""})) as orchestrator:
+                              "unused_placeholder": ""})) as orchestrator:
             selected = await pipeline.select_characters({
                 "text": "สวัสดี", "session_key": "group:silence",
                 "user_id": "1", "user": "Alice",
@@ -81,7 +81,7 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
     async def test_bot_messages_are_also_submitted_to_the_orchestrator(self):
         with patch.object(pipeline, "orchestrate_speaker", new=AsyncMock(
                 return_value={"speaker": None, "reason": "ข้อความจากบอทไม่ต้องตอบ",
-                              "resume_context": ""})) as orchestrator:
+                              "unused_placeholder": ""})) as orchestrator:
             selected = await pipeline.select_characters({
                 "text": "มีใครอยู่ไหม", "session_key": "group:1",
                 "user_id": "bot", "user": "Bot", "is_bot": True,
@@ -157,38 +157,40 @@ class RoomWindowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(recent), 2)
         self.assertIn("ความรู้แปลก ๆ เรื่องปลาหมึกยักษ์", recent)
 
-    async def test_a_greeting_opening_carries_the_moment_not_a_script(self):
+    async def test_an_opening_scene_is_played_without_being_read_out_as_a_script(self):
         character = Character("origami", "Origami", ("Origami",), Path("origami.md"))
-        message = {"user_id": "1", "user": "Yuuta", "text": "", "session_key": "group:quiet2",
-                   "timestamp": utc_now(), "ambient": True, "idle_minutes": 90.0,
-                   "idle_reason": "day_greeting", "part_of_day": "morning"}
+        message = {"user_id": "0", "user": "ห้องแชท", "text": "", "session_key": "group:quiet2",
+                   "timestamp": utc_now(), "ambient": True, "idle_minutes": 24.0,
+                   "part_of_day": "morning",
+                   "scene": {"topic": "ใครลืมรดน้ำต้นไม้ในห้องนั่งเล่น",
+                             "tone": "ขบขัน",
+                             "beats": ["ออริกามิสังเกตเห็นใบไม้เหี่ยว", "ชวนทุกคนหาคนรับผิด"]}}
         with patch.object(pipeline, "load_characters", return_value=[character]), \
-             patch.object(pipeline, "load_character_prompt", return_value="prompt"), \
-             patch.object(pipeline, "sample_memory") as sampled:
+             patch.object(pipeline, "load_character_prompt", return_value="prompt"):
             await pipeline.process_character_reply(message, character, input_saved=True)
         context = self.generate.await_args.args[1]
-        sampled.assert_not_called()
-        self.assertIn("สถานะห้อง: ไม่มีเรื่องค้าง · ช่วงเวลาของวัน: morning", context)
-        self.assertIn("สถานะ: ยังไม่มีใครทักทายกันในช่วงmorningนี้เลย", context)
-        # Nothing is scripted for the character: no prewritten situation reaches her.
-        self.assertNotIn("สถานการณ์", context)
+        self.assertIn("ห้องเงียบมา 24 นาที", context)
+        self.assertIn("- เรื่อง: ใครลืมรดน้ำต้นไม้ในห้องนั่งเล่น", context)
+        self.assertIn("- อารมณ์ของฉาก: ขบขัน", context)
+        self.assertIn("- ออริกามิสังเกตเห็นใบไม้เหี่ยว", context)
+        self.assertIn("คุณเป็นคนเปิดฉากนี้ด้วยคำพูดของตัวเอง", context)
+        # The scene is structure for the character; it is never handed to her as lines.
+        self.assertNotIn("บทพูด:", context)
 
-    async def test_a_spontaneous_opening_is_fed_one_of_its_own_memories(self):
-        character = Character("origami", "Origami", ("Origami",), Path("origami.md"))
-        message = {"user_id": "1", "user": "Yuuta", "text": "", "session_key": "group:quiet3",
-                   "timestamp": utc_now(), "ambient": True, "idle_minutes": 90.0,
-                   "idle_reason": "spontaneous", "part_of_day": "evening"}
+    async def test_a_character_answering_inside_a_scene_still_plays_the_same_plot(self):
+        character = Character("rem", "Rem", ("Rem",), Path("rem.md"))
+        message = {"user_id": "0", "user": "Isla", "text": "ใครทำกาต้มน้ำเสียคะ",
+                   "session_key": "group:scene", "timestamp": utc_now(),
+                   "character_turn": True, "trigger_character": "Isla",
+                   "trigger_character_id": "isla",
+                   "scene": {"topic": "กาต้มน้ำที่ไม่มีน้ำ", "tone": "ขบขัน",
+                             "beats": ["เรมพบว่าไม่มีน้ำในกาต้มน้ำ"]}}
         with patch.object(pipeline, "load_characters", return_value=[character]), \
-             patch.object(pipeline, "load_character_prompt", return_value="prompt"), \
-             patch.object(pipeline, "sample_memory",
-                          return_value="เคยสัญญากับคุณยูตะว่าจะไปดูดาวด้วยกัน") as sampled:
+             patch.object(pipeline, "load_character_prompt", return_value="prompt"):
             await pipeline.process_character_reply(message, character, input_saved=True)
         context = self.generate.await_args.args[1]
-        self.assertIn("เรื่องหนึ่งจากความทรงจำของคุณเอง: เคยสัญญากับคุณยูตะว่าจะไปดูดาวด้วยกัน",
-                      context)
-        sampled.assert_called_once()
-        # The memory is chosen to differ from what the room is already discussing.
-        self.assertIn("avoid", sampled.call_args.kwargs)
+        self.assertIn("- เรื่อง: กาต้มน้ำที่ไม่มีน้ำ", context)
+        self.assertIn("- เรมพบว่าไม่มีน้ำในกาต้มน้ำ", context)
 
     async def test_a_selected_character_is_not_silenced_by_local_duplicate_detection(self):
         session = "group:echo"
@@ -255,14 +257,16 @@ class RoomWindowTests(unittest.IsolatedAsyncioTestCase):
         character = Character("isla", "Isla", ("Isla",), Path("isla.md"))
         message = {"user_id": "1", "user": "Yuuta", "text": "ไว้คุยกันใหม่นะ",
                    "session_key": session, "timestamp": utc_now(),
-                   "ambient": True, "idle_minutes": 24.0}
+                   "ambient": True, "idle_minutes": 24.0,
+                   "scene": {"topic": "นัดดูดาวคืนนี้", "tone": "อบอุ่น",
+                             "beats": ["ไอส์ลาถามถึงนัดเมื่อวาน"]}}
         with patch.object(pipeline, "load_characters", return_value=[character]), \
              patch.object(pipeline, "load_character_prompt", return_value="prompt"), \
              patch.object(pipeline, "embed", new=AsyncMock(return_value=[0.1])) as embedded:
             await pipeline.process_character_reply(message, character, input_saved=True)
         context = self.generate.await_args.args[1]
         self.assertIn("ห้องเงียบมา 24 นาที", context)
-        self.assertIn("คุณได้รับเลือกให้เปิดบทสนทนาเองตามธรรมชาติ", context)
+        self.assertIn("- เรื่อง: นัดดูดาวคืนนี้", context)
         # An opener needs its own memories, unlike a character answering another character.
         embedded.assert_awaited()
         # The quiet room adds no fake user message to the transcript.
@@ -598,38 +602,20 @@ class AutonomousContextTests(unittest.IsolatedAsyncioTestCase):
         self.store.close()
         self.temp.cleanup()
 
-    async def test_spontaneous_memory_sampling_never_crosses_user_boundaries(self):
-        session = "group:memory:character:isla"
-        self.store.db.execute(
-            "INSERT INTO semantic_memories(id,text,embedding_json,user_id,timestamp,session_key,metadata_json) "
-            "VALUES(?,?,?,?,?,?,?)",
-            ("a", "Alice likes astronomy", "[]", "alice", utc_now(), session, "{}"),
-        )
-        self.store.db.execute(
-            "INSERT INTO semantic_memories(id,text,embedding_json,user_id,timestamp,session_key,metadata_json) "
-            "VALUES(?,?,?,?,?,?,?)",
-            ("b", "Bob likes football", "[]", "bob", utc_now(), session, "{}"),
-        )
-        self.assertEqual(pipeline.sample_memory(session, user_id="alice"), "Alice likes astronomy")
-        self.assertEqual(pipeline.sample_memory(session, user_id="bob"), "Bob likes football")
-        self.assertEqual(pipeline.sample_memory(session), "")
-
-    async def test_an_ambient_opening_uses_pending_context_without_creating_a_fake_user(self):
+    async def test_an_opening_scene_creates_no_fake_user(self):
         character = team()[1]
         message = {
             "user_id": "0", "user": "ห้องแชท", "text": "",
             "session_key": "group:ambient", "timestamp": utc_now(),
-            "character_turn": True, "ambient": True, "idle_reason": "pending",
-            "idle_minutes": 24, "open_thread": "ยังไม่มีใครตอบคำถามเรื่องนัดวันพรุ่งนี้",
+            "character_turn": True, "ambient": True, "idle_minutes": 24,
+            "scene": {"topic": "นัดวันพรุ่งนี้ที่ยังไม่มีใครตอบ", "tone": "ลังเล",
+                      "beats": ["ไอส์ลาถามกลับว่านัดกี่โมง"]},
         }
-        with patch.object(pipeline, "sample_memory") as sampled:
-            await pipeline.process_character_reply(message, character, input_saved=True)
+        await pipeline.process_character_reply(message, character, input_saved=True)
         context = self.generate.await_args.args[1]
-        self.assertIn("เรื่องที่ค้างไว้จากการคุยครั้งก่อน", context)
-        self.assertIn("คำถามเรื่องนัดวันพรุ่งนี้", context)
+        self.assertIn("- เรื่อง: นัดวันพรุ่งนี้ที่ยังไม่มีใครตอบ", context)
         self.assertIsNone(self.store.get_profile("0"))
         self.assertEqual(self.store.get_character_relationship("isla", "0"), "ยังไม่เคยสร้างความสัมพันธ์")
-        sampled.assert_not_called()
 
 
 

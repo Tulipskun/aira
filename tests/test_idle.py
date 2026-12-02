@@ -6,28 +6,18 @@ from aira import idle
 
 
 class IdlePacingTests(unittest.TestCase):
-    def test_a_quiet_room_waits_between_fifteen_and_forty_five_minutes(self):
+    def test_a_quiet_room_waits_between_ten_and_thirty_minutes(self):
         now = datetime(2026, 2, 1, 15, 0)
-        gaps = [idle.idle_target_minutes(now, random.Random(seed)) for seed in range(40)]
-        self.assertGreaterEqual(min(gaps), idle.FRESH_MIN_MINUTES)
-        self.assertLessEqual(max(gaps), idle.FRESH_MAX_MINUTES)
+        gaps = [idle.idle_target_minutes(now, random.Random(seed)) for seed in range(60)]
+        self.assertGreaterEqual(min(gaps), 10.0)
+        self.assertLessEqual(max(gaps), 30.0)
         self.assertGreater(len(set(gaps)), 10)
 
-    def test_a_hanging_matter_is_not_given_a_wait_at_all(self):
-        # Resuming is decided by the room, so there is no resume window left to sample.
-        self.assertFalse([name for name in dir(idle) if name.startswith("RESUME")])
-
-    def test_opening_reason_prefers_pending_threads_then_once_daily_greetings(self):
-        self.assertEqual(idle.opening_reason("ยังมีคำถามค้าง", "morning", False), "pending")
-        self.assertEqual(idle.opening_reason("", "morning", False), "day_greeting")
-        self.assertEqual(idle.opening_reason("", "morning", True), "spontaneous")
-        self.assertEqual(idle.opening_reason("", None, True), "spontaneous")
-
-    def test_the_day_has_natural_beats(self):
-        self.assertEqual(idle.day_anchor(datetime(2026, 2, 1, 8, 0)), "morning")
-        self.assertEqual(idle.day_anchor(datetime(2026, 2, 1, 12, 30)), "noon")
-        self.assertEqual(idle.day_anchor(datetime(2026, 2, 1, 19, 0)), "evening")
-        self.assertIsNone(idle.day_anchor(datetime(2026, 2, 1, 4, 0)))
+    def test_the_moment_of_day_is_a_label_not_a_script(self):
+        self.assertEqual(idle.part_of_day(datetime(2026, 2, 1, 8, 0)), "morning")
+        self.assertEqual(idle.part_of_day(datetime(2026, 2, 1, 12, 30)), "noon")
+        self.assertEqual(idle.part_of_day(datetime(2026, 2, 1, 19, 0)), "evening")
+        self.assertEqual(idle.part_of_day(datetime(2026, 2, 1, 4, 0)), "night")
 
     def test_once_the_wait_is_over_the_room_speaks(self):
         # The dice pick the wait, never whether anyone speaks at the end of it.

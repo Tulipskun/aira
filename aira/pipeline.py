@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import re
 import time
@@ -19,7 +18,7 @@ from .gemini import (
 )
 from .memory import (
     embed, ingest_memory_background, overlap_ratio, persist_episode_background,
-    is_boilerplate, recall_episodes, search_memories_by_vector,
+    recall_episodes, search_memories_by_vector,
 )
 from .store import store, utc_now
 from .token_budget import HISTORY_WINDOW_TOKENS, IMAGE_TOKENS, estimate_tokens
@@ -173,36 +172,19 @@ def room_history(session_key: str, token_budget: int | None = HISTORY_WINDOW_TOK
     return list(reversed(kept))
 
 
-def sample_memory(character_session: str, avoid: str = "", user_id: str | None = None) -> str:
-    """A memory this character has of the last person in the room, never another user's private facts.
-
-    Group openings have no single user identity. The caller must explicitly supply the
-    last participant; without one, personal memories are not eligible as public material.
-    """
-    if not user_id:
-        return ""
-    semantic = store.db.execute(
-        "SELECT text FROM semantic_memories WHERE session_key=? AND user_id=? "
-        "ORDER BY RANDOM() LIMIT 12", (character_session, str(user_id)),
-    ).fetchall()
-    texts = [row["text"] for row in semantic if row["text"] and not is_boilerplate(row["text"])]
-    if not texts:
-        episodes = store.db.execute(
-            "SELECT text,participants_json FROM episodic_memories WHERE session_key=? "
-            "ORDER BY RANDOM() LIMIT 20", (character_session,),
-        ).fetchall()
-        for row in episodes:
-            try:
-                participants = json.loads(row["participants_json"] or "[]")
-            except (TypeError, ValueError):
-                participants = []
-            if str(user_id) in {str(value) for value in participants} and row["text"] \
-                    and not is_boilerplate(row["text"]):
-                texts.append(row["text"])
-    if texts:
-        texts.sort(key=lambda text: overlap_ratio(text, avoid) if avoid else 0.0)
-        return texts[0]
-    return ""
+def _scene_lines(scene: dict) -> list[str]:
+    """The plot the playwright wrote, as structure for a character, never as lines."""
+    topic = " ".join(str(scene.get("topic") or "").split())
+    tone = " ".join(str(scene.get("tone") or "").split())
+    beats = [" ".join(str(beat).split()) for beat in (scene.get("beats") or [])
+             if str(beat).strip()]
+    lines = ["นักเขียนบทวางโครงของฉากนี้ไว้ (คุณเล่นเป็นตัวเองตามโครงนี้ ไม่ต้องเล่าว่ามีบท):"]
+    if topic:
+        lines.append(f"- เรื่อง: {topic}")
+    if tone:
+        lines.append(f"- อารมณ์ของฉาก: {tone}")
+    lines.extend(f"- {beat}" for beat in beats[:4])
+    return lines
 
 
 async def select_characters(message: dict, prepared_media=None, superseded=None) -> list[Character]:
@@ -284,31 +266,12 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
         f"ผู้ใช้ต้นทางของห้องนี้: {owner_name} [Discord User ID: {user_id}]",
     ]
     if ambient:
-        pending = " ".join(str(message.get("open_thread") or "").split())
-        reason = str(message.get("idle_reason") or "")
-        if pending:
-            context_lines.append(f"เรื่องที่ค้างไว้จากการคุยครั้งก่อน: \"{pending[:200]}\"")
-        else:
-            part = str(message.get("part_of_day") or "")
-            context_lines.append("สถานะห้อง: ไม่มีเรื่องค้าง"
-                                 + (f" · ช่วงเวลาของวัน: {part}" if part else ""))
-            if reason == "day_greeting":
-                context_lines.append(f"สถานะ: ยังไม่มีใครทักทายกันในช่วง{part}นี้เลย")
-        who = str(message.get("user") or "")
-        if pending:
-            context_lines.append(
-                f"ห้องเงียบมา {ambient_minutes:.0f} นาทีแล้ว ไม่มีใครพิมพ์ต่อ"
-                + (f" คนสุดท้ายที่คุยด้วยคือ {who}" if who else "")
-                + " มีเรื่องที่ค้างอยู่จริง ให้พูดต่อจากประเด็นนั้นอย่างเป็นธรรมชาติ "
-                  "ไม่จำเป็นต้องเปลี่ยนเป็นหัวข้อใหม่"
-            )
-        else:
-            context_lines.append(
-                f"ห้องเงียบมา {ambient_minutes:.0f} นาทีแล้ว ไม่มีใครพิมพ์ต่อ"
-                + (f" คนสุดท้ายที่คุยด้วยคือ {who}" if who else "")
-                + " คุณได้รับเลือกให้เปิดบทสนทนาเองตามธรรมชาติ จะทัก ชวนคุย หรือเล่าเรื่องจากความทรงจำของคุณก็ได้ "
-                  "อย่าประดิษฐ์เหตุการณ์ว่ามีอะไรเกิดขึ้น"
-            )
+        context_lines.append(f"ห้องเงียบมา {ambient_minutes:.0f} นาทีแล้ว ไม่มีใครพิมพ์ต่อ")
+    if ambient and message.get("scene"):
+        context_lines.extend(_scene_lines(message["scene"]))
+        context_lines.append(
+            "คุณเป็นคนเปิดฉากนี้ด้วยคำพูดของตัวเอง ทำให้เรื่องเดินไปตามโครงอย่างเป็นธรรมชาติ "
+            "อ้างถึงสิ่งที่เกิดขึ้นในห้องได้ แต่ห้ามแต่งว่าใครพูดอะไรก่อนหน้านี้")
     elif character_turn:
         # Another character speaks to you the same way a user would: it is the
         # message you are answering, with its own identity attached.
@@ -320,6 +283,8 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
             "Conversation Orchestrator เลือกคุณให้ตอบข้อความนี้แล้ว ให้ตอบในฐานะตัวคุณเอง "
             "เหมือนคุยกับคนในห้องเดียวกันอย่างเป็นธรรมชาติ",
         ])
+        if message.get("scene"):
+            context_lines.extend(_scene_lines(message["scene"]))
     else:
         # Which message this one answers belongs with the message itself, otherwise the reply
         # arrow the room shows is invisible to the model.
@@ -399,23 +364,10 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
         relationship_label = f"ความสัมพันธ์ระหว่าง {character.name} กับผู้ใช้ {owner_name} (Discord User ID: {user_id})"
         relationship_scope = "ความสัมพันธ์ระหว่างคุณกับผู้ใช้คนนี้"
 
-    if ambient and message.get("idle_reason") == "spontaneous":
-        # A greeting is just a greeting; a spontaneous opening needs real material,
-        # so it gets one of the character's own memories to build a topic from.
-        material = sample_memory(
-            character_session_key(base_session, character.id),
-            avoid=" ".join(str(row.get("text") or "")
-                           for row in store.get_history(6, base_session)),
-            user_id=str(message.get("memory_user_id") or ""),
-        )
+    if ambient and message.get("idle_event"):
         event = " ".join(str(message.get("idle_event") or "").split())
-        if event:
-            log.info("Idle opening event: character=%s event=%s", character.id, event[:90])
-            context_lines.append(f"เหตุการณ์ที่เพิ่งเกิดขึ้นในห้อง: {event}")
-        if material:
-            log.info("Idle opening material: character=%s memory=%s", character.id,
-                     " ".join(material.split())[:90])
-            context_lines.append(f"เรื่องหนึ่งจากความทรงจำของคุณเอง: {material[:300]}")
+        log.info("Idle opening event: character=%s event=%s", character.id, event[:90])
+        context_lines.append(f"เหตุการณ์ที่เพิ่งเกิดขึ้นในห้อง: {event}")
 
     raw_prompt = "\n".join([
         load_character_prompt(character),

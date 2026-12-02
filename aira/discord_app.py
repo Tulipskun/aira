@@ -21,13 +21,13 @@ from .characters import character_session_key, load_characters, save_character
 from .config import ROOT, config, load_settings, save_settings
 from .media import prepare_attachments
 from .liveness import Liveness
-from .idle import day_anchor, idle_target_minutes, opening_reason, part_of_day, quiet_hours
+from .idle import idle_target_minutes, part_of_day, quiet_hours, should_start
 from .pipeline import (
     _save_incoming_message, process_character_reply, room_history, select_characters,
     shutdown_pipeline,
 )
 from .scheduler import MessageScheduler
-from .orchestrator import orchestrate_speaker
+from .orchestrator import orchestrate_scene, orchestrate_speaker
 from .store import group_session_key, store, utc_now
 from .token_budget import assistant_token_budget, decision_token_budget, live_token_budget
 
@@ -383,7 +383,8 @@ class AiraBot(commands.Bot):
         self.in_flight = 0
         self.idle_task: asyncio.Task | None = None
         self.last_turn_at = time.time()
-        self._idle_next_at = 0.0
+        # Each stretch of silence gets its own drawn wait; a message starts a new one.
+        self.idle_wait_minutes: float | None = None
         # One batch is answered at a time, in the order people sent their messages.
         self.batch_lock = asyncio.Lock()
         self.queue_tasks: set[asyncio.Task] = set()
@@ -628,7 +629,7 @@ class AiraBot(commands.Bot):
             self._spawn_queue_note(channel, int(message_id), emoji, clear)
 
     async def _run_idle_loop(self, channel_id: str) -> None:
-        """Let the room speak on its own, but only when the model says there is a reason."""
+        """Let the playwright start a scene once the room has been quiet long enough."""
         try:
             while not self._closed:
                 await asyncio.sleep(60)
@@ -638,17 +639,14 @@ class AiraBot(commands.Bot):
                 if quiet_hours(now):
                     continue
                 quiet_minutes = self._quiet_minutes(str(channel_id))
-                if quiet_minutes < idle_target_minutes(now):
-                    continue
-                if time.time() < self._idle_next_at:
+                if self.idle_wait_minutes is None:
+                    self.idle_wait_minutes = idle_target_minutes(now)
+                if not should_start(now, quiet_minutes, self.idle_wait_minutes):
                     continue
                 channel = self.get_channel(int(channel_id))
                 if not isinstance(channel, (discord.TextChannel, discord.Thread)):
                     continue
                 await self._try_opening(channel, quiet_minutes)
-                # A decision costs a model call: after one, however quiet it was, the room
-                # waits a fresh stretch before being asked again.
-                self._idle_next_at = time.time() + idle_target_minutes(now) * 60
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -675,46 +673,27 @@ class AiraBot(commands.Bot):
     async def _try_opening(self, channel, quiet_minutes: float) -> None:
         everyone = load_characters()
         session_key = group_session_key(str(channel.id))
-        recent_rows = store.get_history(50, session_key)
-        memory_user_id = next((str(row.get("user_id")) for row in reversed(recent_rows)
-                               if row.get("role") == "user" and row.get("user_id")), "")
         now = datetime.now(ZoneInfo(config.timezone))
-        anchor = day_anchor(now)
-        day = now.date().isoformat()
-        idle_reason = opening_reason(
-            "", anchor,
-            store.idle_anchor_done(session_key, anchor, day) if anchor else True,
-        )
+        part = part_of_day(now)
         try:
-            decision = await orchestrate_speaker(
-                everyone, room_history(session_key), mode="idle_opening",
-                incoming={"user": "ห้องแชท", "text": "", "ambient": True},
-                idle_minutes=quiet_minutes, idle_reason=idle_reason,
+            plan = await orchestrate_scene(
+                everyone, room_history(session_key),
+                quiet_minutes=quiet_minutes, part_of_day=part,
             )
         except Exception:
-            log.exception("AI conversation orchestrator failed for idle opening")
+            log.exception("The playwright could not write a scene for the quiet room")
             return
         if self.scheduler.has_pending_session(session_key):
             return
-        speaker = decision["speaker"]
-        pending_thread = decision["resume_context"]
-        reason = opening_reason(
-            pending_thread, anchor,
-            store.idle_anchor_done(session_key, anchor, day) if anchor else True,
-        )
-        if speaker is None:
-            log.info("AI orchestrator declined idle opening: reason=%s", decision["reason"])
-            self.last_turn_at = time.time()
-            return
+        speaker = plan["speaker"]
+        scene = plan["scene"]
         card = CharacterTurn(channel, speaker, self._character_webhook)
         await card.start()
         message = {
             "user_id": "0", "user": "ห้องแชท", "text": "",
             "timestamp": utc_now(), "session_key": session_key, "speakers": [],
             "character_turn": True, "ambient": True, "opening": True, "channel": channel,
-            "idle_minutes": quiet_minutes, "idle_reason": reason, "open_thread": pending_thread,
-            "memory_user_id": memory_user_id, "part_of_day": part_of_day(now),
-            "idle_anchor": anchor if reason == "day_greeting" else "",
+            "idle_minutes": quiet_minutes, "scene": scene, "part_of_day": part,
         }
         try:
             response = await process_character_reply(message, speaker, None, input_saved=True,
@@ -733,17 +712,15 @@ class AiraBot(commands.Bot):
                                         {"channel_id": str(channel.id),
                                          "user_id": "0", "user": "ห้องแชท"},
                                         "idle")
-        log.info("Idle opening spoken: character=%s message=%s reason=%s",
-                 speaker.id, sent.id, reason)
-        if reason == "day_greeting" and anchor:
-            store.mark_idle_anchor(session_key, anchor, day)
+        log.info("Opening scene spoken: character=%s message=%s topic=%s",
+                 speaker.id, sent.id, scene["topic"][:80])
         self.last_turn_at = time.time()
-        self._idle_next_at = 0.0
-        await self._opening_exchange(channel, speaker, response, session_key)
+        self.idle_wait_minutes = None
+        await self._opening_exchange(channel, speaker, response, session_key, scene)
 
     async def _continue_character_exchange(self, channel, speaker, first_response: dict,
                                            session_key: str, batch_id: str = "conversation",
-                                           should_stop=None) -> None:
+                                           should_stop=None, scene: dict | None = None) -> None:
         """Ask the AI orchestrator after every generated character turn until it says stop."""
         characters = load_characters()
         previous_character = speaker
@@ -787,6 +764,9 @@ class AiraBot(commands.Bot):
                 "trigger_character_id": previous_character.id,
                 "session_key": session_key, "channel": channel,
             }
+            if scene:
+                # Everyone in the scene plays the same plot, not just whoever opened it.
+                turn_message["scene"] = scene
             card = CharacterTurn(channel, nxt, self._character_webhook)
             await card.start()
             try:
@@ -815,11 +795,12 @@ class AiraBot(commands.Bot):
         return None
 
     async def _opening_exchange(self, channel, speaker, response: dict,
-                                session_key: str) -> None:
-        """Use the AI orchestrator to direct every turn after a spontaneous opening."""
+                                session_key: str, scene: dict | None = None) -> None:
+        """Direct the turns that follow an invented scene, in the same plot."""
         await self._continue_character_exchange(
             channel, speaker, response, session_key, batch_id="idle",
-            should_stop=lambda: self.scheduler.has_pending_session(session_key))
+            should_stop=lambda: self.scheduler.has_pending_session(session_key),
+            scene=scene)
 
     async def _flush(self, messages: list[dict]):
         if not messages or messages[0]["channel_id"] != get_response_channel_id():
@@ -881,7 +862,7 @@ class AiraBot(commands.Bot):
             return
         self.in_flight += 1
         self.last_turn_at = time.time()
-        self._idle_next_at = 0.0
+        self.idle_wait_minutes = None
         batch_id = messages[-1].get("message_id", "unknown")
         log.info("Processing batch: last_message=%s channel=%s messages=%s",
                  batch_id, messages[-1].get("channel_id"), len(messages))

@@ -15,9 +15,8 @@ ORCHESTRATOR_SCHEMA = {
     "properties": {
         "speaker_id": {"type": "string", "description": "ตัวละครหนึ่งคนที่ควรพูดต่อ หรือสตริงว่างเมื่อควรจบบทสนทนา"},
         "reason": {"type": "string"},
-        "resume_context": {"type": "string", "description": "ประเด็นที่ควรพูดต่อหลังห้องเงียบ"},
     },
-    "required": ["speaker_id", "reason", "resume_context"],
+    "required": ["speaker_id", "reason"],
 }
 
 ORCHESTRATOR_INSTRUCTION = """คุณคือ Conversation Orchestrator ของห้อง Discord ที่มีมนุษย์และตัวละคร AI หลายคน
@@ -39,6 +38,102 @@ ORCHESTRATOR_INSTRUCTION = """คุณคือ Conversation Orchestrator ข�
 - ห้ามสร้างบทพูด ห้ามแก้ข้อความ ห้ามตัดสินใจแทนตัวละครว่าจะพูดอย่างไร
 
 ตอบ JSON ตาม schema เท่านั้น"""
+
+
+SCENE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "speaker_id": {"type": "string", "description": "ตัวละครที่จะพูดเปิดฉาก"},
+        "topic": {"type": "string", "description": "เรื่องที่ฉากนี้จะพูดถึง"},
+        "tone": {"type": "string", "description": "อารมณ์ของฉาก เช่น ขบขัน อบอุ่น ตื่นเต้น"},
+        "beats": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "ลำดับเหตุการณ์ในฉาก 2-4 ข้อ ว่าใครจะทำหรือเสนออะไรก่อนหลัง",
+        },
+    },
+    "required": ["speaker_id", "topic", "tone", "beats"],
+}
+
+SCENE_INSTRUCTION = """คุณคือนักเขียนบทของห้อง Discord ที่มีตัวละคร AI หลายคนและมนุษย์ที่แวะมาคุย
+ห้องเงียบมานาน และถึงเวลาที่ตัวละครจะเริ่มฉากใหม่กันเอง
+
+หน้าที่ของคุณคือแต่งโครงเรื่องของฉากนี้ ไม่ใช่เขียนบทพูด:
+- เลือกเรื่องที่เข้ากับเวลาของวัน บุคลิก ความสัมพันธ์ และสิ่งที่ตัวละครรู้หรือจำได้
+- ให้ฉากมีเหตุผลให้ตัวละครได้คุยกันจริง เช่น ความเห็นต่าง การชวนทำอะไร การเล่าเรื่องที่เพิ่งเจอ
+- ห้ามใช้เรื่องที่เพิ่งคุยกันไปแล้วหรือเรื่องที่ซ้ำกับประวัติห้อง
+- beats คือลำดับเหตุการณ์สั้น ๆ ว่าใครเสนอหรือทำอะไรก่อนหลัง 2-4 ข้อ
+- ไม่ต้องกำหนดว่าตัวละครจะพูดคำไหน: นั่นเป็นงานของตัวละคร
+- ห้ามเขียนบทสนทนา ห้ามยกคำพูดของมนุษย์หรือตัวละครขึ้นมาใหม่
+
+ต้องแต่งฉากให้เล่นได้เสมอ: speaker_id ต้องเป็นหนึ่งในตัวละครในรายชื่อ ห้ามเว้นว่าง
+
+ตอบ JSON ตาม schema เท่านั้น"""
+
+
+def _scene_state(characters: Iterable, history: list[dict], by_id: dict, quiet_minutes: float,
+                 part_of_day: str) -> dict:
+    return {
+        "quiet_minutes": round(float(quiet_minutes), 1),
+        "part_of_day": part_of_day,
+        "characters": [
+            {
+                "id": str(item.id),
+                "name": str(item.name),
+                "role": str(getattr(item, "role", "") or ""),
+                "personality": load_character_prompt(item),
+                "character_relationships": store.get_character_pair_relationships(str(item.id)),
+            }
+            for item in characters
+        ],
+        "transcript": _transcript(history, by_id),
+    }
+
+
+async def orchestrate_scene(characters: Iterable, history: list[dict], *, quiet_minutes: float,
+                            part_of_day: str, superseded=None) -> dict:
+    """The playwright's part: invent the scene, never the lines."""
+    cast = list(characters)
+    by_id = {str(item.id): item for item in cast}
+    if not cast:
+        raise RuntimeError("There is no character to play a scene")
+    state = _scene_state(cast, history, by_id, quiet_minutes, part_of_day)
+    schema = {
+        **SCENE_SCHEMA,
+        "properties": {
+            **SCENE_SCHEMA["properties"],
+            "speaker_id": {
+                **SCENE_SCHEMA["properties"]["speaker_id"],
+                "enum": list(by_id),
+            },
+        },
+    }
+    result = await gemini.generate_json(
+        "gemini1",
+        "สถานะห้องก่อนเริ่มฉาก:\n"
+        + json.dumps(state, ensure_ascii=False, separators=(",", ":"))
+        + "\nแต่งฉากถัดไปของห้องนี้",
+        SCENE_INSTRUCTION,
+        schema=schema,
+        debug_context={"turn_id": "orchestrator:scene", "user_id": "", "user_name": "ห้องแชท"},
+        retry_guard=superseded,
+    )
+    if not isinstance(result, dict):
+        raise RuntimeError("The playwright returned no scene")
+    speaker_id = str(result.get("speaker_id") or "").strip()
+    speaker = by_id.get(speaker_id)
+    if speaker is None:
+        log.error("The playwright chose an unknown speaker: %s", speaker_id)
+        raise RuntimeError("The playwright chose a speaker who is not in the cast")
+    beats = [str(beat).strip() for beat in (result.get("beats") or []) if str(beat).strip()]
+    scene = {
+        "topic": str(result.get("topic") or "").strip(),
+        "tone": str(result.get("tone") or "").strip(),
+        "beats": beats,
+    }
+    log.info("Playwright wrote a scene: speaker=%s topic=%s beats=%s",
+             speaker_id, scene["topic"][:80], len(beats))
+    return {"speaker": speaker, "scene": scene}
 
 
 def _transcript(history: list[dict], characters: dict[str, object]) -> str:
@@ -64,15 +159,13 @@ async def orchestrate_speaker(
     mode: str,
     incoming: dict | None = None,
     previous_speaker_id: str = "",
-    idle_minutes: float = 0.0,
-    idle_reason: str = "",
     superseded=None,
 ) -> dict:
     """AI owns every conversational speaker decision; local code only validates the cast ID."""
     cast = list(characters)
     by_id = {str(item.id): item for item in cast}
     if not cast:
-        return {"speaker": None, "reason": "ไม่มีตัวละครที่เปิดใช้งาน", "resume_context": ""}
+        return {"speaker": None, "reason": "ไม่มีตัวละครที่เปิดใช้งาน"}
 
     roster = [
         {
@@ -88,8 +181,6 @@ async def orchestrate_speaker(
     state = {
         "mode": mode,
         "previous_speaker_id": previous_speaker_id,
-        "idle_minutes": round(float(idle_minutes), 1),
-        "idle_reason": idle_reason,
         "incoming": {
             "user": str((incoming or {}).get("user") or ""),
             "text": str((incoming or {}).get("text") or ""),
@@ -135,12 +226,11 @@ async def orchestrate_speaker(
     if speaker_id and speaker is None:
         log.error("Orchestrator returned an unknown speaker ID: mode=%s speaker=%s",
                   mode, speaker_id)
-        return {"speaker": None, "reason": "orchestrator returned an unknown speaker", "resume_context": ""}
+        return {"speaker": None, "reason": "orchestrator returned an unknown speaker"}
 
     decision = {
         "speaker": speaker,
         "reason": str(result.get("reason") or "").strip(),
-        "resume_context": str(result.get("resume_context") or "").strip(),
     }
     log.info("AI conversation orchestration: mode=%s speaker=%s previous=%s reason=%s",
              mode, speaker_id or "none", previous_speaker_id, decision["reason"][:180])

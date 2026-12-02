@@ -395,6 +395,73 @@ class BatchPipelineTests(unittest.IsolatedAsyncioTestCase):
         await bot.close()
 
 
+class OpeningSceneTests(unittest.IsolatedAsyncioTestCase):
+    """A quiet room is restarted by a scene the playwright invents, not by a judge."""
+
+    async def test_the_playwright_writes_a_scene_and_the_character_plays_it(self):
+        bot = AiraBot()
+        channel = MagicMock(spec=discord.TextChannel)
+        channel.id = 9
+        isla = Character("isla", "Isla", ("Isla",), Path("isla.md"))
+        scene = {"topic": "ใครทำกาต้มน้ำเสีย", "tone": "ขบขัน",
+                 "beats": ["ไอส์ลาถือกาต้มน้ำที่ไม่มีน้ำ"]}
+
+        class FakeTurn:
+            def __init__(self, *_args, **_kwargs): pass
+            async def start(self): pass
+            async def note(self, *_args, **_kwargs): pass
+            async def discard(self): pass
+
+        delivered = {}
+
+        async def deliver(_channel, character, _turn, response, _last, _batch):
+            delivered["character"] = character.id
+            delivered["text"] = response["text"]
+            return SimpleNamespace(id=77)
+
+        async def reply(message, character, *_args, **_kwargs):
+            delivered["scene"] = message.get("scene")
+            return {"text": "กาต้มน้ำไม่มีน้ำแล้วค่ะ"}
+
+        with patch.object(discord_app, "load_characters", return_value=[isla]), \
+             patch.object(discord_app, "room_history", return_value=[]), \
+             patch.object(discord_app, "orchestrate_scene", new=AsyncMock(
+                 return_value={"speaker": isla, "scene": scene})) as playwright, \
+             patch.object(discord_app, "CharacterTurn", FakeTurn), \
+             patch.object(discord_app, "process_character_reply", new=AsyncMock(side_effect=reply)), \
+             patch.object(bot, "_deliver_turn", new=AsyncMock(side_effect=deliver)), \
+             patch.object(bot, "_opening_exchange", new=AsyncMock()) as exchange:
+            await bot._try_opening(channel, quiet_minutes=17.0)
+
+        playwright.assert_awaited_once()
+        self.assertEqual(delivered["scene"], scene)
+        self.assertEqual(delivered["character"], "isla")
+        exchange.assert_awaited_once()
+        await bot.close()
+
+    async def test_no_scene_means_no_opening(self):
+        bot = AiraBot()
+        channel = MagicMock(spec=discord.TextChannel)
+        channel.id = 9
+        isla = Character("isla", "Isla", ("Isla",), Path("isla.md"))
+
+        class FakeTurn:
+            def __init__(self, *_args, **_kwargs): pass
+            async def start(self): pass
+            async def note(self, *_args, **_kwargs): pass
+            async def discard(self): pass
+
+        with patch.object(discord_app, "load_characters", return_value=[isla]), \
+             patch.object(discord_app, "room_history", return_value=[]), \
+             patch.object(discord_app, "orchestrate_scene",
+                          new=AsyncMock(side_effect=RuntimeError("the playwright went away"))), \
+             patch.object(discord_app, "CharacterTurn", FakeTurn), \
+             patch.object(discord_app, "process_character_reply", new=AsyncMock()) as reply:
+            await bot._try_opening(channel, quiet_minutes=17.0)
+        reply.assert_not_awaited()
+        await bot.close()
+
+
 class CharacterExchangeTests(unittest.IsolatedAsyncioTestCase):
     """The AI orchestrator controls every continuation, without a fixed turn ceiling."""
 
@@ -406,9 +473,9 @@ class CharacterExchangeTests(unittest.IsolatedAsyncioTestCase):
             for value in ("isla", "rem", "origami", "bocchi", "nova", "hitori", "gemini-chan")
         ]
         decisions = [
-            {"speaker": item, "reason": "ยังมีประเด็นให้ตอบ", "resume_context": ""}
+            {"speaker": item, "reason": "ยังมีประเด็นให้ตอบ"}
             for item in cast[1:]
-        ] + [{"speaker": None, "reason": "บทสนทนาจบแล้ว", "resume_context": ""}]
+        ] + [{"speaker": None, "reason": "บทสนทนาจบแล้ว"}]
 
         class FakeTurn:
             def __init__(self, *_args, **_kwargs): pass
@@ -448,7 +515,7 @@ class CharacterExchangeTests(unittest.IsolatedAsyncioTestCase):
              patch.object(discord_app, "_orchestrator_history", return_value=[]), \
              patch.object(discord_app, "orchestrate_speaker", new=AsyncMock(
                  return_value={"speaker": None, "reason": "ไม่มีอะไรต้องพูดต่อ",
-                               "resume_context": ""})) as orchestrate, \
+                               "unused_placeholder": ""})) as orchestrate, \
              patch.object(discord_app, "process_character_reply", new=AsyncMock()) as process:
             await bot._continue_character_exchange(
                 channel, isla, {"text": "จบบทสนทนา"}, "group:9")
@@ -465,7 +532,7 @@ class CharacterExchangeTests(unittest.IsolatedAsyncioTestCase):
         async def decide(*_args, **_kwargs):
             nonlocal pending
             pending = True
-            return {"speaker": isla, "reason": "picked", "resume_context": ""}
+            return {"speaker": isla, "reason": "picked"}
 
         with patch.object(discord_app, "load_characters", return_value=[isla]), \
              patch.object(discord_app, "_orchestrator_history", return_value=[]), \
