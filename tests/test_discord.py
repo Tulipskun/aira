@@ -341,7 +341,9 @@ class BatchPipelineTests(unittest.IsolatedAsyncioTestCase):
                           new=AsyncMock(return_value=[character])), \
              patch.object(discord_app, "process_character_reply",
                           new=AsyncMock(return_value={"character": character, "text": "ได้เลย",
+                                                      "next_speaker_id": "rem",
                                                       "message_row_id": None})), \
+             patch.object(bot, "_continue_character_exchange", new=AsyncMock()) as exchange, \
              patch.object(bot, "_character_webhook", new=AsyncMock(return_value=webhook)), \
              patch.object(discord_app.store, "set_discord_message_id"), \
              patch.object(bot, "_mark_batch", new=AsyncMock()):
@@ -353,6 +355,9 @@ class BatchPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(embed.description, "ได้เลย")
         self.assertEqual(embed.colour.value, character.color)
         channel.send.assert_not_awaited()
+        exchange.assert_awaited_once()
+        self.assertEqual(exchange.await_args.args[1].id, "isla")
+        self.assertEqual(exchange.await_args.args[2]["next_speaker_id"], "rem")
         await bot.close()
 
 
