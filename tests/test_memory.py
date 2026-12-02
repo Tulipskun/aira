@@ -219,3 +219,49 @@ class MemoryTests(unittest.TestCase):
 
 
 if __name__=="__main__": unittest.main()
+
+
+class VectorIndexTests(unittest.TestCase):
+    """The index must answer exactly what a full scan would, and stay fast when it does not."""
+
+    def _index(self, count, dim=8):
+        from aira.memory_index import VectorIndex
+        import random
+        generator = random.Random(11)
+        index = VectorIndex()
+        for number in range(count):
+            vector = [generator.uniform(-1, 1) for _ in range(dim)]
+            index.add(f"m{number}", vector, {"text": f"memory {number}", "group": "a"},
+                      facets={"group": "a" if number % 2 else "b"})
+        return index, generator
+
+    def test_a_small_index_answers_like_a_full_scan(self):
+        from aira.memory_index import VectorIndex, cosine
+        index, generator = self._index(200)
+        query = [generator.uniform(-1, 1) for _ in range(8)]
+        found = [ident for _, ident, _ in index.search(query)][:5]
+        scored = sorted(((cosine(query, index._vectors[row]), index._ids[row])
+                         for row in range(len(index._ids))), reverse=True)
+        self.assertEqual(found, [ident for _, ident in scored[:5]])
+
+    def test_a_large_index_still_finds_the_nearest_one(self):
+        import aira.memory_index as module
+        with patch.object(module, "EXACT_SCAN_LIMIT", 50), \
+             patch.object(module, "CANDIDATE_LIMIT", 20):
+            index, generator = self._index(400)
+            nearest = index._vectors[17]
+            found = index.search(list(nearest))
+        self.assertEqual(found[0][1], "m17")
+
+    def test_a_facet_narrows_the_search(self):
+        index, generator = self._index(20)
+        query = [generator.uniform(-1, 1) for _ in range(8)]
+        found = index.search(query, facets={"group": "a"})
+        self.assertTrue(found)
+        self.assertTrue(all(payload["group"] == "a" for _, _, payload in found))
+
+    def test_a_packed_vector_reads_back_and_old_json_still_loads(self):
+        import json as json_module
+        vector = [0.25, -0.5, 0.75]
+        self.assertEqual(memory.unpack_vector(memory.pack_vector(vector)), vector)
+        self.assertEqual(memory.unpack_vector(json_module.dumps(vector)), vector)

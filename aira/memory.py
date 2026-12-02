@@ -1,21 +1,117 @@
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import math
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
+from array import array
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .config import ROOT, config
 from .gemini import embed
+from .memory_index import VectorIndex
 from .store import store
 
 log = logging.getLogger("aira.memory")
 LEGACY_SESSION_KEY = "legacy:unattributed"
+# Only a handful of rooms are warm at once; a session's vectors leave memory when it is evicted.
+MAX_WARM_SESSIONS = 8
+_semantic_indexes: dict[str, VectorIndex] = {}
+_semantic_order: list[str] = []
+_episode_indexes: dict[str, VectorIndex] = {}
+_episode_order: list[str] = []
 
+
+def _cache_key(session_key: str) -> str:
+    """A warm index belongs to one database and one session."""
+    return f"{store.instance_id}:{session_key}"
+
+
+def _warm(indexes: dict[str, VectorIndex], order: list[str], session_key: str) -> VectorIndex | None:
+    """The index for this session, loading it once and evicting the coldest when needed."""
+    if session_key in indexes:
+        if session_key in order:
+            order.remove(session_key)
+        order.append(session_key)
+        return indexes[session_key]
+    index = VectorIndex()
+    indexes[session_key] = index
+    order.append(session_key)
+    while len(order) > MAX_WARM_SESSIONS:
+        oldest = order.pop(0)
+        indexes.pop(oldest, None)
+    return index
+
+
+def _semantic_payload(row: dict) -> dict:
+    try:
+        metadata = json.loads(row.get("metadata_json") or "{}")
+    except (ValueError, TypeError):
+        metadata = {}
+    return {"text": row["text"], "user_id": row["user_id"], "timestamp": row["timestamp"],
+            "session_key": row["session_key"], "metadata": metadata}
+
+
+def semantic_index(session_key: str) -> VectorIndex:
+    """Every memory of one session, loaded once and kept in memory."""
+    index = _warm(_semantic_indexes, _semantic_order, _cache_key(session_key))
+    if len(index):
+        return index
+    for row in store.db.execute(
+            "SELECT * FROM semantic_memories WHERE session_key=?", (session_key,)).fetchall():
+        item = dict(row)
+        try:
+            vector = unpack_vector(item["embedding_json"])
+        except (ValueError, TypeError):
+            continue
+        payload = _semantic_payload(item)
+        index.add(item["id"], vector, payload, facets={
+            "user": str(item["user_id"] or ""),
+            "usable": "no" if is_boilerplate(payload["text"]) else "yes"})
+    return index
+
+
+def episode_index(session_key: str) -> VectorIndex:
+    index = _warm(_episode_indexes, _episode_order, _cache_key(session_key))
+    if len(index):
+        return index
+    for row in store.db.execute(
+            "SELECT * FROM episodic_memories WHERE session_key=?", (session_key,)).fetchall():
+        item = dict(row)
+        try:
+            vector = unpack_vector(item["embedding_json"])
+        except (ValueError, TypeError):
+            continue
+        try:
+            participants = json.loads(item.get("participants_json") or "[]")
+        except (ValueError, TypeError):
+            participants = []
+        index.add(item["id"], vector, {
+            "text": item["text"], "session_key": item["session_key"], "date": item["date"],
+            "period": item["period"], "start_time": item["start_time"],
+            "end_time": item["end_time"], "participants": participants,
+            "created_at": item["created_at"]},
+            facets={"usable": "no" if is_boilerplate(item["text"]) else "yes"})
+    return index
+
+
+
+def pack_vector(vector: list[float] | array) -> str:
+    """Store an embedding as base64 float32: a third of the bytes and no parsing per row."""
+    return "b32:" + base64.b64encode(array("f", vector).tobytes()).decode("ascii")
+
+
+def unpack_vector(value: str) -> list[float]:
+    """Read either the packed form or the older JSON form."""
+    if value.startswith("b32:"):
+        packed = array("f")
+        packed.frombytes(base64.b64decode(value[4:]))
+        return list(packed)
+    return json.loads(value)
 
 
 def _vector_json(vector: list[float]) -> str:
@@ -59,13 +155,20 @@ def save_memory_vector(text: str, vector: list[float], user_id: str, timestamp: 
                        session_key: str, metadata: dict | None = None, memory_id: str | None = None) -> str:
     ident = memory_id or str(uuid.uuid4())
     meta = {"userId": str(user_id) if user_id is not None else "", "timestamp": timestamp, "sessionKey": session_key, **(metadata or {})}
+    warm = _semantic_indexes.get(_cache_key(session_key))
+    if warm is not None:
+        warm.add(ident, vector, {"text": text, "user_id": str(user_id) if user_id is not None else "",
+                                 "timestamp": timestamp, "session_key": session_key,
+                                 "metadata": meta},
+                 facets={"user": str(user_id or ""),
+                         "usable": "no" if is_boilerplate(text) else "yes"})
     store.db.execute("""INSERT INTO semantic_memories
         (id,text,embedding_json,user_id,timestamp,session_key,metadata_json)
         VALUES(?,?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET text=excluded.text,embedding_json=excluded.embedding_json,
         user_id=excluded.user_id,timestamp=excluded.timestamp,session_key=excluded.session_key,
         metadata_json=excluded.metadata_json""",
-        (ident, text, _vector_json(vector), str(user_id) if user_id is not None else None,
+        (ident, text, pack_vector(vector), str(user_id) if user_id is not None else None,
          timestamp, session_key, json.dumps(meta, ensure_ascii=False)))
     return ident
 
@@ -92,21 +195,19 @@ def search_memories_by_vector(vector: list[float], session_key: str, limit: int 
                               user_id: str | None = None) -> list[dict]:
     if limit <= 0:
         return []
+    facets = {"usable": "yes"}
+    if user_id is not None:
+        facets["user"] = str(user_id)
     rows = []
-    for item in _semantic_rows(session_key=session_key, user_id=user_id):
-        try: stored = json.loads(item["embedding_json"])
-        except (ValueError, TypeError): continue
-        score = _cosine_similarity(vector, stored)
+    for score, ident, payload in semantic_index(session_key).search(vector, facets=facets):
         if min_similarity is not None and score < min_similarity:
             continue
-        if is_boilerplate(item["text"]):
-            continue
-        metadata = json.loads(item.get("metadata_json") or "{}")
-        rows.append({"id": item["id"], "text": item["text"], "metadata": metadata,
-                     "timestamp": item["timestamp"], "user_id": item["user_id"],
-                     "session_key": item["session_key"], "score": score})
-    rows.sort(key=lambda row: (row["score"], row["timestamp"]), reverse=True)
-    return rows[:limit]
+        rows.append({"id": ident, "text": payload["text"], "metadata": payload["metadata"],
+                     "timestamp": payload["timestamp"], "user_id": payload["user_id"],
+                     "session_key": payload["session_key"], "score": score})
+        if len(rows) >= limit:
+            break
+    return rows
 
 
 # A memory is only worth keeping when it says something about the world. The
@@ -292,6 +393,15 @@ def build_episode(summaries: list[dict], session_key: str) -> dict | None:
 
 
 def save_episode_vector(episode: dict, vector: list[float]) -> None:
+    warm = _episode_indexes.get(_cache_key(episode["session_key"]))
+    if warm is not None:
+        warm.add(episode["id"], vector, {
+            "text": episode["text"], "session_key": episode["session_key"],
+            "date": episode["date"], "period": episode["period"],
+            "start_time": episode["start_time"], "end_time": episode["end_time"],
+            "participants": episode.get("participants", []),
+            "created_at": episode.get("created_at", "")},
+                 facets={"usable": "no" if is_boilerplate(episode["text"]) else "yes"})
     store.db.execute("""INSERT INTO episodic_memories
         (id,text,embedding_json,session_key,date,period,start_time,end_time,participants_json,created_at)
         VALUES(?,?,?,?,?,?,?,?,?,?)
@@ -299,7 +409,7 @@ def save_episode_vector(episode: dict, vector: list[float]) -> None:
         session_key=excluded.session_key,date=excluded.date,period=excluded.period,
         start_time=excluded.start_time,end_time=excluded.end_time,
         participants_json=excluded.participants_json,created_at=excluded.created_at""",
-        (episode["id"], episode["text"], _vector_json(vector), episode["session_key"],
+        (episode["id"], episode["text"], pack_vector(vector), episode["session_key"],
          episode["date"], episode["period"], episode["start_time"], episode["end_time"],
          json.dumps(episode.get("participants", [])), episode.get("created_at", "")))
 
@@ -348,28 +458,32 @@ async def build_recent_episode(session_key: str, history_session_key: str | None
 
 async def recall_episodes(vector: list[float], session_key: str, query_text: str,
                           user_id: str | None = None) -> list[dict]:
-    if config.episode_max_results <= 0: return []
+    if config.episode_max_results <= 0:
+        return []
     temporal = temporal_query(query_text)
-    rows = []
-    for item in store.db.execute("SELECT * FROM episodic_memories WHERE session_key=?", (session_key,)).fetchall():
-        row = dict(item)
-        participants = json.loads(row["participants_json"] or "[]")
-        if user_id is not None and str(user_id) not in {str(value) for value in participants}:
+
+    def usable(payload: dict) -> bool:
+        if user_id is not None and str(user_id) not in {str(value) for value in payload["participants"]}:
+            return False
+        if temporal.get("date") and payload["date"] != temporal["date"]:
+            return False
+        if temporal.get("period") and payload["period"] != temporal["period"]:
+            return False
+        return not is_boilerplate(payload["text"])
+
+    episodes = []
+    for score, ident, payload in episode_index(session_key).search(
+            vector, predicate=usable, facets={"usable": "yes"}):
+        if score < config.episode_min_similarity:
             continue
-        if temporal.get("date") and row["date"] != temporal["date"]: continue
-        if temporal.get("period") and row["period"] != temporal["period"]: continue
-        if is_boilerplate(row["text"]):
-            continue
-        try: stored = json.loads(row["embedding_json"])
-        except (ValueError, TypeError): continue
-        score = _cosine_similarity(vector, stored)
-        if score < config.episode_min_similarity: continue
-        rows.append({"id": row["id"], "text": row["text"], "session_key": row["session_key"],
-                     "date": row["date"], "period": row["period"], "start_time": row["start_time"],
-                     "end_time": row["end_time"], "participants": participants,
-                     "created_at": row["created_at"], "score": score})
-    rows.sort(key=lambda row: (row["score"], row["end_time"]), reverse=True)
-    return rows[:config.episode_max_results]
+        episodes.append({"id": ident, "text": payload["text"], "session_key": payload["session_key"],
+                         "date": payload["date"], "period": payload["period"],
+                         "start_time": payload["start_time"], "end_time": payload["end_time"],
+                         "participants": payload["participants"], "created_at": payload["created_at"],
+                         "score": score})
+        if len(episodes) >= config.episode_max_results:
+            break
+    return episodes
 
 
 def reset_persistent_memory_once(runtime_dir=None) -> dict[str, int]:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import uuid
 from collections import OrderedDict
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -82,6 +83,9 @@ class Store:
     def __init__(self, path: Path | str | None = None):
         self.path = Path(path or config.sqlite_path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # A warm vector index is bound to this exact store: a retired store must never be
+        # mistaken for a new one that happens to reuse its memory address.
+        self.instance_id = uuid.uuid4().hex
         self.db = sqlite3.connect(self.path, timeout=5, isolation_level=None, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA busy_timeout=5000")
