@@ -590,3 +590,20 @@ class RoomRoutingTests(unittest.TestCase):
                 {"session_key": "group:1", "channel": "42"}, Character("isla", "Isla", (), Path("isla.md")))
         self.assertEqual(answer["text"], "done")
         work.assert_awaited_once()
+
+    async def test_a_bot_that_names_somebody_still_gets_an_answer(self):
+        with patch.object(pipeline, "decide_speakers") as scored:
+            scored.return_value = {"isla": 0.9}
+            selected = await pipeline.select_characters({
+                "text": "Isla มาดูหน่อย", "session_key": "group:1", "user_id": "bot",
+                "user": "Bot", "is_bot": True,
+            })
+        self.assertEqual([item.id for item in selected], ["isla"])
+
+    async def test_a_bot_message_never_reaches_the_decision_model(self):
+        with patch.object(pipeline, "decide_speakers") as scored:
+            await pipeline.select_characters({
+                "text": "มีใครอยู่ไหม", "session_key": "group:1", "user_id": "bot",
+                "user": "Bot", "is_bot": True,
+            })
+        scored.assert_not_called()

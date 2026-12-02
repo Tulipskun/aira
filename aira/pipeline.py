@@ -362,6 +362,13 @@ async def select_characters(message: dict, prepared_media=None, superseded=None)
                  [item.id for item in selected], "room" if broadcast else "normal")
         return selected
 
+    if message.get("is_bot") and not mentioned:
+        # Another bot talking to the room is not a person asking: nobody answers unless it
+        # names somebody. Leaving this to the score model made the answer depend on whether
+        # the model call happened to succeed.
+        log.info("Character selector decision: selected=[] mode=bot")
+        return []
+
     try:
         scores = await decide_speakers(shared_input, questions)
     except Exception:
