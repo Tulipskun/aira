@@ -675,7 +675,6 @@ class AiraBot(commands.Bot):
     async def _try_opening(self, channel, quiet_minutes: float) -> None:
         everyone = load_characters()
         session_key = group_session_key(str(channel.id))
-        history = self._room_transcript(session_key)
         recent_rows = store.get_history(50, session_key)
         memory_user_id = next((str(row.get("user_id")) for row in reversed(recent_rows)
                                if row.get("role") == "user" and row.get("user_id")), "")
@@ -741,17 +740,10 @@ class AiraBot(commands.Bot):
         await self._opening_exchange(channel, speaker, response, session_key)
 
     async def _continue_character_exchange(self, channel, speaker, first_response: dict,
-                                           session_key: str, already_spoken=None,
-                                           batch_id: str = "conversation",
-                                           should_stop=None) -> set[str]:
-        """Run the room through the orchestrator until the dialogue naturally settles.
-
-        There is no arbitrary hop limit. The controller handles interruption, valid
-        speaker routing, repeated directed cycles and duplicate lines.
-        """
+                                           session_key: str, batch_id: str = "conversation",
+                                           should_stop=None) -> None:
+        """Ask the AI orchestrator after every generated character turn until it says stop."""
         characters = load_characters()
-        spoken_ids = already_spoken if already_spoken is not None else set()
-        spoken_ids.add(speaker.id)
         previous_character = speaker
         previous_response = first_response
         turn_number = 0
@@ -809,17 +801,16 @@ class AiraBot(commands.Bot):
                 channel, nxt, card, response,
                 {"channel_id": str(channel.id), "user_id": "0",
                  "user": previous_character.name}, batch_id)
-            spoken_ids.add(nxt.id)
             turn_number += 1
             log.info("Orchestrated conversation turn: turn=%s from=%s to=%s chars=%s",
                      turn_number, previous_character.id, nxt.id, len(response["text"]))
             previous_character = nxt
             previous_response = response
-        return spoken_ids
+        return None
 
     async def _opening_exchange(self, channel, speaker, response: dict,
                                 session_key: str) -> None:
-        """Use the same bounded, character-directed flow for spontaneous openings."""
+        """Use the AI orchestrator to direct every turn after a spontaneous opening."""
         await self._continue_character_exchange(
             channel, speaker, response, session_key, batch_id="idle",
             should_stop=lambda: self.scheduler.has_pending_session(session_key))
@@ -949,12 +940,10 @@ class AiraBot(commands.Bot):
             if outputs:
                 # Finish the initial replies first. Then let explicit character-to-character
                 # invitations continue, without repeating anyone who already answered this batch.
-                spoken_ids = {item["character"].id for item in outputs}
                 for item in outputs:
                     await self._continue_character_exchange(
                         channel, item["character"], item, incoming["session_key"],
-                        already_spoken=spoken_ids, batch_id=batch_id,
-                        should_stop=superseded)
+                        batch_id=batch_id, should_stop=superseded)
 
             if not outputs:
                 log.info("Batch finished without a reply: message=%s selected=%s failed=%s",
