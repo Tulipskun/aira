@@ -298,15 +298,17 @@ def idle_candidate_order(session_key: str) -> list[Character]:
 
 
 async def select_characters(message: dict, prepared_media=None, superseded=None) -> list[Character]:
-    """Let the decision model answer one yes/no question per character."""
+    """Let each character independently decide whether this is a moment to speak."""
     characters = load_characters()
+    if not characters:
+        return []
     current = str(message.get("text") or "(ไม่มีข้อความ)")
     mentioned = find_mentioned_characters(current, characters)
     broadcast = bool(BROADCAST_TEXT.search(current)) or len(mentioned) > 1
     names = {item.id: item.name for item in characters}
 
     history = room_history(str(message["session_key"]))
-    history_lines, unanswered, last_speaker = _transcript_with_replies(history, names)
+    history_lines, unanswered, _last_speaker = _transcript_with_replies(history, names)
     focus = _conversation_focus(history, names)
     media_summary = getattr(prepared_media, "summary", "") or message.get("media_summary", "")
     reply_target = _quote_index(history).get(str(message.get("reply_to_message_id") or ""))
@@ -314,67 +316,44 @@ async def select_characters(message: dict, prepared_media=None, superseded=None)
     shared_input = "\n".join([
         f"ห้องแชท Discord มีคนจริงคุยกับตัวละคร {len(characters)} ตัว: {roster}",
         "หลักการตัดสิน:",
-        "- คนที่ถูกเรียกชื่อ ถาม แซว หรือสั่งตรง ๆ ต้องได้ตอบ",
-        "- คนที่ถูกพูดถึงเฉย ๆ เป็นบุคคลที่สาม ไม่จำเป็นต้องตอบ",
-        "- ถ้าผู้ใช้พูดกับทั้งห้องหรือขอความเห็นของทุกคน ทุกคนที่เกี่ยวข้องควรได้ตอบ",
-        "- อีโมจิ เสียงหัวเราะล้วน ๆ หรือสติกเกอร์ ไม่ต้องมีใครตอบ",
-        "- ถ้าห้องกำลังเงียบหรือมีข้อความที่ยังไม่มีใครตอบ ให้มีคนตอบ",
-        "- ตัวละครที่เพิ่งตอบไปแล้วไม่ต้องตอบซ้ำถ้าไม่มีอะไรใหม่",
+        "- ตัวละครที่ถูกเรียกชื่อและถูกพูดด้วยโดยตรงควรตอบ แต่การถูกกล่าวถึงเฉย ๆ ไม่ได้แปลว่าต้องตอบ",
+        "- ถ้าผู้ใช้พูดกับทั้งห้อง ทุกตัวละครมีสิทธิ์ร่วมวง แต่ไม่จำเป็นต้องตอบพร้อมกันทุกคน",
+        "- ถ้ามีตัวละครอื่นตอบไปแล้ว ให้พิจารณาว่าตัวเองมีอะไรเพิ่มจริงหรือไม่",
+        "- ข้อความสั้น อีโมจิ เสียงหัวเราะ หรือข้อความที่บทสนทนาจบในตัวเอง สามารถไม่มีใครตอบได้",
+        "- อย่าตอบเพียงเพราะห้องเงียบหรือเพราะยังไม่มีใครตอบ",
+        "- เลือกพูดเมื่อมีความสนใจ ความเห็น คำถาม ความรู้สึก หรือความสัมพันธ์ส่วนตัวที่ทำให้การพูดเป็นธรรมชาติ",
+        "- ถ้าไม่มีเหตุผลให้พูด ให้เลือกไม่ตอบอย่างชัดเจน",
         "ประวัติห้อง (ล่าสุดอยู่ท้าย):",
         "\n".join(history_lines) or "(ยังไม่มีประวัติ)",
         focus,
         f"ไฟล์แนบ: {media_summary}" if media_summary else "",
         ("ข้อความล่าสุดเป็นการตอบกลับข้อความของ " + _row_label(reply_target, names)
-         + " — คนนั้นคือคู่สนทนาที่ผู้ใช้กำลังคุยด้วย") if reply_target else "",
-        ("ชื่อที่ตัวจับชื่อเห็นในข้อความนี้ (เบาะแสเท่านั้น ต้องตัดสินจากบริบท): "
+         + " — ใช้บริบทนี้ประกอบการตัดสินว่าควรเข้าร่วมบทสนทนาหรือไม่") if reply_target else "",
+        ("ชื่อที่ตัวจับชื่อพบในข้อความนี้ (เป็นเพียงเบาะแส ไม่ใช่คำสั่งให้ตอบ): "
          + ", ".join(item.id for item in mentioned)) if mentioned else "",
         f"จำนวนข้อความท้ายห้องที่ยังไม่มีตัวละครตอบ: {unanswered}",
         "",
         f"ข้อความล่าสุดจากผู้ใช้: {current}",
     ]).strip()
     questions = {
-        item.id: (f"ตัวละคร {item.name} ({item.id}) ควรเป็นคนตอบข้อความล่าสุดนี้หรือไม่ "
-                  "ตอบใช่เมื่อมีเหตุผลชัดเจนว่าเขาควรพูดในจังหวะนี้")
+        item.id: (
+            f"ถ้าคุณเป็น {item.name} ({item.id}) ในห้องนี้ คุณอยากพูดตอบข้อความล่าสุดหรือไม่ "
+            "ให้คะแนนสูงเมื่อข้อความพูดกับคุณโดยตรง หรือคุณมีเรื่องที่อยากเสริมอย่างเป็นธรรมชาติ "
+            "ให้คะแนนต่ำเมื่อเป็นเพียงการกล่าวถึงคุณ ไม่มีอะไรจะเพิ่ม หรือควรปล่อยให้บทสนทนาดำเนินต่อ"
+        )
         for item in characters
     }
 
-    if not message.get("is_bot") and not broadcast:
-        # Somebody spoke to one of them, so somebody answers: the decision model picks
-        # who, and its question has no way to answer "nobody". A call to the whole
-        # room still goes through the scores below, where several may answer.
-        named = {item.id for item in mentioned}
-        profiles = {}
-        for item in characters:
-            hints = []
-            if item.id in named:
-                hints.append("ถูกเรียกชื่อในข้อความนี้")
-            if item.id == last_speaker:
-                hints.append("พูดล่าสุด")
-            profiles[item.id] = f"{item.name}" + (f" ({'; '.join(hints)})" if hints else "")
-        try:
-            picked = await decide_speaker(shared_input, profiles)
-        except Exception:
-            log.exception("Speaker choice failed; falling back to the quietest character")
-            picked = ""
-        if not picked:
-            picked = characters[0].id
-        selected = resolve_character_speakers(characters, [], [picked])
-        log.info("Character selector decision: selected=%s mode=%s",
-                 [item.id for item in selected], "room" if broadcast else "normal")
-        return selected
-
     if message.get("is_bot") and not mentioned:
-        # Another bot talking to the room is not a person asking: nobody answers unless it
-        # names somebody. Leaving this to the score model made the answer depend on whether
-        # the model call happened to succeed.
         log.info("Character selector decision: selected=[] mode=bot")
         return []
 
     try:
         scores = await decide_speakers(shared_input, questions)
     except Exception:
-        log.exception("Decision model failed; nothing answers this bot message")
+        log.exception("Character participation decision failed; nobody will be forced to answer")
         scores = {}
+
     ranked = [(item, scores.get(item.id, 0.0)) for item in characters]
     chosen = [item for item, score in sorted(ranked, key=lambda pair: -pair[1])
               if score >= SPEAKER_THRESHOLD]
@@ -382,7 +361,7 @@ async def select_characters(message: dict, prepared_media=None, superseded=None)
     log.info("Character selector decision: selected=%s scores=%s mode=%s",
              [item.id for item in selected],
              {item.id: round(score, 2) for item, score in ranked},
-             "room" if broadcast else "normal")
+             "broadcast" if broadcast else ("bot" if message.get("is_bot") else "normal"))
     return selected
 
 
