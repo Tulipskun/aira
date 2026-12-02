@@ -658,6 +658,30 @@ class AutonomousContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.get_character_relationship("isla", "0"), "ยังไม่เคยสร้างความสัมพันธ์")
         sampled.assert_not_called()
 
+    async def test_read_only_workspace_tools_do_not_create_review_tasks_but_writes_do(self):
+        async def respond(question, session_key, character, channel, on_tool, next_input=None, **kwargs):
+            tool = "read_file" if session_key.endswith("readonly") else "write_file"
+            await on_tool(character, f'{tool}("src/main.py")')
+            return json.dumps({
+                "reply": "ตรวจไฟล์แล้วค่ะ", "summary": "", "memory": "",
+                "relationship": "", "relationships": [], "next_speaker_id": "",
+                "mood": "", "color": None, "image": "", "rps": None,
+            }, ensure_ascii=False)
+
+        with patch("aira.assistant.respond", new=respond):
+            readonly = await pipeline.process_character_reply({
+                "user_id": "42", "user": "Alice", "text": "อ่านไฟล์ให้หน่อย",
+                "session_key": "group:readonly", "timestamp": utc_now(),
+            }, team()[0])
+            written = await pipeline.process_character_reply({
+                "user_id": "42", "user": "Alice", "text": "แก้ไฟล์ให้หน่อย",
+                "session_key": "group:written", "timestamp": utc_now(),
+            }, team()[0])
+        self.assertEqual(readonly["tools"], ["read_file"])
+        self.assertEqual(self.store.open_tasks("group:readonly"), [])
+        self.assertEqual(written["tools"], ["write_file"])
+        self.assertEqual(len(self.store.open_tasks("group:written")), 1)
+
     async def test_a_handoff_receives_the_original_request_and_open_task_id(self):
         session = "group:handoff-context"
         self.store.add_task("task-123", session, "เพิ่ม regression test", "", utc_now())
