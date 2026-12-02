@@ -569,9 +569,13 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
     memories = [item for item in memories
                 if not (str(item["text"]) in seen_memory or seen_memory.add(str(item["text"])))]
 
-    profile = store.get_profile(user_id) or store.upsert_profile(user_id, user_name=owner_name)
-    if profile and profile.get("user_name") != owner_name:
-        profile = store.upsert_profile(user_id, user_name=owner_name)
+    # Character-to-character and ambient turns have no Discord user owner.
+    # Never create a synthetic user profile for the room or for another character.
+    profile = None
+    if not character_turn and not ambient:
+        profile = store.get_profile(user_id) or store.upsert_profile(user_id, user_name=owner_name)
+        if profile and profile.get("user_name") != owner_name:
+            profile = store.upsert_profile(user_id, user_name=owner_name)
     nicknames = ", ".join(profile.get("nickname", [])) if profile else ""
     facts = profile.get("facts", []) if profile else []
     fact_lines = [
