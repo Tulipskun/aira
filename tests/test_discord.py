@@ -377,6 +377,7 @@ class CharacterExchangeTests(unittest.IsolatedAsyncioTestCase):
         class FakeTurn:
             def __init__(self, *_args, **_kwargs): pass
             async def start(self): pass
+            async def note(self, *_args, **_kwargs): pass
             async def discard(self): pass
         async def generate(*_args, **_kwargs):
             return responses.pop(0)
