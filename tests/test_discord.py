@@ -382,7 +382,7 @@ class CharacterExchangeTests(unittest.IsolatedAsyncioTestCase):
             return responses.pop(0)
         with patch.object(discord_app, "load_characters", return_value=[isla, rem, origami]), \\
              patch.object(discord_app, "CharacterTurn", FakeTurn), \\
-             patch.object(discord_app, "process_character_reply", new=generate) as process, \\
+             patch.object(discord_app, "process_character_reply", new=AsyncMock(side_effect=generate)) as process, \\
              patch.object(bot, "_deliver_turn", new=AsyncMock()) as deliver:
             spoken = await bot._continue_character_exchange(
                 channel, rem, {"text": "เธอคิดยังไง", "next_speaker_id": "origami"},
