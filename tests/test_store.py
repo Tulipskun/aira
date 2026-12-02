@@ -22,6 +22,12 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.db.session_key_for("1", "10"), "group:10")
         self.assertEqual(self.db.session_key_for("1", None), "user:1")
 
+    def test_the_newest_message_is_the_newest_moment_not_the_last_row_written(self):
+        self.db.save_message("model", "เพิ่งพูด", "2026-12-02T23:35:00+00:00", "group:9", None, "Isla")
+        # History rebuilt from Discord is written oldest-first, after the live messages.
+        self.db.save_message("user", "ข้อความเก่า", "2026-12-02T12:04:00+00:00", "group:9", "1", "Alice")
+        self.assertEqual(self.db.newest_message_time("group:9"), "2026-12-02T23:35:00+00:00")
+
     def test_history_is_session_scoped(self):
         now = utc_now()
         self.db.save_message("user", "private", now, "user:1", "1", "Alice")

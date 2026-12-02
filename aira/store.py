@@ -544,8 +544,14 @@ class Store:
             (note_id, text, json.dumps(embedding), user_id, timestamp, session_key, metadata))
 
     def newest_message_time(self, session_key: str) -> str:
+        """The latest moment the room spoke, by time rather than by insertion.
+
+        History rebuilt from Discord is written oldest-first after the live messages, so the
+        last row written is not the last thing said.
+        """
         row = self.db.execute(
-            "SELECT timestamp FROM messages WHERE session_key=? ORDER BY id DESC LIMIT 1",
+            "SELECT timestamp FROM messages WHERE session_key=? "
+            "ORDER BY timestamp DESC, id DESC LIMIT 1",
             (session_key,)).fetchone()
         return str(row["timestamp"]) if row else ""
 
