@@ -1,18 +1,19 @@
-# Turn pipeline
+# Conversation pipeline
 
-1. Discord receives a message in the configured response channel.
-2. The per-session scheduler batches nearby messages (5-second debounce, 12-second maximum wait).
-3. Attachments are fetched from Discord CDN hosts and prepared for the model.
-4. Every incoming message is saved to shared room history in SQLite as its own row, with its Discord message id and the id of the message it replies to, so the transcript keeps who said what and who answers whom.
-5. The speaker decision model (`decisionModel`, default `gemini-decision-1`) receives the room rules and the transcript as one shared input and answers one yes/no decision question per character. The `noul` probability it returns is how likely that character should answer; anything at or above the threshold speaks, in that order, with no cap on how many answer. The model reads whether a message is addressed to a character or only mentions them.
-6. Each selected character gets the shared room history plus only its own semantic/episodic memories, user relationship and directed relationships with other characters.
-7. If Isla is selected, Gemini 1 generates her dialogue and summary; Gemini 2 analyzes user relationship state, facts and memory. State changes are applied idempotently.
-8. If another character is selected, Gemini 1 generates that character's dialogue, summary and private memory updates. The character may also update its own view of another character.
-9. Character replies are posted as soon as each one is generated, and every card carries the Discord id of the message it answers. After the batch, the decision model is asked whether the last line points at another character; when it does, the continuation worker lets that character answer the card, so an exchange can run back and forth. Empty replies are not sent.
-10. The cast speaks on a ten second beat: one automated turn every ten seconds, so a two-way exchange stays readable and the user always has room to cut in. The same beat sets the per-turn context budget (a sixth of the window), and the exchange continues while the remaining window can pay for another turn.
-11. A character answering another character is treated exactly like a character answering a user: the line arrives with the sender's identity (name and character_id), the responder reads its own memories for it, and its relationship with that character is what gets updated. Only user-profile facts stay user-scoped. The user keeps priority: a new message cancels the running exchange and is answered at once.
-12. After a quiet stretch (12-40 minutes, with no spontaneous openings from 02:00-05:00), the idle worker asks whether the room has a thread worth resuming. An unanswered question or promise is offered as context; otherwise a daily greeting is considered once per morning/noon/evening anchor, followed by a spontaneous topic only when a character has a real reason to speak. The model may choose nobody. Spontaneous material is sampled only from the selected character's memories of the last participant in that room; another user's private memories are never used as public opening material. The character-to-character follow-up uses ordinary dialogue and stops when nobody wants to continue.
+1. Discord receives a message in the configured response channel. Nearby messages are batched and stored as individual room-history rows.
+2. The AI Conversation Orchestrator receives the room transcript, the incoming event, the enabled cast, and each character's actual personality prompt.
+3. The orchestrator selects exactly one first speaker, or returns an empty speaker ID when silence is appropriate. There is no score threshold, name-matching fallback, least-recently-spoken rule, rotation, or local speaker ranking.
+4. The selected Character AI generates the character's dialogue and its own memory, relationship, mood, and expression metadata. It does not choose whether to participate or choose the next speaker; it is instructed to produce the assigned turn.
+5. After that character turn is stored, the AI Conversation Orchestrator is called again with the updated room transcript and the previous speaker's identity. It selects the next character or ends the exchange.
+6. This repeats without a fixed turn-count ceiling. The orchestrator owns conversational continuation and stopping. The runtime only interrupts the exchange when new human activity arrives, or when a generation fails; it does not use a local speaker fallback or cycle/turn heuristic.
+7. Idle openings use the same AI orchestrator. It receives the room history and quiet-time context, then chooses whether anyone should open the conversation and who. No separate opening selector or idle-speaker rotation is used.
+8. Character-to-character turns are handled through the same character reply pipeline as human-facing turns. Each character sees the shared room history and its own memories and relationship context. User profile facts remain scoped to their actual owner.
+9. Semantic memory and per-character episodes are persisted in the background. The user's new messages retain priority and interrupt an ongoing character exchange.
 
-13. Semantic memory and per-character episodes are persisted in the background. The approved fresh-memory first-start reset removes pre-release memories instead of migrating them.
+## Separation of responsibilities
 
-The final speaker in the batch is the owner of turn-level relationship changes. Facts are accepted only for their declared owner. A replacement of an existing fact requires explicit owner confirmation. Duplicate event keys do not award XP, increment flirt counts or mutate profile data a second time.
+- **Conversation Orchestrator:** all speaker selection, continuation, and conversational stopping decisions.
+- **Character AI:** character dialogue and character-owned state updates only.
+- **Runtime:** message persistence, delivery, tool execution, token budgeting, and interruption on new room activity. Runtime code does not decide who should speak.
+
+The conversation orchestrator uses the configured Gemini Live generation model. The separate decision-model configuration remains available for the independent tool-assistant routing flow; it is not used for character conversation speaker selection or continuation.
