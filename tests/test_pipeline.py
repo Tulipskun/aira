@@ -261,7 +261,7 @@ class RoomWindowTests(unittest.IsolatedAsyncioTestCase):
             await pipeline.process_character_reply(message, character, input_saved=True)
         context = self.generate.await_args.args[1]
         self.assertIn("ห้องเงียบมา 24 นาที", context)
-        self.assertIn("คุณกำลังเป็นคนเริ่มบทสนทนาเอง", context)
+        self.assertIn("คุณกำลังเริ่มบทสนทนาเองตามธรรมชาติ", context)
         # An opener needs its own memories, unlike a character answering another character.
         embedded.assert_awaited()
         # The quiet room adds no fake user message to the transcript.
@@ -655,7 +655,7 @@ class AutonomousContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("เรื่องที่ค้างไว้จากการคุยครั้งก่อน", context)
         self.assertIn("คำถามเรื่องนัดวันพรุ่งนี้", context)
         self.assertIsNone(self.store.get_profile("0"))
-        self.assertEqual(self.store.get_character_relationship("isla", "0"), "")
+        self.assertEqual(self.store.get_character_relationship("isla", "0"), "ยังไม่เคยสร้างความสัมพันธ์")
         sampled.assert_not_called()
 
     async def test_a_handoff_receives_the_original_request_and_open_task_id(self):
