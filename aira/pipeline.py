@@ -139,6 +139,20 @@ ROW_OVERHEAD_TOKENS = 30  # speaker tag, Discord id and the "replying to" note
 REPLY_LENGTHS = ((0.55, 70, 160), (0.30, 160, 300), (0.15, 300, 460))
 # Thai runs without spaces between words, so a turn's opening is measured in characters.
 OPENING_CHARS = 14
+# How a turn is delivered, drawn fresh: the same good line said the same way every time is
+# what made the room read like a product. These are deliveries, not subjects.
+MANNERS = (
+    "เล่าจากสิ่งที่สัมผัสได้ก่อน (กลิ่น เสียง แสง สัมผัส) แล้วค่อยบอกความรู้สึก",
+    "พูดสั้นและตรง ประโยคเดียว ไม่ขยายความ",
+    "ถามกลับก่อน แล้วค่อยเล่าสิ่งที่ตัวเองเจอ",
+    "เปรียบเทียบกับสิ่งที่ทั้งห้องเคยเจอด้วยกัน",
+)
+
+
+def draw_manner(rng: random.Random | None = None) -> str:
+    """The delivery this turn uses, drawn so no two turns sound alike."""
+    generator = rng or random
+    return generator.choice(MANNERS)
 
 
 def reply_budget(rng: random.Random | None = None) -> int:
@@ -219,7 +233,7 @@ async def select_characters(message: dict, prepared_media=None, superseded=None)
     history = room_history(str(message["session_key"]))
     decision = await orchestrate_speaker(
         characters, history, mode="human_message", incoming=message,
-        superseded=superseded,
+        superseded=superseded, session_key=str(message.get("session_key") or ""),
     )
     if superseded is not None and superseded():
         return []
@@ -394,10 +408,15 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
     # How long this turn is, and how she has been starting them: both are facts about
     # this turn, not about the room, so they sit with her memory rather than the transcript.
     budget = reply_budget()
+    manner = draw_manner()
     avoid = tuple(store.recent_openings(character.id, session_key))
     context_lines.append(
         f"ความยาวของเทิร์นนี้: ไม่เกิน {budget} ตัวอักษร ตอบสั้นเท่าที่เรื่องจะไปต่อได้ "
         "ไม่ต้องสรุป ไม่ต้องขอบคุณปิดท้ายทุกครั้ง")
+    context_lines.append(f"วิธีเล่าเทิร์นนี้: {manner}")
+    context_lines.append(
+        "ถ้าเทิร์นก่อนหน้าของคุณคือการชมหรือเห็นด้วยล้วน ๆ เทิร์นนี้ต้องเพิ่มของใหม่ "
+        "(แย้ง ถาม หรือเล่าสิ่งที่ยังไม่มีใครพูด) ไม่ใช่ชมต่อด้วยถ้อยคำใหม่")
     if avoid:
         context_lines.append(
             "ถ้อยคำเหล่านี้คือสิ่งที่คุณเคยใช้ขึ้นต้นเทิร์นไปแล้ว ห้ามใช้ขึ้นต้นซ้ำ:\n"

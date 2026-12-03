@@ -237,6 +237,13 @@ class Store:
             "ORDER BY id", (session_key, day)).fetchall()
         return [dict(row) for row in rows]
 
+    def recent_topics(self, session_key: str, limit: int = 12) -> list[dict]:
+        """The scenes already staged, newest first: what the room has been talking about."""
+        rows = self.db.execute(
+            "SELECT topic, speaker_id, created_at FROM scenes WHERE session_key=? "
+            "ORDER BY id DESC LIMIT ?", (session_key, int(limit))).fetchall()
+        return [dict(row) for row in rows]
+
     def save_message(self, role: str, text: str, timestamp: str, session_key: str,
                      user_id: str | None = None, user_name: str | None = None,
                      file_name: str | None = None, summary: str | None = None,

@@ -3,9 +3,12 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Iterable
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from . import gemini
 from .characters import load_character_prompt
+from .config import config
 from .store import store
 
 log = logging.getLogger("aira.orchestrator")
@@ -61,7 +64,9 @@ SCENE_INSTRUCTION = """คุณคือนักเขียนบทของ
 ห้องนี้ดำเนินชีวิตต่อเนื่อง ไม่ใช่เริ่มวันใหม่ทุกครั้งที่เงียบ
 - ถ้าวันนี้มีฉากมาแล้วในรายการ scenes_today ให้เล่นต่อจากชีวิตของห้องวันนี้
   ห้ามทักทายซ้ำ ห้ามเริ่มบทสนทนาด้วยการทักทายถ้าวันนี้ทักไปแล้ว
-- ห้ามใช้หัวข้อเดิมหรือหัวข้อที่ใกล้เคียงกับ scenes_today และประวัติห้อง
+- recent_topics บอกว่าห้องเคยเล่นเรื่องอะไรไปแล้วและนานแค่ไหน: ยิ่ง hours_ago น้อยยิ่งซ้ำง่าย
+  ให้น้ำหนักความใหม่เอง — เรื่องที่เพิ่งเล่นเมื่อไม่กี่ชั่วโมงควรห่างออกไปมากกว่าเรื่องของเมื่อวาน
+  ไม่มีรายการต้องห้ามตายตัว ให้ตัดสินจากน้ำหนักนั้น
 - เรื่องที่เคยจบแล้ว (เช่น ชงชาให้กันแล้ว) ให้ถือว่าจบแล้ว ไม่ต้องรื้อกลับมา
 
 หน้าที่ของคุณคือแต่งโครงเรื่องของฉากนี้ ไม่ใช่เขียนบทพูด:
@@ -75,6 +80,35 @@ SCENE_INSTRUCTION = """คุณคือนักเขียนบทของ
 ต้องแต่งฉากให้เล่นได้เสมอ: speaker_id ต้องเป็นหนึ่งในตัวละครในรายชื่อ ห้ามเว้นว่าง
 
 ตอบ JSON ตาม schema เท่านั้น"""
+
+
+def _today() -> str:
+    return datetime.now(ZoneInfo(config.timezone)).date().isoformat()
+
+
+def _topic_recency(scenes: list[dict] | None) -> list[dict]:
+    """Each topic the room has staged, with its age in hours, newest first.
+
+    The age is the whole point: a topic used an hour ago is stale in a way one from yesterday is
+    not, and the playwright can weigh that itself instead of being given a list of forbidden words.
+    """
+    now = datetime.now(timezone.utc)
+    state = []
+    for scene in scenes or []:
+        topic = " ".join(str(scene.get("topic") or "").split())
+        if not topic:
+            continue
+        hours = None
+        try:
+            moment = datetime.fromisoformat(str(scene.get("created_at") or "").replace("Z", "+00:00"))
+            if moment.tzinfo is None:
+                moment = moment.replace(tzinfo=timezone.utc)
+            hours = round((now - moment).total_seconds() / 3600, 1)
+        except ValueError:
+            pass
+        state.append({"topic": topic[:160], "speaker_id": str(scene.get("speaker_id") or ""),
+                      "hours_ago": hours})
+    return state
 
 
 def _scene_state(characters: Iterable, history: list[dict], by_id: dict, quiet_minutes: float,
@@ -172,6 +206,8 @@ async def orchestrate_speaker(
     incoming: dict | None = None,
     previous_speaker_id: str = "",
     superseded=None,
+    session_key: str = "",
+    scenes_today: list[dict] | None = None,
 ) -> dict:
     """AI owns every conversational speaker decision; local code only validates the cast ID."""
     cast = list(characters)
@@ -202,6 +238,9 @@ async def orchestrate_speaker(
             "reply_to_message_id": str((incoming or {}).get("reply_to_message_id") or ""),
             "speakers": list((incoming or {}).get("speakers") or []),
         } if incoming else None,
+        "recent_topics": _topic_recency(
+            scenes_today if scenes_today is not None
+            else store.scenes_today(session_key, _today()) if session_key else None),
         "characters": roster,
         "transcript": _transcript(history, by_id),
     }

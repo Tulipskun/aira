@@ -740,6 +740,7 @@ class AiraBot(commands.Bot):
                               "is_bot": True},
                     previous_speaker_id=previous_character.id,
                     superseded=should_stop,
+                    session_key=session_key,
                 )
             except Exception:
                 log.exception("AI conversation orchestration failed: previous=%s",
