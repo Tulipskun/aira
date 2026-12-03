@@ -3,14 +3,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import time
-from datetime import datetime, timezone
 
 from .characters import (
     Character, character_session_key, find_mentioned_characters, load_characters,
     load_character_prompt, resolve_character_speakers,
 )
-from .config import ROOT, config
 from . import gemini
 from .gemini import (
     decide_addressed, decide_speakers, decide_speaker,

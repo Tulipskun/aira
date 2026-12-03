@@ -8,7 +8,6 @@ from urllib.parse import urlparse
 
 import aiohttp
 
-from .config import config
 
 log = logging.getLogger("aira.warmup")
 DNS_HOSTS = [

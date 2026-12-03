@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import time
 from datetime import datetime, timezone
 
 from .characters import (
@@ -12,7 +11,6 @@ from .characters import (
 from .config import config
 from . import gemini
 from .gemini import (
-    generate_character_reply,
     thai_timestamp,
     current_time_block, _image_catalog_prompt,
 )
