@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -13,8 +14,13 @@ from google.genai import types
 
 from . import gemini, permissions
 from .config import config
+from .token_budget import assistant_token_budget, estimate_tokens, usage_tpm_tokens
 
 log = logging.getLogger("aira.assistant")
+
+# A search is a Live turn of its own: it is read until the socket goes quiet, on a clock.
+SEARCH_QUIET_SECONDS = 20.0
+SEARCH_TIMEOUT_SECONDS = 90.0
 
 MAX_TOOL_RESULT_CHARS = 3000
 READ_LIMIT_CHARS = 8000

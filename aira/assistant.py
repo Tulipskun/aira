@@ -27,8 +27,6 @@ log = logging.getLogger("aira.assistant")
 QUIET_SECONDS = 15
 # How often a running turn looks for a message that arrived while it was working.
 INPUT_CHECK_SECONDS = 3.0
-SEARCH_QUIET_SECONDS = 20.0
-SEARCH_TIMEOUT_SECONDS = 90.0
 # Every send is bounded too: a wedged socket used to hold the turn (and the room's queue)
 # for as long as the connection lived.
 SEND_TIMEOUT_SECONDS = 20.0
@@ -63,6 +61,8 @@ from .assistant_tools import (
     WORKSPACE_NAME,
     CURL_OUTPUT_CHARS,
     CURL_TIMEOUT_SECONDS,
+    SEARCH_QUIET_SECONDS,
+    SEARCH_TIMEOUT_SECONDS,
     DECLARATIONS,
     IGNORED_WORKSPACE_DIRS,
     LIST_LIMIT_FILES,
