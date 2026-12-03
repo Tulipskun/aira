@@ -139,7 +139,6 @@ ROW_OVERHEAD_TOKENS = 30  # speaker tag, Discord id and the "replying to" note
 REPLY_LENGTHS = ((0.55, 70, 160), (0.30, 160, 300), (0.15, 300, 460))
 # Thai runs without spaces between words, so a turn's opening is measured in characters.
 OPENING_CHARS = 14
-SENTENCE_END = ("?", "!", "\u2026", "\u0e46", ")", ".")
 
 
 def reply_budget(rng: random.Random | None = None) -> int:
@@ -155,35 +154,8 @@ def reply_budget(rng: random.Random | None = None) -> int:
 
 
 def opening_of(text: str, chars: int = OPENING_CHARS) -> str:
-    """The first characters of a turn, which is what a room notices repeating."""
+    """The first characters of a turn, kept so the next turn is told not to start that way."""
     return " ".join(str(text or "").split())[:chars]
-
-
-def fit_reply(text: str, budget: int, avoid: tuple[str, ...] = ()) -> str:
-    """Keep a turn inside its breath, and stop it from starting the same way again.
-
-    A repeated opening sentence is dropped when there is a sentence after it: the character
-    still says the thing, just not with the words the room has already heard from her.
-    """
-    body = " ".join(str(text or "").split())
-    if not body:
-        return ""
-    avoid_keys = {opening_of(item).casefold() for item in avoid if str(item).strip()}
-    if avoid_keys and opening_of(body).casefold() in avoid_keys:
-        head, _, rest = body.partition(". ")
-        if rest.strip():
-            body = rest.strip()
-    if len(body) <= budget:
-        return body
-    cut = body[:budget]
-    space = cut.rfind(" ")
-    if space > budget // 2:
-        cut = cut[:space]
-    for mark in SENTENCE_END:
-        stop = cut.rfind(mark)
-        if stop > budget // 2:
-            return cut[:stop + 1].strip()
-    return cut.strip() + "…"
 
 
 def message_cost(row: dict) -> int:
@@ -428,7 +400,7 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
         "ไม่ต้องสรุป ไม่ต้องขอบคุณปิดท้ายทุกครั้ง")
     if avoid:
         context_lines.append(
-            "อย่าขึ้นต้นด้วยถ้อยคำเดิมกับที่คุณเคยใช้ (ห้องจะจับได้ว่าซ้ำ):\n"
+            "ถ้อยคำเหล่านี้คือสิ่งที่คุณเคยใช้ขึ้นต้นเทิร์นไปแล้ว ห้ามใช้ขึ้นต้นซ้ำ:\n"
             + "\n".join(f"- {item}" for item in avoid[:4]))
 
     raw_prompt = "\n".join([
@@ -511,7 +483,7 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
     if result is None:
         log.error("Character answer was not readable; nothing is sent: character=%s", character.id)
         raise ValueError("Gemini returned an unreadable character answer; raw output was not sent")
-    text = fit_reply(result["reply"], budget, avoid)
+    text = result["reply"]
     timestamp = str(message.get("timestamp") or utc_now())
     reply_timestamp = utc_now()
     message_row_id = None
