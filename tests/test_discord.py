@@ -510,7 +510,7 @@ class TypingAnimationTests(unittest.IsolatedAsyncioTestCase):
         frames = [call.kwargs["embed"].description
                   for call in webhook.edit_message.await_args_list]
         self.assertTrue(all(frame.startswith("💬 กำลังพิมพ์") for frame in frames))
-        self.assertIn(discord_app.CharacterTurn.TYPING_FRAMES[3], frames)
+        self.assertIn(discord_app.CharacterTurn.TYPING_FRAMES[-1], frames)
         await turn.finish("ตอบแล้ว")
         frames_after_finish = webhook.edit_message.await_count
         await asyncio.sleep(0.05)

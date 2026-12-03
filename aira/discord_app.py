@@ -220,7 +220,7 @@ class CharacterTurn:
 
     LIMIT = 12
     # The notice moves while the character writes, so the room can see the turn is alive.
-    TYPING_FRAMES = ("💬 กำลังพิมพ์…", "💬 กำลังพิมพ์..", "💬 กำลังพิมพ์.", "💬 กำลังพิมพ์")
+    TYPING_FRAMES = ("💬 กำลังพิมพ์.", "💬 กำลังพิมพ์..", "💬 กำลังพิมพ์...")
     TYPING_SECONDS = 1.2
     TYPING = TYPING_FRAMES[0]
 
