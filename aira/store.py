@@ -143,6 +143,16 @@ class Store:
             text TEXT NOT NULL,
             created_at TEXT NOT NULL
         )""")
+        # What the playwright has already staged, so the next scene is not the same scene.
+        self.db.execute("""CREATE TABLE IF NOT EXISTS scenes(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_key TEXT NOT NULL,
+            day TEXT NOT NULL,
+            topic TEXT NOT NULL,
+            speaker_id TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        )""")
+        self.db.execute("CREATE INDEX IF NOT EXISTS idx_scenes_session_day ON scenes(session_key, day)")
         self.db.execute("""CREATE TABLE IF NOT EXISTS messages(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             role TEXT NOT NULL CHECK(role IN ('user','model')),
