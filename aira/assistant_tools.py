@@ -22,6 +22,8 @@ log = logging.getLogger("aira.assistant")
 SEARCH_QUIET_SECONDS = 20.0
 SEARCH_TIMEOUT_SECONDS = 90.0
 
+# A secret never reaches the room: what it said is kept, the value itself is not.
+REDACTED = "[ตัดออก: ข้อมูลลับ]"
 MAX_TOOL_RESULT_CHARS = 3000
 READ_LIMIT_CHARS = 8000
 READ_LIMIT_LINES = 300
@@ -327,22 +329,6 @@ def _pack(path: str, name: str) -> dict:
     log.info("Packed %s files from %s into %s", count, source.name, destination.name)
     return {"file": str(destination.relative_to(active_root())), "files": count,
             "bytes": destination.stat().st_size}
-
-
-def _service_command_path(name: str) -> Path:
-    return SERVICE_DIR / f"{name}.cmd"
-
-
-def _service_pid(pid_file: Path) -> int | None:
-    try:
-        pid = int(pid_file.read_text("utf-8").strip())
-    except (OSError, ValueError):
-        return None
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return None
-    return pid
 
 
 def _tail(log_file: Path, limit: int = 1200) -> str:

@@ -529,17 +529,6 @@ PARTIAL_REPLY = re.compile(r'"reply"\s*:\s*"((?:[^"\\]|\\.)*)')
 
 
 
-NAMED_COLORS = {
-    "red": "ED4245", "blue": "3498DB", "green": "57F287", "yellow": "FEE75C",
-    "pink": "E91E63", "purple": "9B59B6", "orange": "E67E22", "white": "FFFFFF",
-    "black": "000000", "grey": "95A5A6", "gray": "95A5A6", "cyan": "1ABC9C",
-    "teal": "11806A", "gold": "F1C40F", "navy": "34495E",
-    "แดง": "ED4245", "ชมพู": "E91E63", "ม่วง": "9B59B6", "ฟ้า": "3498DB",
-    "น้ำเงิน": "34495E", "เขียว": "1F8B4C", "เหลือง": "F1C40F", "ส้ม": "E67E22",
-    "ขาว": "FFFFFF", "ดำ": "2C2F33", "เทา": "95A5A6", "คราม": "206694",
-}
-
-
 EMOTION_INSTRUCTION = (
     "อ่านข้อความของตัวละครนี้แล้วบอกอารมณ์ที่สื่อออกมา และเลือกภาพสีหน้าที่เข้าที่สุด\n"
     "ตอบ JSON เท่านั้น: {\"mood\": \"อารมณ์สั้น ๆ ภาษาไทย 1-3 คำ\", "
@@ -655,38 +644,6 @@ async def decide_open_thread(transcript: str, candidates: dict[str, str]) -> str
              chosen, len(criteria), int((time.monotonic() - started) * 1000),
              spent or "unreported", decision_token_budget.available_tokens())
     return chosen
-
-
-async def generate_material(avoid: list[str] | None = None,
-                            avoid_styles: list[str] | None = None) -> tuple[str, str]:
-    """One request that invents raw material in a style it has not used recently."""
-    prompt = "สร้างวัตถุดิบใหม่ 1 อย่าง"
-    if avoid_styles:
-        prompt += "\n\nห้ามใช้สไตล์เหล่านี้:\n" + "\n".join(
-            f"- {item}" for item in avoid_styles[:6])
-    if avoid:
-        prompt += "\n\nห้ามซ้ำกับวัตถุดิบเหล่านี้:\n" + "\n".join(
-            f"- {item}" for item in avoid[:8])
-    raw = await _create_live_response(
-        "gemini1", [{"type": "text", "text": prompt}], MATERIAL_INSTRUCTION,
-        response_schema=MATERIAL_SCHEMA, temperature=1.3)
-    try:
-        parsed = json.loads(raw)
-        style = " ".join(str(parsed.get("style") or "").split())[:40]
-        material = " ".join(str(parsed.get("material") or "").split())[:240]
-        if material:
-            return style or "ทั่วไป", material
-    except ValueError:
-        log.warning("Material came back unreadable; using the text as is")
-    return "ทั่วไป", " ".join(raw.split())[:240]
-
-
-async def generate_event(material: str) -> str:
-    """One separate request that turns fresh material into something to talk about."""
-    text = await _create_live_response(
-        "gemini1", [{"type": "text", "text": material or "(ไม่มีวัตถุดิบ)"}],
-        EVENT_INSTRUCTION, temperature=1.0)
-    return " ".join(text.split())[:200]
 
 
 def _salvage_character_reply(raw: str) -> dict | None:

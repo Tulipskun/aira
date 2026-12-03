@@ -106,6 +106,39 @@ class LiveInputTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ตอบแล้วค่ะ", reply)
 
 
+class RedactionTests(unittest.TestCase):
+    """A secret is never printed into the room, and the notice does not name it."""
+
+    def _patched(self):
+        from aira import assistant_tools
+        return patch.multiple(
+            assistant_tools.config,
+            discord_token="tok-abcdefghij",
+            owner_id="617201465437716493",
+            gemini1_keys=["AQ.Ab8RN6K7WeORuZt"],
+            gemini2_keys=[],
+            embedding_keys=[],
+        )
+
+    def test_a_key_a_token_and_the_owner_id_are_taken_out(self):
+        from aira import assistant_tools
+
+        with self._patched():
+            masked = assistant_tools._redact(
+                "token=tok-abcdefghij owner 617201465437716493 key AQ.Ab8RN6K7WeORuZt")
+        self.assertNotIn("tok-abcdefghij", masked)
+        self.assertNotIn("617201465437716493", masked)
+        self.assertNotIn("AQ.Ab8RN6K7WeORuZt", masked)
+        self.assertIn(assistant_tools.REDACTED, masked)
+
+    def test_a_short_value_is_left_alone_rather_than_eaten(self):
+        from aira import assistant_tools
+
+        with self._patched():
+            self.assertEqual(assistant_tools._redact("short and 617201465437716493"),
+                             "short and [ตัดออก: ข้อมูลลับ]")
+
+
 class WebSearchTests(unittest.IsolatedAsyncioTestCase):
     """The search is a Live turn of its own: it needs its budget and its clock."""
 

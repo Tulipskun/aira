@@ -82,8 +82,6 @@ from .assistant_tools import (
     _read_file,
     _redact,
     _safe_path,
-    _service_command_path,
-    _service_pid,
     _tail,
     _unpack,
     _web_search,

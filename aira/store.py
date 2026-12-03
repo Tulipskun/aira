@@ -628,23 +628,6 @@ class Store:
                 """INSERT OR REPLACE INTO idle_material(session_key,kind,ref,used_at)
                    VALUES(?,?,?,?)""", (session_key, kind, ref, utc_now()))
 
-    def recent_styles(self, session_key: str, limit: int = 6) -> list[str]:
-            rows = self.db.execute(
-                """SELECT ref FROM idle_material WHERE session_key=? AND kind='style'
-                   ORDER BY used_at DESC LIMIT ?""", (session_key, int(limit))).fetchall()
-            return [str(row["ref"]) for row in rows]
-
-    def recent_materials(self, session_key: str, limit: int = 8) -> list[str]:
-            rows = self.db.execute(
-                """SELECT ref FROM idle_material WHERE session_key=? AND kind='ai'
-                   ORDER BY used_at DESC LIMIT ?""", (session_key, int(limit))).fetchall()
-            return [str(row["ref"]) for row in rows]
-
-    def mark_material(self, session_key: str, kind: str, ref: str) -> None:
-            self.db.execute(
-                """INSERT OR REPLACE INTO idle_material(session_key,kind,ref,used_at)
-                   VALUES(?,?,?,?)""", (session_key, kind, ref, utc_now()))
-
     def unused_memory(self, character_session: str, session_key: str) -> tuple[str, str] | None:
             """A memory this character has never used as an opening, at random."""
             for _ in range(2):
@@ -669,11 +652,6 @@ class Store:
                    WHERE session_key=? AND role='user' AND length(trim(text)) > 12
                    ORDER BY RANDOM() LIMIT 1""", (session_key,)).fetchone()
             return str(row["text"]) if row else ""
-
-    def mark_material(self, session_key: str, kind: str, ref: str) -> None:
-            self.db.execute(
-                """INSERT OR REPLACE INTO idle_material(session_key,kind,ref,used_at)
-                   VALUES(?,?,?,?)""", (session_key, kind, ref, utc_now()))
 
     def save_autonomous_continuation(self, session_key: str, channel_id: str, payload: dict) -> None:
             # Keep the routing ID in both indexed form and payload so workers can
