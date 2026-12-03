@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import re
 from datetime import datetime, timezone
 
@@ -132,6 +133,57 @@ def _row_label(row: dict, names: dict[str, str]) -> str:
 
 
 ROW_OVERHEAD_TOKENS = 30  # speaker tag, Discord id and the "replying to" note
+
+# A room does not answer in paragraphs. Most turns are one breath, some are longer, and a
+# turn that always ends up the same size reads as a product rather than a person speaking.
+REPLY_LENGTHS = ((0.55, 70, 160), (0.30, 160, 300), (0.15, 300, 460))
+# Thai runs without spaces between words, so a turn's opening is measured in characters.
+OPENING_CHARS = 14
+SENTENCE_END = ("?", "!", "\u2026", "\u0e46", ")", ".")
+
+
+def reply_budget(rng: random.Random | None = None) -> int:
+    """How long this turn is allowed to be, drawn fresh every time."""
+    generator = rng or random
+    roll = generator.random()
+    edge = 0.0
+    for share, low, high in REPLY_LENGTHS:
+        edge += share
+        if roll < edge:
+            return generator.randint(low, high)
+    return REPLY_LENGTHS[-1][2]
+
+
+def opening_of(text: str, chars: int = OPENING_CHARS) -> str:
+    """The first characters of a turn, which is what a room notices repeating."""
+    return " ".join(str(text or "").split())[:chars]
+
+
+def fit_reply(text: str, budget: int, avoid: tuple[str, ...] = ()) -> str:
+    """Keep a turn inside its breath, and stop it from starting the same way again.
+
+    A repeated opening sentence is dropped when there is a sentence after it: the character
+    still says the thing, just not with the words the room has already heard from her.
+    """
+    body = " ".join(str(text or "").split())
+    if not body:
+        return ""
+    avoid_keys = {opening_of(item).casefold() for item in avoid if str(item).strip()}
+    if avoid_keys and opening_of(body).casefold() in avoid_keys:
+        head, _, rest = body.partition(". ")
+        if rest.strip():
+            body = rest.strip()
+    if len(body) <= budget:
+        return body
+    cut = body[:budget]
+    space = cut.rfind(" ")
+    if space > budget // 2:
+        cut = cut[:space]
+    for mark in SENTENCE_END:
+        stop = cut.rfind(mark)
+        if stop > budget // 2:
+            return cut[:stop + 1].strip()
+    return cut.strip() + "…"
 
 
 def message_cost(row: dict) -> int:
@@ -367,6 +419,18 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
         log.info("Idle opening event: character=%s event=%s", character.id, event[:90])
         context_lines.append(f"เหตุการณ์ที่เพิ่งเกิดขึ้นในห้อง: {event}")
 
+    # How long this turn is, and how she has been starting them: both are facts about
+    # this turn, not about the room, so they sit with her memory rather than the transcript.
+    budget = reply_budget()
+    avoid = tuple(store.recent_openings(character.id, session_key))
+    context_lines.append(
+        f"ความยาวของเทิร์นนี้: ไม่เกิน {budget} ตัวอักษร ตอบสั้นเท่าที่เรื่องจะไปต่อได้ "
+        "ไม่ต้องสรุป ไม่ต้องขอบคุณปิดท้ายทุกครั้ง")
+    if avoid:
+        context_lines.append(
+            "อย่าขึ้นต้นด้วยถ้อยคำเดิมกับที่คุณเคยใช้ (ห้องจะจับได้ว่าซ้ำ):\n"
+            + "\n".join(f"- {item}" for item in avoid[:4]))
+
     raw_prompt = "\n".join([
         load_character_prompt(character),
         "คุณเป็นสมาชิกของกลุ่มแชทนี้ ไม่ใช่ผู้ช่วย",
@@ -447,11 +511,12 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
     if result is None:
         log.error("Character answer was not readable; nothing is sent: character=%s", character.id)
         raise ValueError("Gemini returned an unreadable character answer; raw output was not sent")
-    text = result["reply"]
+    text = fit_reply(result["reply"], budget, avoid)
     timestamp = str(message.get("timestamp") or utc_now())
     reply_timestamp = utc_now()
     message_row_id = None
     if text:
+        store.remember_opening(character.id, session_key, opening_of(text))
         message_row_id = store.save_message(
             "model", text, reply_timestamp, base_session, None, character.name, None,
             result.get("summary") or None, character.id, reply_to_message_id=trigger_message_id,

@@ -1,5 +1,6 @@
 import asyncio
 import tempfile
+import time
 import unittest
 from datetime import datetime
 from datetime import datetime, timezone
@@ -667,6 +668,7 @@ class CharacterExchangeTests(unittest.IsolatedAsyncioTestCase):
              patch.object(discord_app, "orchestrate_speaker",
                           new=AsyncMock(side_effect=decisions)) as orchestrate, \
              patch.object(discord_app, "CharacterTurn", FakeTurn), \
+             patch.object(discord_app, "BURST_TURNS", (7,)), \
              patch.object(discord_app, "process_character_reply",
                           new=AsyncMock(side_effect=generate)) as process, \
              patch.object(bot, "_deliver_turn", new=AsyncMock()) as deliver:
@@ -681,6 +683,37 @@ class CharacterExchangeTests(unittest.IsolatedAsyncioTestCase):
             [call.kwargs["previous_speaker_id"] for call in orchestrate.await_args_list],
             [item.id for item in cast],
         )
+        await bot.close()
+
+    async def test_a_burst_stops_when_its_drawn_length_is_spent(self):
+        """The cast talks among themselves for a moment, then the room waits for a person."""
+        bot = AiraBot()
+        channel = MagicMock(spec=discord.TextChannel)
+        isla = Character("isla", "Isla", ("Isla",), Path("isla.md"))
+        rem = Character("rem", "Rem", ("Rem",), Path("rem.md"))
+
+        class FakeTurn:
+            def __init__(self, *_args, **_kwargs): pass
+            async def start(self): pass
+            async def note(self, *_args, **_kwargs): pass
+            async def discard(self): pass
+
+        async def generate(*_args, **_kwargs):
+            return {"text": f"บทพูดที่ {time.monotonic_ns()}"}
+
+        with patch.object(discord_app, "load_characters", return_value=[isla, rem]), \
+             patch.object(discord_app, "_orchestrator_history", return_value=[]), \
+             patch.object(discord_app, "orchestrate_speaker",
+                          new=AsyncMock(return_value={"speaker": rem, "reason": "คุยต่อ"})), \
+             patch.object(discord_app, "CharacterTurn", FakeTurn), \
+             patch.object(discord_app, "BURST_TURNS", (2,)), \
+             patch.object(discord_app, "process_character_reply",
+                          new=AsyncMock(side_effect=generate)) as process, \
+             patch.object(bot, "_deliver_turn", new=AsyncMock()) as deliver:
+            await bot._continue_character_exchange(
+                channel, isla, {"text": "เริ่ม"}, "group:9", batch_id="m1")
+        self.assertEqual(process.await_count, 2)
+        self.assertEqual(deliver.await_count, 2)
         await bot.close()
 
     async def test_orchestrator_can_end_a_conversation_without_character_handoff_fields(self):

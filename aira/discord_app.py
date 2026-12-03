@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import mimetypes
+import random
 import time
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -39,6 +40,9 @@ IDLE_POLL_SECONDS = 20.0
 HISTORY_SCAN_LIMIT = 20_000
 # Two turns that share this much wording are the same turn said twice.
 EXCHANGE_REPEAT_RATIO = 0.45
+# A burst of characters talking to each other is a moment, not an evening: it is drawn
+# short, and the room goes back to waiting for a person.
+BURST_TURNS = (1, 2, 3)
 
 
 def _orchestrator_history(session_key: str) -> list[dict]:
@@ -716,8 +720,13 @@ class AiraBot(commands.Bot):
         # What the last turns actually said, used to notice an exchange that is only repeating itself.
         said: list[str] = [str(first_response.get("text") or "")]
         turn_number = 0
+        burst_limit = random.choice(BURST_TURNS)
 
         while True:
+            if turn_number >= burst_limit:
+                log.info("Burst finished: turns=%s limit=%s session=%s",
+                         turn_number, burst_limit, session_key)
+                break
             if should_stop is not None and should_stop():
                 log.info("Conversation interrupted by new room activity: session=%s",
                          session_key)

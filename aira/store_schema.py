@@ -121,6 +121,14 @@ def initialize_database(store: Any) -> None:
         created_at TEXT NOT NULL
     )""")
     db.execute("CREATE INDEX IF NOT EXISTS idx_scenes_session_day ON scenes(session_key, day)")
+    # The first words a character has been opening with, so a turn cannot start the same way twice.
+    db.execute("""CREATE TABLE IF NOT EXISTS openings(
+        character_id TEXT NOT NULL,
+        session_key TEXT NOT NULL,
+        opening TEXT NOT NULL,
+        used_at TEXT NOT NULL,
+        PRIMARY KEY(character_id, session_key, opening)
+    )""")
     db.execute("""CREATE TABLE IF NOT EXISTS messages(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         role TEXT NOT NULL CHECK(role IN ('user','model')),

@@ -209,6 +209,22 @@ class Store:
                ORDER BY used_at DESC, rowid DESC LIMIT ?""", (character_id, limit)).fetchall()
         return [row["image"] for row in rows]
 
+    def remember_opening(self, character_id: str, session_key: str, opening: str) -> None:
+        """Note how a turn began, so the next one is not the same sentence again."""
+        text = " ".join(str(opening or "").split())[:80]
+        if not text:
+            return
+        self.db.execute(
+            """INSERT OR REPLACE INTO openings(character_id,session_key,opening,used_at)
+               VALUES(?,?,?,?)""", (character_id, session_key, text, utc_now()))
+
+    def recent_openings(self, character_id: str, session_key: str, limit: int = 6) -> list[str]:
+        """The ways this character has recently started a turn."""
+        rows = self.db.execute(
+            """SELECT opening FROM openings WHERE character_id=? AND session_key=?
+               ORDER BY used_at DESC LIMIT ?""", (character_id, session_key, int(limit))).fetchall()
+        return [str(row["opening"]) for row in rows]
+
     def save_scene(self, session_key: str, day: str, topic: str, speaker_id: str) -> None:
         """Remember what the playwright staged, so the next scene is not the same scene."""
         self.db.execute(
