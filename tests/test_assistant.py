@@ -199,6 +199,14 @@ class ToolSetTests(unittest.IsolatedAsyncioTestCase):
         self.store.close()
         self.temp.cleanup()
 
+    def test_a_request_for_work_is_answered_with_work_not_just_a_line(self):
+        """A person asking for code must be served by the tools in that turn."""
+        self.assertIn("ต้องเรียก tool ลงมือทำในเทิร์นนี้ให้เสร็จก่อน", assistant.TOOL_INSTRUCTIONS)
+        config = assistant._live_config("persona")
+        self.assertIn("persona", config.system_instruction)
+        self.assertIn("ต้องเรียก tool ลงมือทำ", config.system_instruction)
+        self.assertEqual(len(config.tools[0].function_declarations), len(assistant.declarations()))
+
     def test_the_tool_list_exposes_workspace_tools_without_a_shell(self):
         names = [item.name for item in assistant.declarations()]
         self.assertEqual(names, ["read_file", "list_files", "write_file", "edit_file", "unpack", "pack",
