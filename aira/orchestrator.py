@@ -58,10 +58,16 @@ SCENE_SCHEMA = {
 SCENE_INSTRUCTION = """คุณคือนักเขียนบทของห้อง Discord ที่มีตัวละคร AI หลายคนและมนุษย์ที่แวะมาคุย
 ห้องเงียบมานาน และถึงเวลาที่ตัวละครจะเริ่มฉากใหม่กันเอง
 
+ห้องนี้ดำเนินชีวิตต่อเนื่อง ไม่ใช่เริ่มวันใหม่ทุกครั้งที่เงียบ
+- ถ้าวันนี้มีฉากมาแล้วในรายการ scenes_today ให้เล่นต่อจากชีวิตของห้องวันนี้
+  ห้ามทักทายซ้ำ ห้ามเริ่มบทสนทนาด้วยการทักทายถ้าวันนี้ทักไปแล้ว
+- ห้ามใช้หัวข้อเดิมหรือหัวข้อที่ใกล้เคียงกับ scenes_today และประวัติห้อง
+- เรื่องที่เคยจบแล้ว (เช่น ชงชาให้กันแล้ว) ให้ถือว่าจบแล้ว ไม่ต้องรื้อกลับมา
+
 หน้าที่ของคุณคือแต่งโครงเรื่องของฉากนี้ ไม่ใช่เขียนบทพูด:
 - เลือกเรื่องที่เข้ากับเวลาของวัน บุคลิก ความสัมพันธ์ และสิ่งที่ตัวละครรู้หรือจำได้
 - ให้ฉากมีเหตุผลให้ตัวละครได้คุยกันจริง เช่น ความเห็นต่าง การชวนทำอะไร การเล่าเรื่องที่เพิ่งเจอ
-- ห้ามใช้เรื่องที่เพิ่งคุยกันไปแล้วหรือเรื่องที่ซ้ำกับประวัติห้อง
+- ต้องเป็นเรื่องที่เดินต่อได้จริง ไม่ใช่การชื่นชมกันไปมา
 - beats คือลำดับเหตุการณ์สั้น ๆ ว่าใครเสนอหรือทำอะไรก่อนหลัง 2-4 ข้อ
 - ไม่ต้องกำหนดว่าตัวละครจะพูดคำไหน: นั่นเป็นงานของตัวละคร
 - ห้ามเขียนบทสนทนา ห้ามยกคำพูดของมนุษย์หรือตัวละครขึ้นมาใหม่
@@ -72,10 +78,15 @@ SCENE_INSTRUCTION = """คุณคือนักเขียนบทของ
 
 
 def _scene_state(characters: Iterable, history: list[dict], by_id: dict, quiet_minutes: float,
-                 part_of_day: str) -> dict:
+                 part_of_day: str, scenes_today: list[dict] | None = None) -> dict:
     return {
         "quiet_minutes": round(float(quiet_minutes), 1),
         "part_of_day": part_of_day,
+        "scenes_today": [
+            {"topic": str(scene.get("topic") or ""),
+             "speaker_id": str(scene.get("speaker_id") or "")}
+            for scene in (scenes_today or [])
+        ],
         "characters": [
             {
                 "id": str(item.id),
@@ -91,13 +102,14 @@ def _scene_state(characters: Iterable, history: list[dict], by_id: dict, quiet_m
 
 
 async def orchestrate_scene(characters: Iterable, history: list[dict], *, quiet_minutes: float,
-                            part_of_day: str, superseded=None) -> dict:
+                            part_of_day: str, scenes_today: list[dict] | None = None,
+                            superseded=None) -> dict:
     """The playwright's part: invent the scene, never the lines."""
     cast = list(characters)
     by_id = {str(item.id): item for item in cast}
     if not cast:
         raise RuntimeError("There is no character to play a scene")
-    state = _scene_state(cast, history, by_id, quiet_minutes, part_of_day)
+    state = _scene_state(cast, history, by_id, quiet_minutes, part_of_day, scenes_today)
     schema = {
         **SCENE_SCHEMA,
         "properties": {

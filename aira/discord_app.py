@@ -20,6 +20,7 @@ from . import gemini
 from .characters import character_session_key, load_characters, save_character
 from .config import ROOT, config, load_settings, save_settings
 from .media import prepare_attachments
+from .memory import overlap_ratio
 from .liveness import Liveness
 from .idle import idle_target_minutes, part_of_day, quiet_hours, should_start
 from .pipeline import (
@@ -37,6 +38,8 @@ MAX_CHAIN_WAIT_SECONDS = 120.0
 IDLE_POLL_SECONDS = 20.0
 # The whole channel is read back; this only stops a runaway channel from paging for ever.
 HISTORY_SCAN_LIMIT = 20_000
+# Two turns that share this much wording are the same turn said twice.
+EXCHANGE_REPEAT_RATIO = 0.45
 
 
 def _orchestrator_history(session_key: str) -> list[dict]:
@@ -216,7 +219,10 @@ class CharacterTurn:
     """
 
     LIMIT = 12
-    TYPING = "💬 กำลังพิมพ์…"
+    # The notice moves while the character writes, so the room can see the turn is alive.
+    TYPING_FRAMES = ("💬 กำลังพิมพ์…", "💬 กำลังพิมพ์..", "💬 กำลังพิมพ์.", "💬 กำลังพิมพ์")
+    TYPING_SECONDS = 1.2
+    TYPING = TYPING_FRAMES[0]
 
     def __init__(self, channel, character, webhook_factory, fallback_text: str = "กำลังทำงาน"):
         self.channel = channel
@@ -226,6 +232,7 @@ class CharacterTurn:
         self.message = None
         self.webhook = None
         self._lock = asyncio.Lock()
+        self._typing_task: asyncio.Task | None = None
         self.fallback_text = fallback_text
 
     async def start(self) -> None:
@@ -234,10 +241,36 @@ class CharacterTurn:
             if self.message is not None:
                 return
             await self._write(make_embed(self.TYPING, color=self.character.color))
+        self._typing_task = asyncio.create_task(self._animate_typing())
+
+    async def _animate_typing(self) -> None:
+        """Keep the notice moving while the answer is being written."""
+        frame = 0
+        try:
+            while True:
+                await asyncio.sleep(self.TYPING_SECONDS)
+                if self.message is None or self.lines:
+                    return
+                frame = (frame + 1) % len(self.TYPING_FRAMES)
+                async with self._lock:
+                    if self.message is None or self.lines:
+                        return
+                    await self._write(
+                        make_embed(self.TYPING_FRAMES[frame], color=self.character.color))
+        except asyncio.CancelledError:
+            return
+
+    def _stop_typing(self) -> None:
+        task, self._typing_task = self._typing_task, None
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
 
     async def note(self, character, call: str) -> None:
         if character.id != self.character.id:
             return
+        if not self.lines:
+            # The work log takes the notice's place, so the notice stops moving.
+            self._stop_typing()
         async with self._lock:
             self.lines.append(f"**{character.name}** ใช้ `{call}`")
             embed = make_embed("\n".join(self.lines[-self.LIMIT:]), title="🔧 กำลังทำงาน",
@@ -246,6 +279,7 @@ class CharacterTurn:
 
     async def finish(self, text: str, mood: str = "", color: int | None = None,
                      image: str = "", files: list[str] | None = None) -> discord.WebhookMessage:
+        self._stop_typing()
         embed = make_embed(text, color=color if color is not None else self.character.color)
         if mood:
             embed.set_footer(text=f"อารมณ์: {mood[:60]}")
@@ -263,6 +297,7 @@ class CharacterTurn:
 
     async def discard(self) -> None:
         """Nothing to say after all: take the placeholder back out of the room."""
+        self._stop_typing()
         if self.message is None:
             return
         try:
@@ -763,10 +798,12 @@ class AiraBot(commands.Bot):
         session_key = group_session_key(str(channel.id))
         now = datetime.now(ZoneInfo(config.timezone))
         part = part_of_day(now)
+        day = now.date().isoformat()
         try:
             plan = await orchestrate_scene(
                 everyone, room_history(session_key),
                 quiet_minutes=quiet_minutes, part_of_day=part,
+                scenes_today=store.scenes_today(session_key, day),
             )
         except Exception:
             log.exception("The playwright could not write a scene for the quiet room")
@@ -800,6 +837,7 @@ class AiraBot(commands.Bot):
                                         {"channel_id": str(channel.id),
                                          "user_id": "0", "user": "ห้องแชท"},
                                         "idle")
+        store.save_scene(session_key, day, scene["topic"], speaker.id)
         log.info("Opening scene spoken: character=%s message=%s topic=%s",
                  speaker.id, sent.id, scene["topic"][:80])
         self.last_turn_at = time.time()
@@ -813,6 +851,8 @@ class AiraBot(commands.Bot):
         characters = load_characters()
         previous_character = speaker
         previous_response = first_response
+        # What the last turns actually said, used to notice an exchange that is only repeating itself.
+        said: list[str] = [str(first_response.get("text") or "")]
         turn_number = 0
 
         while True:
@@ -878,8 +918,15 @@ class AiraBot(commands.Bot):
             turn_number += 1
             log.info("Orchestrated conversation turn: turn=%s from=%s to=%s chars=%s",
                      turn_number, previous_character.id, nxt.id, len(response["text"]))
+            said.append(str(response["text"]))
             previous_character = nxt
             previous_response = response
+            repeats = [line for line in said[-3:-1]
+                       if overlap_ratio(str(response["text"]), line) >= EXCHANGE_REPEAT_RATIO]
+            if len(repeats) == len(said[-3:-1]):
+                log.info("Conversation stopped: the last turns only repeated each other "
+                         "turn=%s character=%s", turn_number, nxt.id)
+                break
         return None
 
     async def _opening_exchange(self, channel, speaker, response: dict,

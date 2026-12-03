@@ -445,6 +445,18 @@ class Store:
                ORDER BY used_at DESC, rowid DESC LIMIT ?""", (character_id, limit)).fetchall()
         return [row["image"] for row in rows]
 
+    def save_scene(self, session_key: str, day: str, topic: str, speaker_id: str) -> None:
+        """Remember what the playwright staged, so the next scene is not the same scene."""
+        self.db.execute(
+            "INSERT INTO scenes(session_key, day, topic, speaker_id, created_at) VALUES(?,?,?,?,?)",
+            (session_key, day, topic, speaker_id, utc_now()))
+
+    def scenes_today(self, session_key: str, day: str) -> list[dict]:
+        rows = self.db.execute(
+            "SELECT topic, speaker_id, created_at FROM scenes WHERE session_key=? AND day=? "
+            "ORDER BY id", (session_key, day)).fetchall()
+        return [dict(row) for row in rows]
+
     def save_message(self, role: str, text: str, timestamp: str, session_key: str,
                      user_id: str | None = None, user_name: str | None = None,
                      file_name: str | None = None, summary: str | None = None,

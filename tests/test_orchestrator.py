@@ -78,6 +78,20 @@ class AiConversationOrchestratorTests(unittest.IsolatedAsyncioTestCase):
         # The playwright is told to write the structure, never the dialogue.
         self.assertIn("ไม่ใช่เขียนบทพูด", instruction)
 
+    async def test_the_playwright_is_told_what_today_has_already_staged(self):
+        with patch("aira.orchestrator.load_character_prompt", return_value="persona"), \
+             patch("aira.orchestrator.gemini.generate_json",
+                   new=AsyncMock(return_value={"speaker_id": "isla", "topic": "ชงชาให้กันอีกรอบ",
+                                               "tone": "อบอุ่น", "beats": ["ไอส์ลาชวนจิบชา"]})) as generate:
+            await orchestrate_scene(
+                self.cast, self.history, quiet_minutes=22, part_of_day="morning",
+                scenes_today=[{"topic": "อรุณสวัสดิ์ยามเช้า", "speaker_id": "gemini-chan"}])
+        prompt = generate.await_args.args[1]
+        self.assertIn("อรุณสวัส", prompt)
+        self.assertIn('"scenes_today"', prompt)
+        instruction = generate.await_args.args[2]
+        self.assertIn("ห้ามทักทายซ้ำ", instruction)
+
     async def test_a_scene_without_a_speaker_from_the_cast_is_an_error(self):
         with patch("aira.orchestrator.load_character_prompt", return_value="persona"), \
              patch("aira.orchestrator.gemini.generate_json",

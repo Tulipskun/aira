@@ -482,6 +482,90 @@ class HistoryRebuildTests(unittest.IsolatedAsyncioTestCase):
         await bot.close()
 
 
+class TypingAnimationTests(unittest.IsolatedAsyncioTestCase):
+    """The notice moves while the answer is being written."""
+
+    def _turn(self):
+        webhook = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=11)),
+                                  edit_message=AsyncMock(return_value=SimpleNamespace(id=11)),
+                                  delete_message=AsyncMock(), id=3)
+        character = Character("isla", "Isla", ("Isla",), Path("isla.md"), "UX/UI", 0xC7A8E8, True, True)
+
+        async def factory(_channel, _character):
+            return webhook
+
+        turn = discord_app.CharacterTurn(SimpleNamespace(id=1), character, factory)
+        return turn, webhook
+
+    async def test_the_notice_walks_through_its_frames(self):
+        turn, webhook = self._turn()
+        turn.TYPING_SECONDS = 0.01
+        await turn.start()
+        for _ in range(60):
+            if webhook.edit_message.await_count >= 3:
+                break
+            await asyncio.sleep(0.01)
+        self.assertEqual(webhook.send.await_args.kwargs["embed"].description,
+                         discord_app.CharacterTurn.TYPING_FRAMES[0])
+        frames = [call.kwargs["embed"].description
+                  for call in webhook.edit_message.await_args_list]
+        self.assertTrue(all(frame.startswith("💬 กำลังพิมพ์") for frame in frames))
+        self.assertIn(discord_app.CharacterTurn.TYPING_FRAMES[3], frames)
+        await turn.finish("ตอบแล้ว")
+        frames_after_finish = webhook.edit_message.await_count
+        await asyncio.sleep(0.05)
+        self.assertEqual(webhook.edit_message.await_count, frames_after_finish)
+
+    async def test_a_tool_call_stops_the_animation_and_the_log_takes_over(self):
+        turn, webhook = self._turn()
+        turn.TYPING_SECONDS = 0.01
+        await turn.start()
+        await turn.note(turn.character, "read_file")
+        await asyncio.sleep(0.05)
+        count = webhook.edit_message.await_count
+        await asyncio.sleep(0.05)
+        self.assertEqual(webhook.edit_message.await_count, count)
+        self.assertIn("read_file", webhook.edit_message.await_args.kwargs["embed"].description)
+        await turn.finish("ตอบแล้ว")
+
+
+class ExchangeRepeatTests(unittest.IsolatedAsyncioTestCase):
+    """An exchange that has nothing new to say stops instead of praising itself."""
+
+    async def test_the_exchange_stops_when_turns_repeat_each_other(self):
+        bot = AiraBot()
+        channel = MagicMock(spec=discord.TextChannel)
+        cast = [Character(value, value.title(), (value.title(),), Path(f"{value}.md"))
+                for value in ("isla", "rem", "origami")]
+        same = "ยินดีต้อนรับเสมอค่ะ ฉันจะตั้งใจชงชาให้อย่างดีที่สุด"
+
+        class FakeTurn:
+            def __init__(self, *_args, **_kwargs): pass
+            async def start(self): pass
+            async def note(self, *_args, **_kwargs): pass
+            async def discard(self): pass
+
+        async def generate(*_args, **_kwargs):
+            return {"text": same}
+
+        decisions = [{"speaker": cast[1], "reason": "คุยต่อ"},
+                     {"speaker": cast[2], "reason": "คุยต่อ"},
+                     {"speaker": cast[1], "reason": "คุยต่อ"},
+                     {"speaker": cast[2], "reason": "คุยต่อ"}]
+        with patch.object(discord_app, "load_characters", return_value=cast), \
+             patch.object(discord_app, "_orchestrator_history", return_value=[]), \
+             patch.object(discord_app, "orchestrate_speaker",
+                          new=AsyncMock(side_effect=decisions)) as orchestrate, \
+             patch.object(discord_app, "CharacterTurn", FakeTurn), \
+             patch.object(discord_app, "process_character_reply", new=AsyncMock(side_effect=generate)), \
+             patch.object(bot, "_deliver_turn", new=AsyncMock()) as deliver:
+            await bot._continue_character_exchange(
+                channel, cast[0], {"text": same}, "group:9")
+        self.assertLessEqual(deliver.await_count, 2)
+        self.assertLess(orchestrate.await_count, 4)
+        await bot.close()
+
+
 class OpeningSceneTests(unittest.IsolatedAsyncioTestCase):
     """A quiet room is restarted by a scene the playwright invents, not by a judge."""
 
@@ -512,6 +596,8 @@ class OpeningSceneTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(discord_app, "load_characters", return_value=[isla]), \
              patch.object(discord_app, "room_history", return_value=[]), \
+             patch.object(discord_app.store, "scenes_today", return_value=[]), \
+             patch.object(discord_app.store, "save_scene"), \
              patch.object(discord_app, "orchestrate_scene", new=AsyncMock(
                  return_value={"speaker": isla, "scene": scene})) as playwright, \
              patch.object(discord_app, "CharacterTurn", FakeTurn), \
@@ -570,8 +656,11 @@ class CharacterExchangeTests(unittest.IsolatedAsyncioTestCase):
             async def note(self, *_args, **_kwargs): pass
             async def discard(self): pass
 
+        lines = iter(["หนึ่ง", "สอง", "สาม", "สี่", "ห้า", "หก"])
+
         async def generate(*_args, **_kwargs):
-            return {"text": "บทพูดใหม่"}
+            # Each turn says something new: a repeated line would end the exchange by design.
+            return {"text": next(lines, "จบ")}
 
         with patch.object(discord_app, "load_characters", return_value=cast), \
              patch.object(discord_app, "_orchestrator_history", return_value=[]), \
