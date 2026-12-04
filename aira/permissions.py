@@ -13,6 +13,8 @@ WRITE = 2
 
 
 def level_of_tool(name: str, arguments: dict) -> int:
+    if name == "send_file":
+        return READ
     if name in {"write_file", "edit_file"}:
         return WRITE
     return READ

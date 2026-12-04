@@ -42,11 +42,13 @@ TOOL_INSTRUCTIONS = (
     "4. ค้นข้อมูลภายนอกด้วย web_search และ curl เมื่อจำเป็น\n"
     "5. ตอบจากผลที่ได้จริง ไม่เดา ไม่แต่งเลขบรรทัด ไม่กุผลลัพธ์\n"
     "6. รายงานเป็นภาษาไทย กระชับ: ทำอะไรไป ผลเป็นอย่างไร ใส่โค้ดใน ``` เมื่อจำเป็น\n"
+    "7. ถ้าคนในห้องขอไฟล์หรือผลงาน ให้สร้างเสร็จแล้วแนบด้วย send_file ในเทิร์นนั้น "
+    "การบอกว่าทำเสร็จโดยไม่แนบไฟล์คือการไม่ส่งงาน\n"
     "8. ถ้าทำไม่ได้หรือไม่พบข้อมูล ให้บอกตรง ๆ พร้อมสิ่งที่ลองแล้ว "
     "ถ้าคำสั่งถูกปฏิเสธหรือเครื่องมือไม่มี ให้หยุดแล้วรายงานสาเหตุ ไม่ต้องลองซ้ำหลายวิธี\n"
     "\n"
     "สภาพแวดล้อม:\n"
-    "- ทุก tool ไฟล์ (read_file, write_file, edit_file, unpack, pack) ทำงานใน workspace เดียวเท่านั้น\n"
+    "- ทุก tool ไฟล์ (read_file, write_file, edit_file, unpack, pack, send_file) ทำงานใน workspace เดียวเท่านั้น\n"
     "- ออกนอก workspace ไม่ได้ ไม่มี shell ไม่มี bash\n"
     "- เข้าถึงอินเทอร์เน็ตได้ผ่าน web_search และ curl เท่านั้น"
 )
@@ -115,12 +117,12 @@ def _live_config(persona: str) -> types.LiveConnectConfig:
 
 
 async def _tool_responses(call, session_key: str, character, channel=None,
-                          on_tool=None) -> list[types.FunctionResponse]:
+                          on_tool=None, on_file=None) -> list[types.FunctionResponse]:
     responses = []
     for item in call.function_calls:
         arguments = dict(getattr(item, "args", None) or {})
         result = await run_tool(str(item.name), arguments, session_key, character, channel,
-                                on_tool)
+                                on_tool, on_file)
         log.info("Assistant tool call: tool=%s args=%s result_chars=%s",
                  item.name, arguments, len(str(result)))
         responses.append(types.FunctionResponse(id=item.id, name=str(item.name), response=result))
@@ -129,7 +131,8 @@ async def _tool_responses(call, session_key: str, character, channel=None,
 
 async def respond(question: str, session_key: str, character, channel=None,
                   on_tool=None, next_input=None, system_instruction: str | None = None,
-                  extra_parts: list[dict] | None = None) -> str:
+                  extra_parts: list[dict] | None = None,
+                  files: list[str] | None = None) -> str:
     """One open Live session: she reads what she needs, then answers.
 
     The whole turn is on a clock. A socket that stops answering used to hold the room's
@@ -194,7 +197,8 @@ async def respond(question: str, session_key: str, character, channel=None,
                     # A tool may run for a minute. The turn must still notice what people say
                     # while it runs, otherwise the queue waits for the slowest command.
                     work = asyncio.create_task(
-                        _tool_responses(call, session_key, character, channel, on_tool))
+                        _tool_responses(call, session_key, character, channel, on_tool,
+                                        files.append if files is not None else None))
                     while not work.done():
                         await asyncio.wait({work}, timeout=INPUT_CHECK_SECONDS)
                         fresh = next_input() if next_input is not None else ""

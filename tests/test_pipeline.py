@@ -108,11 +108,14 @@ class FakeResponder:
         }
         self.await_args = None
         self.await_count = 0
+        self.files: list[str] = []
 
     async def __call__(self, question, *args, **kwargs):
         self.await_count += 1
         self.await_args = SimpleNamespace(
             args=(kwargs.get("system_instruction", ""), question), kwargs=kwargs)
+        if self.files:
+            kwargs["files"].extend(self.files)
         return json.dumps(self.return_value, ensure_ascii=False)
 
 
@@ -232,6 +235,21 @@ class RoomWindowTests(unittest.IsolatedAsyncioTestCase):
         memory_section = context.split("สิ่งที่คุณจำได้เองเกี่ยวกับเรื่องนี้", 1)[-1]
         self.assertNotIn("มีธุระอะไรกับหน่วย AST", memory_section)
         self.assertIn("คุณยูตะชอบชาเขียว", memory_section)
+
+    async def test_a_file_the_turn_attaches_travels_with_the_reply(self):
+        session = "group:files"
+        character = Character("isla", "Isla", ("Isla",), Path("isla.md"))
+        self.generate.files = ["report.html"]
+        message = {"user_id": "1", "user": "Yuuta", "text": "ช่วยสร้างไฟล์ให้หน่อย",
+                   "session_key": session, "timestamp": utc_now()}
+        with patch.object(pipeline, "load_characters", return_value=[character]), \
+             patch.object(pipeline, "load_character_prompt", return_value="prompt"), \
+             patch.object(pipeline, "embed", new=AsyncMock(return_value=[0.1])), \
+             patch.object(pipeline, "_frame_for", new=AsyncMock(return_value="")):
+            result = await pipeline.process_character_reply(message, character, input_saved=True)
+        # The path is relative to the project root, which is where the sender resolves it.
+        self.assertEqual(len(result["files"]), 1)
+        self.assertTrue(result["files"][0].endswith("workspace/report.html"))
 
     async def test_a_character_turn_treats_the_other_character_like_a_user(self):
         session = "group:duo"

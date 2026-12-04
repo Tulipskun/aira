@@ -4,9 +4,10 @@ import pathlib
 
 import aiohttp
 
-TOKEN = pathlib.Path("/root/aira/.aira/discord.token").read_text().strip()
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+TOKEN = (ROOT / ".aira" / "discord.token").read_text().strip()
 CHANNEL_ID = str(json.loads(
-    pathlib.Path("/root/aira/.aira/discord-config.json").read_text())["responseChannelId"])
+    (ROOT / ".aira" / "discord-config.json").read_text())["responseChannelId"])
 API = "https://discord.com/api/v10"
 BOT_HEADERS = {"Authorization": f"Bot {TOKEN}"}
 

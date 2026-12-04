@@ -93,6 +93,13 @@ DECLARATIONS = [
                                             "description": "ชื่อไฟล์ zip ปลายทางใน workspace"}},
                     "required": ["path", "name"]}),
     types.FunctionDeclaration(
+        name="send_file",
+        description="ส่งไฟล์ที่อยู่ใน workspace ให้คนในห้องเป็นไฟล์แนบจริง",
+        parameters={"type": "object",
+                    "properties": {"path": {"type": "string",
+                                            "description": "พาธไฟล์เทียบจากราก workspace"}},
+                    "required": ["path"]}),
+    types.FunctionDeclaration(
         name="web_search",
         description="ค้นข้อมูลบนเว็บผ่าน Google Search",
         parameters={"type": "object",
@@ -488,8 +495,24 @@ def declarations() -> list:
     return DECLARATIONS
 
 
+SEND_LIMIT_BYTES = 8 * 1024 * 1024
+
+
+def _send_file(path: str) -> dict:
+    """A finished file goes to the room as an attachment, never from outside the workspace."""
+    target = _safe_path(path)
+    if target is None or not target.is_file():
+        return {"error": "ไม่พบไฟล์ที่จะส่งใน workspace"}
+    size = target.stat().st_size
+    if size > SEND_LIMIT_BYTES:
+        return {"error": f"ไฟล์ใหญ่เกิน {SEND_LIMIT_BYTES // (1024 * 1024)} MB ส่งไม่ได้"}
+    if not size:
+        return {"error": "ไฟล์ว่าง ไม่มีอะไรให้ส่ง"}
+    return {"file": str(target.relative_to(active_root())), "bytes": size, "attached": True}
+
+
 async def run_tool(name: str, arguments: dict, session_key: str, character, channel=None,
-                   on_tool=None) -> dict:
+                   on_tool=None, on_file=None) -> dict:
     refusal = permissions.allowed(name, arguments)
     if refusal:
         return {"error": refusal}
@@ -510,6 +533,11 @@ async def run_tool(name: str, arguments: dict, session_key: str, character, chan
         return _unpack(arguments.get("path", ""), arguments.get("name", ""))
     if name == "pack":
         return _pack(arguments.get("path", ""), arguments.get("name", ""))
+    if name == "send_file":
+        result = _send_file(arguments.get("path", ""))
+        if on_file is not None and result.get("attached"):
+            on_file(str(result["file"]))
+        return result
     if name == "web_search":
         return await _web_search(arguments.get("query", ""))
     if name == "curl":

@@ -313,7 +313,7 @@ class ToolSetTests(unittest.IsolatedAsyncioTestCase):
     def test_the_tool_list_exposes_workspace_tools_without_a_shell(self):
         names = [item.name for item in assistant.declarations()]
         self.assertEqual(names, ["read_file", "list_files", "write_file", "edit_file", "unpack", "pack",
-                                 "web_search", "curl"])
+                                 "send_file", "web_search", "curl"])
 
 
     async def test_a_file_is_written_inside_the_workspace(self):
@@ -340,6 +340,27 @@ class ToolSetTests(unittest.IsolatedAsyncioTestCase):
             "read_file", {"path": "lines.py", "start_line": 2, "end_line": 3}, "group:1", writer())
         self.assertEqual(result["content"], "two\nthree\n")
         self.assertEqual((result["start_line"], result["end_line"], result["total_lines"]), (2, 3, 4))
+
+    async def test_send_file_hands_a_workspace_file_to_the_turn(self):
+        (self.workspace / "report.html").write_text("<h1>เสร็จแล้ว</h1>", "utf-8")
+        handed: list[str] = []
+        result = await assistant.run_tool("send_file", {"path": "report.html"}, "group:1",
+                                          writer(), on_file=handed.append)
+        self.assertTrue(result["attached"])
+        self.assertEqual(result["file"], "report.html")
+        self.assertEqual(handed, ["report.html"])
+
+    async def test_send_file_refuses_a_path_outside_the_workspace(self):
+        handed: list[str] = []
+        result = await assistant.run_tool("send_file", {"path": "../secret.txt"}, "group:1",
+                                          writer(), on_file=handed.append)
+        self.assertIn("error", result)
+        self.assertEqual(handed, [])
+
+    async def test_send_file_refuses_an_empty_file(self):
+        (self.workspace / "empty.txt").write_text("", "utf-8")
+        result = await assistant.run_tool("send_file", {"path": "empty.txt"}, "group:1", writer())
+        self.assertIn("error", result)
 
     async def test_list_files_discovers_project_files_but_skips_runtime_and_hidden_data(self):
         (self.workspace / "src").mkdir()

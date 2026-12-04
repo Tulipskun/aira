@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from .characters import (
     Character, character_session_key, load_characters, load_character_prompt,
 )
-from .config import config
+from .config import ROOT, config
 from . import gemini
 from .gemini import (
     thai_timestamp,
@@ -514,6 +514,7 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
         if memory_items else "\nคุณยังไม่มีอะไรที่จำได้เกี่ยวกับเรื่องนี้"
     )
     tools_used: list[str] = []
+    outgoing: list[str] = []
 
     async def note_tool(_user, call: str) -> None:
         tools_used.append(call.split("(", 1)[0])
@@ -524,6 +525,7 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
         "\n".join(context_lines), base_session, character, message.get("channel"),
         note_tool, next_input, system_instruction=raw_prompt,
         extra_parts=media.parts if not character_turn else [],
+        files=outgoing,
     )
     result = gemini.parse_character_reply(raw, character.id)
     if result is None:
@@ -566,6 +568,8 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
     return {
         "character": character, "text": text, "summary": result.get("summary", ""),
         "mood": result.get("mood", ""), "color": result.get("color"),
+        "files": [str((config.workspace_root / name).relative_to(ROOT))
+                  for name in outgoing],
         "image": await _frame_for(character, text, message.get("scene"),
                                   str(message.get("text") or "")),
         "rps": result.get("rps"),
