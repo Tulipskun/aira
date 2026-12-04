@@ -13,13 +13,15 @@
 set -euo pipefail
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-LOG="${AIRA_LOG:-/root/aira-live.log}"
+# The log lives beside the checkout, not in root's home: the bot runs as an unprivileged
+# container user here, and a hardcoded /root path made stop/start unable to even read it.
+LOG="${AIRA_LOG:-$APP_DIR/../aira-live.log}"
 BRANCH="${AIRA_BRANCH:-main}"
 HEALTH_URL="http://127.0.0.1:8091/health"
 PATTERN='^\.venv/bin/python( -u)? main\.py$'
 # Anything else that is still running main.py is a stray from an older start.
 STRAY='main\.py$'
-OFFSET_FILE="${AIRA_LOG:-/root/aira-live.log}.offset"
+OFFSET_FILE="$LOG.offset"
 DRAIN_SECONDS="${AIRA_DRAIN_SECONDS:-60}"
 # Optional: a file outside the repository that exports the keys for this process only.
 # Nothing is written there by this script; it only reads it when it exists.
@@ -159,7 +161,11 @@ status() {
   else
     echo "process    not running"
   fi
-  echo "log        $LOG ($(wc -l < "$LOG") lines)"
+  if [ -r "$LOG" ]; then
+    echo "log        $LOG ($(wc -l < "$LOG") lines)"
+  else
+    echo "log        $LOG (not created yet)"
+  fi
   echo "$(keycheck)"
   local payload
   payload="$(health)"
