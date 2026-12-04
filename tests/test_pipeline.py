@@ -320,7 +320,9 @@ class RoomWindowTests(unittest.IsolatedAsyncioTestCase):
         prompt, context = self.generate.await_args.args[:2]
         self.assertIn("ไม่มีคะแนน XP", prompt)
         self.assertIn("mood", prompt)
-        self.assertIn("select_image", prompt)
+        # The face is not picked while speaking; it is read off the finished words.
+        self.assertNotIn("select_image", prompt)
+        self.assertNotIn("ภาพสีหน้าที่คุณใช้ได้ตอนนี้", prompt)
         self.assertIn("current_time", context)
         self.assertIn("เวลาของข้อความต้นทาง", context)
         self.assertEqual(pipeline.search_memories_by_vector.call_args.args[1],
@@ -486,7 +488,7 @@ class EmotionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(emotion["color"], 0x9B7BE8)
         self.assertEqual(emotion["image"], "gemini-chan_02.png")
 
-    async def test_a_frame_outside_the_catalogue_becomes_the_least_used_one(self):
+    async def test_a_frame_outside_the_catalogue_is_not_used_at_all(self):
         from aira import gemini
 
         class FakeModels:
@@ -497,7 +499,8 @@ class EmotionTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(gemini, "_live_client", return_value=client), \
              patch.object(gemini, "_image_names", return_value=["x.png"]):
             emotion = await gemini.describe_emotion("ok", "isla")
-        self.assertEqual(emotion["image"], "x.png")
+        # A picture that is not in the catalogue is not a face she can make.
+        self.assertEqual(emotion["image"], "")
 
 
 class PermissionTests(unittest.TestCase):

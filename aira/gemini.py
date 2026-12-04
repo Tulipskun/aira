@@ -530,23 +530,30 @@ PARTIAL_REPLY = re.compile(r'"reply"\s*:\s*"((?:[^"\\]|\\.)*)')
 
 
 EMOTION_INSTRUCTION = (
-    "อ่านข้อความของตัวละครนี้แล้วบอกอารมณ์ที่สื่อออกมา และเลือกภาพสีหน้าที่เข้าที่สุด\n"
+    "อ่านบทพูดที่ตัวละครนี้พูดไปแล้ว ประกอบกับสถานการณ์ที่มันเกิดขึ้น แล้วเลือกภาพสีหน้า\n"
+    "ที่เข้าที่สุดกับ 'สิ่งที่บทพูดนี้กำลังตอบสนอง' ไม่ใช่อารมณ์ที่คำศัพท์บอกอย่างเดียว:\n"
+    "ถ้าคำพูดปลอบคนที่กำลังแย่ ภาพที่ยิ้มกว้างหรือถือไอศกรีมสนุก ๆ คือภาพที่ไม่ตรงสถานการณ์\n"
+    "คำอธิบายของแต่ละภาพบอกสิ่งที่เห็นในภาพ ซึ่งอาจเป็นท่าทางหรือของในมือ ไม่ใช่ชื่ออารมณ์ — "
+    "ให้อนุมานว่าภาพนั้นเข้ากับสิ่งที่บทพูดกำลังตอบสนองหรือเปล่า\n"
+    "เลือกจากรายการที่ให้เท่านั้น ถ้าไม่มีภาพไหนตรงกับสถานการณ์จริง ๆ ให้ตอบ none\n"
     "ตอบ JSON เท่านั้น: {\"mood\": \"อารมณ์สั้น ๆ ภาษาไทย 1-3 คำ\", "
     "\"color\": \"สี HEX 6 หลักที่เข้ากับอารมณ์\", \"image\": \"ชื่อไฟล์จากรายการ หรือ none\"}\n"
 )
 
 
 def _pick_image(value, character_id: str | None, exclude: tuple[str, ...]) -> str:
-    """The frame the model chose, or the one that has gone unused the longest."""
+    """The frame the model chose, or no frame at all.
+
+    Swapping in whichever frame had gone unused longest is what put a cheerful face on a sad
+    moment: the substitute was chosen for its age, not for what it shows.
+    """
     chosen = _normalize_image(str(value or ""), character_id)
-    if chosen and chosen not in exclude:
-        return chosen
-    fresh = [name for name in _image_names(character_id) if name not in exclude]
-    return fresh[0] if fresh else (chosen or "")
+    return chosen if chosen and chosen not in exclude else ""
 
 
 async def describe_emotion(text: str, character_id: str, model: str | None = None,
-                           exclude: tuple[str, ...] = ()) -> dict:
+                           exclude: tuple[str, ...] = (),
+                           scene: dict | None = None, replying_to: str = "") -> dict:
     """What a reply feels like, read off the reply itself.
 
     The Live model answers with speech, not with fields, so the emotion and the frame are
@@ -557,10 +564,21 @@ async def describe_emotion(text: str, character_id: str, model: str | None = Non
         return {"mood": "", "color": None, "image": ""}
     catalog = _image_catalog_prompt(character_id, exclude)
     client = _live_client("gemini1")
+    situation = []
+    scene = scene or {}
+    topic = " ".join(str(scene.get("topic") or "").split())
+    tone = " ".join(str(scene.get("tone") or "").split())
+    if topic:
+        situation.append("สถานการณ์ในห้องตอนนี้: " + topic[:200])
+    if tone:
+        situation.append("บรรยากาศของฉาก: " + tone[:100])
+    if replying_to:
+        situation.append("บทพูดนี้ตอบสนองต่อ:\n" + " ".join(replying_to.split())[:600])
     prompt = "\n".join([
         EMOTION_INSTRUCTION,
         "ภาพที่ใช้ได้:\n" + catalog,
-        "ข้อความ:\n" + spoken[:1500],
+        *situation,
+        "บทพูดของตัวละคร:\n" + spoken[:1500],
     ])
     try:
         response = await asyncio.wait_for(
@@ -658,11 +676,11 @@ def _salvage_character_reply(raw: str) -> dict | None:
         log.warning("Salvaged a prose character answer: chars=%s", len(spoken))
         return {"reply": spoken, "summary": "", "memory": "", "relationship": "",
                 "character_relationships": [], "mood": "",
-                "color": None, "select_image": "none"}
+                "color": None, "image": ""}
     log.warning("Salvaged a truncated character answer: chars=%s raw_chars=%s", len(reply), len(raw or ""))
     return {"reply": reply, "summary": "", "memory": "", "relationship": "",
             "character_relationships": [], "mood": "",
-            "color": None, "select_image": "none"}
+            "color": None, "image": ""}
 
 
 async def generate_character_reply(prompt: str, context: str,
@@ -678,10 +696,9 @@ async def generate_character_reply(prompt: str, context: str,
         }, "required": ["target_character_id", "relationship"]}},
         "mood": {"type": "string", "description": "อารมณ์ภาษาไทยสั้น ๆ 1-3 คำ"},
         "color": {"type": "string", "description": "สี HEX 6 หลักที่สื่ออารมณ์ เช่น #F1C40F"},
-        "select_image": {"type": "string", "description": "ชื่อไฟล์รูปแสดงสีหน้าจากรายการที่ให้ไว้ หรือ none"},
         "rps": {"type": "string", "enum": ["rock", "paper", "scissors"]},
     }, "required": ["reply", "summary", "memory", "relationship", "character_relationships",
-                   "mood", "color", "select_image"]}
+                   "mood", "color"]}
     parsed = await generate_json("gemini1", context, prompt, media_parts=media_parts,
                                  schema=schema, debug_context=debug_context,
                                  salvage=_salvage_character_reply, retry_guard=retry_guard)
@@ -734,8 +751,6 @@ def character_reply_fields(parsed: dict, character_id: str) -> dict:
             "relationships": relationships, "facts": facts, "nicknames": nicknames,
             "mood": str(parsed.get("mood") or "").strip()[:60],
             "color": normalize_color(parsed.get("color")),
-            "image": _normalize_image(
-                str(parsed.get("select_image") or parsed.get("image") or ""),
-                character_id,
-            ),
+            # The face is not asked for here: the speaker picks it after the words exist.
+            "image": "",
             "rps": rps if rps in {"rock", "paper", "scissors"} else None}

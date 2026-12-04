@@ -13,7 +13,7 @@ from .config import config
 from . import gemini
 from .gemini import (
     thai_timestamp,
-    current_time_block, _image_catalog_prompt,
+    current_time_block,
 )
 from .memory import (
     embed, ingest_memory_background, overlap_ratio, persist_episode_background,
@@ -467,11 +467,9 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
         _character_relationship_context(character.id),
         _address_context(character),
         "รูปแบบคำตอบ: JSON ก้อนเดียวเสมอ ประกอบด้วย reply (ข้อความที่คุณจะพูด), mood (อารมณ์สั้น ๆ ภาษาไทย 1-3 คำ), "
-        "color (สี HEX 6 หลักที่เข้าอารมณ์), select_image (ชื่อไฟล์ภาพสีหน้าจากรายการนี้ หรือ none), summary, memory, "
+        "color (สี HEX 6 หลักที่เข้าอารมณ์), summary, memory, "
         "relationship, character_relationships และ rps (เฉพาะเมื่อเล่นเป่ายิ้งฉุบ) — "
         "reply ต้องเป็นบทพูดที่เป็นธรรมชาติและไม่ว่าง",
-        "ภาพสีหน้าที่คุณใช้ได้ตอนนี้:\n"
-        + _image_catalog_prompt(character.id, tuple(store.recent_images(character.id))),
         "memory คือสิ่งที่คุณอยากจำเกี่ยวกับผู้ใช้คนนี้ และ summary คือสรุปสั้น ๆ ของเทิร์นนี้",
         "ถ้าผู้ใช้ยืนยันข้อเท็จจริงหรือบอกชื่อเรียกที่ยอมรับเอง เก็บใน add_facts และ add_nicknames (พร้อม owner_user_id) "
         "ได้ไม่เกิน 3 ข้อต่อเทิร์น ห้ามเดาหรือสันนิษฐาน",
@@ -568,29 +566,30 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
     return {
         "character": character, "text": text, "summary": result.get("summary", ""),
         "mood": result.get("mood", ""), "color": result.get("color"),
-        "image": _choose_frame(result.get("image", ""), character.id), "rps": result.get("rps"),
+        "image": await _frame_for(character, text, message.get("scene"),
+                                  str(message.get("text") or "")),
+        "rps": result.get("rps"),
         "timestamp": reply_timestamp, "character_turn": character_turn,
         "tools": tools_used,
         "session_key": base_session, "message_row_id": message_row_id,
     }
 
 
-def _choose_frame(value: str, character_id: str) -> str:
-    """The frame the model asked for, or the one that has gone unused the longest.
+async def _frame_for(character: Character, text: str, scene: dict | None,
+                     answered: str = "") -> str:
+    """The face is read off the finished words, in the situation they were said in.
 
-    The same face came back turn after turn because nothing told the model what it had already
-    shown, and nothing replaced a pick that repeated.
+    Picking while still speaking meant the picture answered the intention, not the moment — and
+    a frame already shown was silently swapped for whichever one had gone unused longest. Both
+    are gone: the reply exists first, and a frame that does not fit is simply not chosen.
     """
-    recent = tuple(store.recent_images(character_id))
-    chosen = gemini._normalize_image(value, character_id)
-    if chosen and chosen not in recent:
-        store.remember_image(character_id, chosen)
-        return chosen
-    fresh = [name for name in gemini._image_names(character_id) if name not in recent]
-    if fresh:
-        store.remember_image(character_id, fresh[0])
-        return fresh[0]
-    return chosen
+    emotion = await gemini.describe_emotion(
+        text, character.id, exclude=tuple(store.recent_images(character.id)),
+        scene=scene or {}, replying_to=answered)
+    image = emotion.get("image") or ""
+    if image:
+        store.remember_image(character.id, image)
+    return image
 
 
 def restate_history(history: list[dict], speakers: list[dict]) -> list[dict]:
