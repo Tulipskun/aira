@@ -8,6 +8,7 @@ openings, parallel turns.
 from __future__ import annotations
 
 import argparse
+import re
 import statistics as stats
 import sys
 from datetime import datetime, timedelta, timezone
@@ -58,6 +59,19 @@ def _names(rows: list[dict]) -> list[str]:
     return counts
 
 
+def _romaji(rows: list[dict]) -> list[str]:
+    """Latin spellings the room fell back on, which means it had no Thai form to reach for."""
+    body = " ".join(" ".join(row["text"].split()) for row in rows)
+    found = []
+    for char in load_characters():
+        said = [alias for alias in char.aliases
+                if alias.isascii() and len(alias) > 3 and re.search(
+                    rf"(?<![A-Za-z]){re.escape(alias)}(?![A-Za-z])", body)]
+        if said:
+            found.append(f"{char.id}: " + " · ".join(f"{alias} x{body.count(alias)}" for alias in said))
+    return found
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--channel", default="1575139598865014854")
@@ -97,6 +111,9 @@ def main() -> None:
             ((topic, topics.count(topic)) for topic in set(topics)), key=lambda pair: -pair[1])[:3]:
         if count > 1:
             print(f"  x{count} {topic[:70]}")
+    print("romaji")
+    for line in _romaji(rows) or ["  the room stayed in Thai"]:
+        print("  " + line)
     print("names")
     for line in _names(rows) or ["  no character names said"]:
         print("  " + line)

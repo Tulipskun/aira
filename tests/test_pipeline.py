@@ -6,7 +6,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from aira import pipeline
-from aira.characters import Character
+from aira.pipeline import _address_context
+from aira.characters import Character, load_characters
 from aira.store import Store, utc_now
 
 
@@ -619,3 +620,28 @@ class AutonomousContextTests(unittest.IsolatedAsyncioTestCase):
 
 
 
+
+
+class AddressFormsTest(unittest.TestCase):
+    """The room must be handed the spellings a character actually answers to."""
+
+    def test_every_character_carries_a_given_name(self) -> None:
+        for character in load_characters():
+            self.assertTrue(character.given_name, character.id)
+
+    def test_the_block_lists_every_other_character_and_the_ladder(self) -> None:
+        characters = load_characters()
+        speaker = next(item for item in characters if item.id == "isla")
+        block = _address_context(speaker)
+        for other in characters:
+            if other.id == speaker.id:
+                self.assertNotIn(other.given_name, block.split("การเรียกชื่อ")[0])
+                continue
+            self.assertIn(other.given_name, block)
+        self.assertIn("นามสกุล + ซัง", block)
+        self.assertIn("ฉายา", block)
+
+    def test_bocchi_is_reachable_by_all_three_forms(self) -> None:
+        bocchi = next(item for item in load_characters() if item.id == "bocchi")
+        self.assertEqual((bocchi.family_name, bocchi.given_name, bocchi.nickname),
+                         ("โกโต", "ฮิโตริ", "บจจิ"))
