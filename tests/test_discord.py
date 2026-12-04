@@ -563,6 +563,38 @@ class TypingAnimationTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.05)
         self.assertEqual(webhook.edit_message.await_count, frames_after_finish)
 
+    async def test_a_rate_limited_edit_is_retried_and_the_answer_lands(self):
+        turn, webhook = self._turn()
+        refused = discord.HTTPException(
+            SimpleNamespace(status=429, reason="Too Many Requests"), "rate limited")
+        refused.retry_after = 0
+        webhook.edit_message.side_effect = [refused, SimpleNamespace(id=11)]
+        await turn.start()
+        await turn.finish("ตอบแล้ว")
+        self.assertGreaterEqual(webhook.edit_message.await_count, 2)
+        self.assertEqual(webhook.edit_message.await_args.kwargs["embed"].description, "ตอบแล้ว")
+
+    async def test_a_placeholder_that_is_gone_is_replaced_by_a_new_message(self):
+        turn, webhook = self._turn()
+        gone = discord.HTTPException(
+            SimpleNamespace(status=404, reason="Unknown Message"), "no such message")
+        await turn.start()
+        webhook.edit_message.side_effect = gone
+        webhook.send.return_value = SimpleNamespace(id=12)
+        sent = await turn.finish("ตอบแล้ว")
+        # The words are not lost: they arrive as their own message and become the turn's.
+        self.assertEqual(webhook.send.await_args.kwargs["embed"].description, "ตอบแล้ว")
+        self.assertEqual(sent.id, 12)
+        self.assertEqual(turn.message.id, 12)
+
+    async def test_a_finished_turn_cannot_be_written_over_by_a_tool_log(self):
+        turn, webhook = self._turn()
+        await turn.start()
+        await turn.finish("ตอบแล้ว")
+        edits = webhook.edit_message.await_count
+        await turn.note(turn.character, "read_file")
+        self.assertEqual(webhook.edit_message.await_count, edits)
+
     async def test_a_tool_call_stops_the_animation_and_the_log_takes_over(self):
         turn, webhook = self._turn()
         turn.TYPING_SECONDS = 0.01

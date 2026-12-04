@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import mimetypes
@@ -210,6 +211,8 @@ class CharacterTurn:
     TYPING_FRAMES = ("💬 กำลังพิมพ์", "💬 กำลังพิมพ์.", "💬 กำลังพิมพ์..", "💬 กำลังพิมพ์...")
     TYPING_SECONDS = 1.2
     TYPING = TYPING_FRAMES[0]
+    # A refused edit is retried a few times before the turn gives up on that message.
+    RETRY_ATTEMPTS = 3
 
     def __init__(self, channel, character, webhook_factory, fallback_text: str = "กำลังทำงาน"):
         self.channel = channel
@@ -221,6 +224,9 @@ class CharacterTurn:
         self._lock = asyncio.Lock()
         self._typing_task: asyncio.Task | None = None
         self.fallback_text = fallback_text
+        # Once the answer is written the notice must never be written over: cancelling the
+        # animation is not enough, because a frame already in flight lands after the answer.
+        self._closed = False
 
     async def start(self) -> None:
         """Show that the character is writing, so a slow answer is not a silent room."""
@@ -236,28 +242,36 @@ class CharacterTurn:
         try:
             while True:
                 await asyncio.sleep(self.TYPING_SECONDS)
-                if self.message is None or self.lines:
+                if self._closed or self.message is None or self.lines:
                     return
                 frame = (frame + 1) % len(self.TYPING_FRAMES)
                 async with self._lock:
-                    if self.message is None or self.lines:
+                    if self._closed or self.message is None or self.lines:
                         return
-                    await self._write(
-                        make_embed(self.TYPING_FRAMES[frame], color=self.character.color))
+                    try:
+                        await self._write(
+                            make_embed(self.TYPING_FRAMES[frame], color=self.character.color))
+                    except (discord.HTTPException, aiohttp.ClientError, asyncio.TimeoutError):
+                        # A refused frame is cosmetic; the turn itself must keep going.
+                        log.warning("Typing frame could not be edited; backing off", exc_info=True)
+                        await asyncio.sleep(self.TYPING_SECONDS * 2)
         except asyncio.CancelledError:
             return
 
-    def _stop_typing(self) -> None:
+    async def _stop_typing(self) -> None:
+        """End the animation and wait for it, so no frame can land after the answer."""
         task, self._typing_task = self._typing_task, None
         if task is not None and task is not asyncio.current_task():
             task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
     async def note(self, character, call: str) -> None:
-        if character.id != self.character.id:
+        if character.id != self.character.id or self._closed:
             return
         if not self.lines:
             # The work log takes the notice's place, so the notice stops moving.
-            self._stop_typing()
+            await self._stop_typing()
         async with self._lock:
             self.lines.append(f"**{character.name}** ใช้ `{call}`")
             embed = make_embed("\n".join(self.lines[-self.LIMIT:]), title="🔧 กำลังทำงาน",
@@ -266,7 +280,8 @@ class CharacterTurn:
 
     async def finish(self, text: str, mood: str = "", color: int | None = None,
                      image: str = "", files: list[str] | None = None) -> discord.WebhookMessage:
-        self._stop_typing()
+        self._closed = True
+        await self._stop_typing()
         embed = make_embed(text, color=color if color is not None else self.character.color)
         if mood:
             embed.set_footer(text=f"อารมณ์: {mood[:60]}")
@@ -284,7 +299,8 @@ class CharacterTurn:
 
     async def discard(self) -> None:
         """Nothing to say after all: take the placeholder back out of the room."""
-        self._stop_typing()
+        self._closed = True
+        await self._stop_typing()
         if self.message is None:
             return
         try:
@@ -294,6 +310,34 @@ class CharacterTurn:
             log.debug("Could not remove the typing notice", exc_info=True)
         finally:
             self.message = None
+
+    async def _attempt(self, action, what: str):
+        """Run one Discord call, waiting out a rate limit instead of losing the message."""
+        for attempt in range(1, self.RETRY_ATTEMPTS + 1):
+            try:
+                return await action()
+            except discord.HTTPException as error:
+                if attempt == self.RETRY_ATTEMPTS or error.status < 500 and error.status != 429:
+                    raise
+                wait = float(getattr(error, "retry_after", 0) or min(2 ** attempt, 6))
+                log.warning("Discord %s failed (%s); retrying in %.1fs", what, error.status, wait)
+                await asyncio.sleep(wait)
+            except (aiohttp.ClientError, asyncio.TimeoutError):
+                if attempt == self.RETRY_ATTEMPTS:
+                    raise
+                await asyncio.sleep(min(2 ** attempt, 6))
+
+    async def _post(self, embed: discord.Embed,
+                    files: list[discord.File] | None = None) -> discord.WebhookMessage:
+        send_kwargs = {"username": self.character.name, "wait": True, "embed": embed}
+        if isinstance(self.channel, discord.Thread):
+            send_kwargs["thread"] = self.channel
+        if files:
+            send_kwargs["files"] = files
+        self.message = await self._attempt(lambda: self.webhook.send(**send_kwargs), "send")
+        if self.message is None:
+            raise RuntimeError(f"Discord did not return the sent message for {self.character.id}")
+        return self.message
 
     async def _write(self, embed: discord.Embed,
                      files: list[discord.File] | None = None) -> discord.WebhookMessage:
@@ -312,7 +356,17 @@ class CharacterTurn:
         edit_kwargs = {"embed": embed}
         if files:
             edit_kwargs["attachments"] = list(files)
-        self.message = await self.webhook.edit_message(int(self.message.id), **edit_kwargs)
+        try:
+            self.message = await self._attempt(
+                lambda: self.webhook.edit_message(int(self.message.id), **edit_kwargs), "edit")
+        except discord.HTTPException as error:
+            if error.status not in {403, 404}:
+                raise
+            # The placeholder is gone, so the words go into a new message rather than nowhere.
+            log.warning("Placeholder could not be edited (%s); posting the answer instead",
+                        error.status)
+            self.message = None
+            return await self._post(embed, files)
         return self.message
 
 
