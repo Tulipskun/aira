@@ -14,7 +14,8 @@
   "avatarFile": "gemini-chan_01.png",
   "address": {
     "family": "",
-    "given": "เจมินี่",
-    "nickname": "จีนี่"
+    "given": "เจมิไน",
+    "nickname": "",
+    "order": "family-first"
   }
 }
