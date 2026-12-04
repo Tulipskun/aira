@@ -914,7 +914,9 @@ class AiraBot(commands.Bot):
                     response = await process_character_reply(
                         incoming, character, prepared, input_saved=True,
                         superseded=superseded, on_tool=turn.note,
-                        next_input=lambda: self._fresh_input(incoming["channel_id"]))
+                        # The channel is already in hand; the batch dict is not guaranteed
+                        # to carry its id, and a KeyError here lost the whole turn.
+                        next_input=lambda: self._fresh_input(str(channel.id)))
                     if not response["text"]:
                         await turn.discard()
                         log.info("Character chose silence: message=%s character=%s", batch_id, character.id)
