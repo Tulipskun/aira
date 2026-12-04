@@ -8,5 +8,10 @@
   "color": "#C7A8E8",
   "promptFile": "prompts/isla.md",
   "enabled": true,
-  "avatarFile": "isla_01.jpg"
+  "avatarFile": "isla_01.jpg",
+  "address": {
+    "family": "",
+    "given": "ไอล่า",
+    "nickname": ""
+  }
 }

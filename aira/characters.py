@@ -22,6 +22,12 @@ class Character:
     avatar_url: str | None = None
     enabled: bool = True
     assistant: bool = False
+    # How this character may be addressed in Thai, by tier of closeness. Empty when the
+    # character has no such form; ``order`` keeps the Japanese family-name-first sentence.
+    family_name: str = ""
+    given_name: str = ""
+    nickname: str = ""
+    order: str = "family-first"
 
 
 CHAR_DIR = ROOT / "characters"
@@ -77,13 +83,24 @@ def _validate(value: object, filename: str) -> Character:
         color = int(raw, 16)
     if not isinstance(color, int) or not 0 <= color <= 0xFFFFFF:
         raise ValueError(f"Invalid color: {filename}")
+    address = value.get("address", {})
+    if not isinstance(address, dict):
+        raise ValueError(f"Invalid address: {filename}")
+    forms = {}
+    for key in ("family", "given", "nickname", "order"):
+        raw = address.get(key, "")
+        if not isinstance(raw, str):
+            raise ValueError(f"Invalid address {key}: {filename}")
+        forms[key] = raw.strip()
     avatar_file = value.get("avatarFile")
     if avatar_file is not None and (not isinstance(avatar_file, str)
                                     or Path(avatar_file).name != avatar_file):
         raise ValueError(f"Invalid avatarFile: {filename}")
     return Character(character_id, name.strip(), tuple([name.strip(), *aliases]), prompt_path,
                      role.strip(), color, avatar_url(character_id, avatar_file),
-                     value.get("enabled") is not False, value.get("assistant") is True)
+                     value.get("enabled") is not False, value.get("assistant") is True,
+                     forms["family"], forms["given"], forms["nickname"],
+                     forms["order"] or "family-first")
 
 
 def load_characters() -> list[Character]:

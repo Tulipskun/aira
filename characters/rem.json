@@ -7,5 +7,10 @@
   ],
   "promptFile": "prompts/rem.md",
   "enabled": true,
-  "avatarFile": "rem_02.jpg"
+  "avatarFile": "rem_02.jpg",
+  "address": {
+    "family": "",
+    "given": "เรม",
+    "nickname": ""
+  }
 }

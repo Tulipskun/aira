@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from aira.characters import load_characters  # noqa: E402
 from aira.config import config  # noqa: E402
 from aira.pipeline import opening_of  # noqa: E402
 from aira.store import group_session_key, store  # noqa: E402
@@ -38,6 +39,23 @@ def _overlap(left: str, right: str) -> float:
     marks = [ch for ch in ".,!?…" if ch in a]
     head = a.split(marks[0])[0] if marks else a
     return 1.0 if head and head in b else 0.0
+
+
+def _names(rows: list[dict]) -> list[str]:
+    """Every canonical Thai form the room may use, and how often each one was said."""
+    body = " ".join(" ".join(row["text"].split()) for row in rows)
+    counts = []
+    for char in load_characters():
+        forms = [char.family_name, char.given_name, char.nickname]
+        said = {form: body.count(form) for form in dict.fromkeys(forms) if form}
+        if said:
+            counts.append(f"{char.id}: " + " · ".join(f"{form} {count}" for form, count in said.items()))
+        romanised = [alias for alias in char.aliases
+                     if alias.isascii() and body.count(alias)]
+        if romanised:
+            counts.append(f"{char.id} (romaji): " + " · ".join(
+                f"{alias} {body.count(alias)}" for alias in romanised[:3]))
+    return counts
 
 
 def main() -> None:
@@ -79,6 +97,9 @@ def main() -> None:
             ((topic, topics.count(topic)) for topic in set(topics)), key=lambda pair: -pair[1])[:3]:
         if count > 1:
             print(f"  x{count} {topic[:70]}")
+    print("names")
+    for line in _names(rows) or ["  no character names said"]:
+        print("  " + line)
     store.close()
 
 

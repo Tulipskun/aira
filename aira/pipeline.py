@@ -71,11 +71,39 @@ def _history_before_message(history: list[dict], message: dict) -> tuple[list[di
     return kept, removed
 
 
+def _spoken_name(character) -> str:
+    """What the room calls this character when nothing more intimate applies."""
+    return character.given_name or character.name
+
+
+def _address_forms(character) -> str:
+    forms = [character.family_name and f"นามสกุล {character.family_name}",
+             f"ชื่อจริง {_spoken_name(character)}"]
+    if character.nickname:
+        forms.append(f"ฉายา {character.nickname}")
+    return " · ".join(form for form in forms if form)
+
+
+def _address_context(character) -> str:
+    """Who the others are, and how far up the honourific ladder each one currently sits."""
+    others = [item for item in load_characters() if item.id != character.id]
+    lines = [f"- {_spoken_name(item)}: {_address_forms(item)}" for item in others]
+    return "\n".join([
+        "ชื่อของทุกคนในห้อง สะกดตามนี้เท่านั้น ห้ามเขียนชื่อเพื่อนใหม่เอง:",
+        *lines,
+        "การเรียกชื่อคนอื่นใช้ธรรมเนียมญี่ปุ่น เลือกระดับจากความสัมพันธ์ที่คุณมีต่อคนนั้น:",
+        "  ยังไม่สนิท → นามสกุล + ซัง (คนที่ไม่มีนามสกุล ใช้ชื่อจริงของเขา)",
+        "  เริ่มสนิท → ชื่อจริง",
+        "  สนิทมาก → ฉายา ถ้ามี",
+        "ระดับความสนิทเป็นของคุณคนเดียว อย่าเปลี่ยนเพราะคนอื่นเรียกต่างจากคุณ",
+    ])
+
+
 def _character_relationship_context(character_id: str) -> str:
     characters = {item.id: item for item in load_characters()}
     relationships = store.get_character_pair_relationships(character_id)
     lines = [
-        f"- {characters[target].name}: {value}"
+        f"- {_spoken_name(characters[target])}: {value}"
         for target, value in relationships.items() if target in characters and value
     ]
     return "\n".join([
@@ -437,6 +465,7 @@ async def _character_reply(message: dict, character: Character, prepared_media=N
         "ความสัมพันธ์เชิงรักต้องโตจากความรู้สึกจริงและความยินยอมของทั้งสองฝ่าย ห้ามสรุปว่าเป็นคนรักหรือคู่ชีวิตจากการหยอกล้อครั้งเดียว",
         "ความสัมพันธ์กับผู้ใช้แต่ละคนและกับตัวละครอื่นเป็นคนละเรื่อง ห้ามนำมาปนกันหรือเหมารวม",
         _character_relationship_context(character.id),
+        _address_context(character),
         "รูปแบบคำตอบ: JSON ก้อนเดียวเสมอ ประกอบด้วย reply (ข้อความที่คุณจะพูด), mood (อารมณ์สั้น ๆ ภาษาไทย 1-3 คำ), "
         "color (สี HEX 6 หลักที่เข้าอารมณ์), select_image (ชื่อไฟล์ภาพสีหน้าจากรายการนี้ หรือ none), summary, memory, "
         "relationship, character_relationships และ rps (เฉพาะเมื่อเล่นเป่ายิ้งฉุบ) — "

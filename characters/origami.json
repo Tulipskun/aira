@@ -9,5 +9,10 @@
   "color": "#BFC7D1",
   "promptFile": "prompts/origami.md",
   "enabled": true,
-  "avatarFile": "origami_01.jpg"
+  "avatarFile": "origami_01.jpg",
+  "address": {
+    "family": "โทบิอิจิ",
+    "given": "โอริกามิ",
+    "nickname": ""
+  }
 }

@@ -68,6 +68,8 @@ SCENE_INSTRUCTION = """คุณคือนักเขียนบทของ
   ให้น้ำหนักความใหม่เอง — เรื่องที่เพิ่งเล่นเมื่อไม่กี่ชั่วโมงควรห่างออกไปมากกว่าเรื่องของเมื่อวาน
   ไม่มีรายการต้องห้ามตายตัว ให้ตัดสินจากน้ำหนักนั้น
 - เรื่องที่เคยจบแล้ว (เช่น ชงชาให้กันแล้ว) ให้ถือว่าจบแล้ว ไม่ต้องรื้อกลับมา
+- beats ที่เอ่ยถึงตัวละครอื่น ให้สะกดชื่อตาม address ของคนนั้น (family_name/given_name/nickname)
+  เลือกรูปที่ตรงกับความสนิทของคู่นั้นตามธรรมเนียมญี่ปุ่น ห้ามเขียนชื่อใหม่เอง
 
 หน้าที่ของคุณคือแต่งโครงเรื่องของฉากนี้ ไม่ใช่เขียนบทพูด:
 - เลือกเรื่องที่เข้ากับเวลาของวัน บุคลิก ความสัมพันธ์ และสิ่งที่ตัวละครรู้หรือจำได้
@@ -126,6 +128,12 @@ def _scene_state(characters: Iterable, history: list[dict], by_id: dict, quiet_m
                 "id": str(item.id),
                 "name": str(item.name),
                 "role": str(getattr(item, "role", "") or ""),
+            # The play mentions people by the name the room may actually say.
+            "address": {
+                "family_name": str(getattr(item, "family_name", "") or ""),
+                "given_name": str(getattr(item, "given_name", "") or ""),
+                "nickname": str(getattr(item, "nickname", "") or ""),
+            },
                 "personality": load_character_prompt(item),
                 "character_relationships": store.get_character_pair_relationships(str(item.id)),
             }

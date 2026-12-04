@@ -9,5 +9,10 @@
   ],
   "promptFile": "prompts/bocchi.md",
   "enabled": true,
-  "avatarFile": "bocchi_03.jpg"
+  "avatarFile": "bocchi_03.jpg",
+  "address": {
+    "family": "โกโต",
+    "given": "ฮิโตริ",
+    "nickname": "บจจิ"
+  }
 }
