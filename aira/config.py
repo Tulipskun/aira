@@ -5,11 +5,38 @@ from dataclasses import dataclass, field
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SETTINGS_PATH = ROOT / ".aira" / "settings.json"
-def _load_panel_settings() -> dict:
+
+_settings_cache: dict | None = None
+_settings_seen: tuple[str, int, int] | None = None
+
+
+def _settings_fingerprint() -> tuple[str, int, int] | None:
+    """The file identity and its last change: a swapped file is never the same cache entry."""
     try:
-        value = json.loads(SETTINGS_PATH.read_text("utf-8"))
-        return value if isinstance(value, dict) else {}
-    except (OSError, ValueError): return {}
+        stat = SETTINGS_PATH.stat()
+    except OSError:
+        return None
+    return (str(SETTINGS_PATH), stat.st_mtime_ns, stat.st_size)
+
+
+def _load_panel_settings() -> dict:
+    """Parse the settings file only after it has actually changed on disk."""
+    global _settings_cache, _settings_seen
+    fingerprint = _settings_fingerprint()
+    if _settings_cache is not None and fingerprint == _settings_seen:
+        return _settings_cache
+    if fingerprint is None:
+        _settings_cache, _settings_seen = {}, None
+        return _settings_cache
+    try:
+        loaded = json.loads(SETTINGS_PATH.read_text("utf-8"))
+        value = loaded if isinstance(loaded, dict) else {}
+    except (OSError, ValueError):
+        value = {}
+    _settings_cache, _settings_seen = value, fingerprint
+    return _settings_cache
+
+
 def _setting(key: str, default): return _load_panel_settings().get(key, default)
 def _model_setting(key: str, default: str, legacy_defaults: tuple[str, ...]) -> str:
     value = str(_setting(key, default)).strip()
@@ -113,8 +140,9 @@ class Config:
         if not self.discord_token: raise RuntimeError("Discord token is missing; start main.py and enter it in the console")
         self.sqlite_path.parent.mkdir(parents=True, exist_ok=True)
         self.key_state_file.parent.mkdir(parents=True, exist_ok=True)
-def load_settings() -> dict: return _load_panel_settings()
+def load_settings() -> dict: return dict(_load_panel_settings())
 def save_settings(settings: dict) -> None:
+    global _settings_cache, _settings_seen
     path = SETTINGS_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".json.tmp")
@@ -124,5 +152,8 @@ def save_settings(settings: dict) -> None:
     temporary.replace(path)
     try: path.chmod(0o600)
     except OSError: pass
+    # The bytes just written are the new truth; do not read the file back to learn them.
+    _settings_cache = dict(settings)
+    _settings_seen = _settings_fingerprint()
 
 config = Config()

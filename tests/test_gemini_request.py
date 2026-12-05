@@ -203,6 +203,36 @@ class GeminiRequestTests(unittest.TestCase):
                 self.assertEqual(cfg.gemini1_model, "custom-model-a")
                 self.assertEqual(cfg.gemini2_model, "custom-model-b")
 
+    def test_settings_are_parsed_once_until_the_file_changes(self):
+        import aira.config as config_module
+
+        class FakeSettingsPath:
+            def __init__(self, text):
+                self.text, self.reads, self.version = text, 0, 1
+
+            def stat(self):
+                return SimpleNamespace(st_mtime_ns=self.version, st_size=len(self.text))
+
+            def read_text(self, encoding=None):
+                self.reads += 1
+                return self.text
+
+            def __str__(self):
+                return "settings.json"
+
+        path = FakeSettingsPath('{"timezone": "Asia/Bangkok"}')
+        with (
+            patch.object(config_module, "SETTINGS_PATH", path),
+            patch.object(config_module, "_settings_cache", None),
+            patch.object(config_module, "_settings_seen", None),
+        ):
+            self.assertEqual(config_module._setting("timezone", "UTC"), "Asia/Bangkok")
+            self.assertEqual(config_module._setting("timezone", "UTC"), "Asia/Bangkok")
+            self.assertEqual(path.reads, 1)
+            path.text, path.version = '{"timezone": "Europe/London"}', 2
+            self.assertEqual(config_module._setting("timezone", "UTC"), "Europe/London")
+            self.assertEqual(path.reads, 2)
+
     def test_both_default_stages_use_gemini_38_live(self):
         with patch.object(gemini.config, "gemini1_model", "gemini-3.8-live"):
             self.assertEqual(gemini.config.gemini1_model, "gemini-3.8-live")
@@ -233,6 +263,20 @@ class DecisionLedgerTests(unittest.TestCase):
         self.assertEqual(scores, {"rem": 0.9})
         self.assertEqual(room.available_tokens(), 10_000)
         self.assertLess(budget.available_tokens(), 10_000)
+
+    def test_a_failed_decision_releases_its_reserved_quota(self):
+        class FailingDecisions:
+            async def create(self, **kwargs):
+                raise RuntimeError("API went away")
+
+        client = SimpleNamespace(aio=SimpleNamespace(decisions=FailingDecisions()))
+        budget = SlidingWindowTokenBudget(limit=10_000, safety_ratio=1.0)
+        with patch.object(gemini, "_live_client", return_value=client), \
+             patch.object(gemini, "decision_token_budget", budget):
+            with self.assertRaises(RuntimeError):
+                asyncio.run(gemini.decide_speaker("ห้อง", {"rem": "ตอบไหม"}))
+        self.assertEqual(budget.available_tokens(), 10_000)
+        self.assertEqual(len(budget._events), 0)
 
 
 if __name__ == "__main__":
