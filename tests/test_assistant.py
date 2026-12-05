@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from aira import assistant
+from aira import assistant, assistant_tools
 from aira.characters import load_characters
 from aira.store import Store, utc_now
 
@@ -440,6 +440,60 @@ class ToolSetTests(unittest.IsolatedAsyncioTestCase):
     async def test_curl_refuses_a_url_that_is_not_http(self):
         result = await assistant.run_tool("curl", {"url": "file:///etc/passwd"}, "group:1", writer())
         self.assertIn("error", result)
+
+    async def test_curl_refuses_private_loopback_and_metadata_addresses(self):
+        for url in ("http://127.0.0.1:8091/health", "http://localhost/",
+                    "http://169.254.169.254/latest/meta-data/", "http://10.0.0.1/"):
+            result = await assistant.run_tool("curl", {"url": url}, "group:1", writer())
+            self.assertIn("error", result, url)
+
+    async def test_only_public_unicast_endpoints_pass_the_curl_check(self):
+        for url in ("http://127.0.0.1/", "https://[::1]/", "http://169.254.169.254/",
+                    "http://192.168.1.1/", "http://[fd00::1]/"):
+            self.assertFalse(await assistant_tools._public_endpoint(url))
+        self.assertTrue(await assistant_tools._public_endpoint("https://93.184.216.34/"))
+
+    async def test_curl_stops_reading_when_the_body_is_too_large(self):
+        class Body:
+            def __init__(self):
+                self.reads = 0
+
+            async def iter_chunked(self, size):
+                for _ in range(3):
+                    self.reads += 1
+                    yield b"x" * size
+
+        body = Body()
+
+        class Response:
+            status = 200
+            headers = {"Content-Type": "text/plain"}
+            content = body
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        class Session:
+            def request(self, *args, **kwargs):
+                return Response()
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        with (
+            patch.object(assistant_tools, "_public_endpoint", new=AsyncMock(return_value=True)),
+            patch("aiohttp.ClientSession", return_value=Session()),
+        ):
+            result = await assistant_tools._curl("https://example.test/big")
+        self.assertTrue(result["truncated"])
+        self.assertEqual(result["bytes"], assistant_tools.CURL_TEXT_BYTES)
+        self.assertEqual(body.reads, 1)
 
 
 

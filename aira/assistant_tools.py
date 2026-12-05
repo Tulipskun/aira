@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 import os
 import re
 import shutil
+import socket
 import tarfile
 import time
 import zipfile
 from pathlib import Path
+from urllib.parse import urljoin, urlsplit
 
 from google.genai import types
 
@@ -142,6 +145,33 @@ def _safe_path(raw: str) -> Path | None:
 WRITE_LIMIT_CHARS = 200_000
 CURL_TIMEOUT_SECONDS = 60
 CURL_OUTPUT_CHARS = 8000
+# UTF-8 is at most four bytes per character, so this bounds the text path without
+# cutting a character in half before decoding.
+CURL_TEXT_BYTES = CURL_OUTPUT_CHARS * 4
+CURL_MAX_BYTES = 8 * 1024 * 1024
+CURL_CHUNK_BYTES = 64 * 1024
+CURL_REDIRECT_LIMIT = 4
+
+
+async def _public_endpoint(url: str) -> bool:
+    """Only a public unicast address may be called: no loopback, LAN or metadata IP."""
+    parsed = urlsplit(url)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        return False
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(
+            parsed.hostname, None, type=socket.SOCK_STREAM)
+    except (OSError, ValueError, UnicodeError):
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        address = ipaddress.ip_address(info[4][0])
+        if address.version == 6 and address.ipv4_mapped:
+            address = address.ipv4_mapped
+        if not address.is_global or address.is_multicast:
+            return False
+    return True
 
 
 def _read_file(path: str, start_line: int = 1, end_line: int | None = None) -> dict:
@@ -378,7 +408,7 @@ def _edit_file(path: str, old_text: str, new_text: str) -> dict:
 
 async def _curl(url: str, method: str = "GET", headers: str = "", data: str = "",
                 save_as: str = "") -> dict:
-    """Any HTTP request, without a shell: nothing here can be piped into an interpreter."""
+    """Any public HTTP request, without a shell: nothing here can be piped into an interpreter."""
     import aiohttp
 
     target = str(url or "").strip()
@@ -390,18 +420,50 @@ async def _curl(url: str, method: str = "GET", headers: str = "", data: str = ""
             key, value = line.split(":", 1)
             parsed_headers[key.strip()] = value.strip()
     body = str(data or "") or None
+    method_name = str(method or "GET").upper()
+    limit = CURL_MAX_BYTES if save_as else CURL_TEXT_BYTES
+    chunks: list[bytes] = []
+    size = 0
+    status = 0
+    content_type = ""
     try:
         timeout = aiohttp.ClientTimeout(total=CURL_TIMEOUT_SECONDS)
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.request(str(method or "GET").upper(), target,
-                                       headers=parsed_headers, data=body) as response:
-                status = response.status
-                raw = await response.read()
-                content_type = response.headers.get("Content-Type", "")
+            for _ in range(CURL_REDIRECT_LIMIT + 1):
+                # Redirects are followed by hand so every hop gets the same check.
+                if not await _public_endpoint(target):
+                    return {"error": "ปลายทางนี้ไม่ได้รับอนุญาต"}
+                async with session.request(method_name, target, headers=parsed_headers,
+                                           data=body, allow_redirects=False) as response:
+                    status = response.status
+                    content_type = response.headers.get("Content-Type", "")
+                    location = response.headers.get("Location")
+                    if status in {301, 302, 303, 307, 308} and location:
+                        target = urljoin(target, location)
+                        continue
+                    declared = response.headers.get("Content-Length", "")
+                    if declared.isdigit() and int(declared) > limit:
+                        return {"url": target, "status": status, "content_type": content_type,
+                                "error": "คำตอบใหญ่เกินที่รับได้"}
+                    truncated = False
+                    async for chunk in response.content.iter_chunked(CURL_CHUNK_BYTES):
+                        if size + len(chunk) > limit:
+                            chunks.append(chunk[:max(0, limit - size)])
+                            size = limit
+                            truncated = True
+                            break
+                        chunks.append(chunk)
+                        size += len(chunk)
+                    break
+            else:
+                return {"error": "ปลายทางเปลี่ยนที่อยู่ซ้ำเกินกำหนด"}
     except Exception as exc:
         return {"error": f"เรียกปลายทางไม่ได้: {type(exc).__name__}"}
+    raw = b"".join(chunks)
     result = {"url": target, "status": status, "content_type": content_type, "bytes": len(raw)}
     if save_as:
+        if truncated:
+            return {**result, "error": "ไฟล์ที่ดาวน์โหลดใหญ่เกินที่รับได้"}
         destination = _safe_path(save_as)
         if destination is None:
             return {**result, "error": "บันทึกไฟล์นี้ไม่ได้: ต้องอยู่ใน workspace"}
@@ -411,7 +473,7 @@ async def _curl(url: str, method: str = "GET", headers: str = "", data: str = ""
         return result
     text = raw.decode("utf-8", "replace")
     result["body"] = text[:CURL_OUTPUT_CHARS]
-    result["truncated"] = len(text) > CURL_OUTPUT_CHARS
+    result["truncated"] = truncated or len(text) > CURL_OUTPUT_CHARS
     return result
 
 
