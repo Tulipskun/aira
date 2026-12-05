@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import uuid
 from collections import OrderedDict
 from contextlib import contextmanager
@@ -27,6 +28,35 @@ from .store_schema import (
     user_session_key,
     utc_now,
 )
+
+
+class _LockedConnection:
+    """One connection, one statement at a time: callers may come from more than one thread."""
+
+    def __init__(self, connection: sqlite3.Connection, lock):
+        self._connection = connection
+        self._lock = lock
+
+    def execute(self, *args, **kwargs):
+        with self._lock:
+            return self._connection.execute(*args, **kwargs)
+
+    def executemany(self, *args, **kwargs):
+        with self._lock:
+            return self._connection.executemany(*args, **kwargs)
+
+    def executescript(self, *args, **kwargs):
+        with self._lock:
+            return self._connection.executescript(*args, **kwargs)
+
+    def close(self) -> None:
+        with self._lock:
+            self._connection.close()
+
+    def __getattr__(self, name):
+        return getattr(self._connection, name)
+
+
 class Store:
     def __init__(self, path: Path | str | None = None):
         self.path = Path(path or config.sqlite_path)
@@ -34,9 +64,12 @@ class Store:
         # A warm vector index is bound to this exact store: a retired store must never be
         # mistaken for a new one that happens to reuse its memory address.
         self.instance_id = uuid.uuid4().hex
-        self.db = sqlite3.connect(self.path, timeout=5, isolation_level=None, check_same_thread=False)
-        self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA busy_timeout=5000")
+        connection = sqlite3.connect(self.path, timeout=5, isolation_level=None,
+                                     check_same_thread=False)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA busy_timeout=5000")
+        self._db_lock = threading.RLock()
+        self.db = _LockedConnection(connection, self._db_lock)
         self._history_cache: OrderedDict[str, list[dict]] = OrderedDict()
         self._history_cache_capacity = 48
         self._history_cache_rows = 500
@@ -47,13 +80,16 @@ class Store:
 
     @contextmanager
     def transaction(self, immediate: bool = False) -> Iterator[sqlite3.Connection]:
-        self.db.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
-        try:
-            yield self.db
-            self.db.execute("COMMIT")
-        except BaseException:
-            self.db.execute("ROLLBACK")
-            raise
+        # Hold the lock for the whole transaction, not just each statement: another thread
+        # must not slip a commit between two writes that belong to the same change.
+        with self._db_lock:
+            self.db.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
+            try:
+                yield self.db
+                self.db.execute("COMMIT")
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
 
     def _columns(self, table: str) -> set[str]:
         exists = self.db.execute(
@@ -361,6 +397,23 @@ class Store:
             "SELECT 1 FROM messages WHERE session_key=? AND discord_message_id=? LIMIT 1",
             (session_key, str(discord_message_id))).fetchone()
         return row is not None
+
+    def get_recent_history(self, limit: int | None, session_key: str) -> list[dict]:
+        """The newest rows straight from SQL, bounded before any rows are read.
+
+        A turn only needs the slice that fits its token window. Warming the long-lived
+        500-row cache for that would cost a full read of a busy room every turn.
+        Passing None reads the whole room, which is only useful for measuring it.
+        """
+        sql = """SELECT id,role,user_id,user_name,text,summary,timestamp,file_name,
+            session_key,character_id,discord_message_id,reply_to_message_id,media_summary
+            FROM messages WHERE session_key=? ORDER BY id DESC"""
+        parameters: tuple = (session_key,)
+        if limit is not None:
+            sql += " LIMIT ?"
+            parameters = (session_key, max(0, int(limit)))
+        rows = self.db.execute(sql, parameters).fetchall()
+        return [dict(row) for row in reversed(rows)]
 
     def get_history(self, limit: int, session_key: str) -> list[dict]:
         cached = self._history_cache.get(session_key)

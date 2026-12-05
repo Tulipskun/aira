@@ -161,6 +161,9 @@ def _row_label(row: dict, names: dict[str, str]) -> str:
 
 
 ROW_OVERHEAD_TOKENS = 30  # speaker tag, Discord id and the "replying to" note
+# estimate_tokens() never returns less than one, so no row can cost less than this.
+# Dividing the window by it gives a row limit that cannot cut off a row that would fit.
+MIN_ROW_TOKENS = ROW_OVERHEAD_TOKENS + 1
 
 # A room does not answer in paragraphs. Most turns are one breath, some are longer, and a
 # turn that always ends up the same size reads as a product rather than a person speaking.
@@ -222,9 +225,11 @@ def room_history(session_key: str, token_budget: int | None = HISTORY_WINDOW_TOK
     room costs what it costs and a message is never cut in half. Passing ``None``
     reads everything, which is only useful for measuring.
     """
-    rows = store.get_history(store.count_messages(session_key=session_key) + 1, session_key)
     if token_budget is None:
-        return rows
+        return store.get_recent_history(None, session_key)
+    # Ask SQLite for the most rows the window could possibly hold, instead of counting
+    # the room and reading a 500-row cache every turn before trimming it in Python.
+    rows = store.get_recent_history(max(1, int(token_budget) // MIN_ROW_TOKENS), session_key)
     kept: list[dict] = []
     total = 0
     for row in reversed(rows):

@@ -48,6 +48,14 @@ class StoreTests(unittest.TestCase):
         )
         self.assertEqual([row["text"] for row in budgeted], ["third"])
 
+    def test_recent_history_is_bounded_in_sql_without_warming_the_cache(self):
+        for index in range(600):
+            self.db.save_message("user", f"line {index}", utc_now(), "group:bounded", "1", "Alice")
+        rows = self.db.get_recent_history(3, "group:bounded")
+        self.assertEqual([row["text"] for row in rows], ["line 597", "line 598", "line 599"])
+        self.assertEqual(self.db.history_cache_stats()["sessions"], 0)
+        self.assertEqual(len(self.db.get_recent_history(None, "group:bounded")), 600)
+
     def test_history_cache_is_invalidated_after_deletion(self):
         timestamp = utc_now()
         self.db.save_message("user", "keep", timestamp, "group:cache", "1", "Alice")

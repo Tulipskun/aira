@@ -152,6 +152,16 @@ class RoomWindowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(window[-1]["text"], "ข้อความยาว 39 " * 40)
         self.assertEqual(len(pipeline.room_history("group:9", token_budget=None)), 40)
 
+    def test_the_window_does_not_count_or_cache_the_whole_room(self):
+        for index in range(600):
+            self.store.save_message("user", f"สั้น {index}", utc_now(), "group:bounded", "1", "Alice")
+        with patch.object(self.store, "count_messages",
+                          side_effect=AssertionError("counted the whole room")):
+            window = pipeline.room_history("group:bounded", token_budget=1500)
+        self.assertLessEqual(len(window), 1500 // pipeline.MIN_ROW_TOKENS)
+        self.assertEqual(window[-1]["text"], "สั้น 599")
+        self.assertEqual(self.store.history_cache_stats()["sessions"], 0)
+
 
     def test_the_invented_material_is_remembered_so_it_is_not_reused(self):
         session = "group:material"
