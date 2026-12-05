@@ -219,6 +219,14 @@ DECISION_MAX_OUTPUT_TOKENS = 384
 SPEAKER_THRESHOLD = 0.5
 
 
+async def _settle_decision(reservation, response, spent, estimate) -> None:
+    """Bill a completed decision, or release the slot when the API call failed."""
+    if response is None:
+        await decision_token_budget.settle(reservation, 0)
+        return
+    await decision_token_budget.settle(reservation, int(spent) if spent else estimate)
+
+
 async def decide_speakers(shared_input: str, questions: dict[str, str]) -> dict[str, float]:
     """Ask the decision model, one yes/no question per character.
 
@@ -232,12 +240,16 @@ async def decide_speakers(shared_input: str, questions: dict[str, str]) -> dict[
     estimate = estimate_tokens(shared_input) + sum(estimate_tokens(v["instructions"])
                                                    for v in payload.values())
     reservation = await decision_token_budget.reserve(estimate, label="decision")
-    response = await client.aio.decisions.create(
-        model=f"models/{config.decision_model}", input=shared_input, questions=payload,
-    )
-    usage = getattr(response, "usage", None)
-    spent = getattr(usage, "total_tokens", None)
-    await decision_token_budget.settle(reservation, int(spent) if spent else estimate)
+    response = None
+    spent = None
+    try:
+        response = await client.aio.decisions.create(
+            model=f"models/{config.decision_model}", input=shared_input, questions=payload,
+        )
+        usage = getattr(response, "usage", None)
+        spent = getattr(usage, "total_tokens", None)
+    finally:
+        await _settle_decision(reservation, response, spent, estimate)
     log.info("Gemini decision: model=%s characters=%s ms=%s tokens=%s decision_tpm_left=%s",
              config.decision_model, len(payload), int((time.monotonic() - started) * 1000),
              spent or "unreported", decision_token_budget.available_tokens())
@@ -280,12 +292,16 @@ async def decide_speaker(shared_input: str, candidates: dict[str, str]) -> str:
     estimate = estimate_tokens(shared_input) + sum(
         estimate_tokens(value) for value in payload["who"]["criteria"].values())
     reservation = await decision_token_budget.reserve(estimate, label="decision")
-    response = await client.aio.decisions.create(
-        model=f"models/{config.decision_model}", input=shared_input, questions=payload,
-    )
-    usage = getattr(response, "usage", None)
-    spent = getattr(usage, "total_tokens", None)
-    await decision_token_budget.settle(reservation, int(spent) if spent else estimate)
+    response = None
+    spent = None
+    try:
+        response = await client.aio.decisions.create(
+            model=f"models/{config.decision_model}", input=shared_input, questions=payload,
+        )
+        usage = getattr(response, "usage", None)
+        spent = getattr(usage, "total_tokens", None)
+    finally:
+        await _settle_decision(reservation, response, spent, estimate)
     answers = getattr(response, "answers", None) or {}
     picked = str(getattr(answers.get("who"), "choice", "") or "")
     log.info("Gemini speaker choice: pick=%s options=%s ms=%s tokens=%s decision_tpm_left=%s",
@@ -317,11 +333,15 @@ async def decide_addressed(shared_input: str, candidates: dict[str, str]) -> str
     estimate = estimate_tokens(shared_input) + sum(
         estimate_tokens(value) for value in criteria.values())
     reservation = await decision_token_budget.reserve(estimate, label="addressed")
-    response = await client.aio.decisions.create(
-        model=f"models/{config.decision_model}", input=shared_input, questions=payload)
-    usage = getattr(response, "usage", None)
-    spent = getattr(usage, "total_tokens", None)
-    await decision_token_budget.settle(reservation, int(spent) if spent else estimate)
+    response = None
+    spent = None
+    try:
+        response = await client.aio.decisions.create(
+            model=f"models/{config.decision_model}", input=shared_input, questions=payload)
+        usage = getattr(response, "usage", None)
+        spent = getattr(usage, "total_tokens", None)
+    finally:
+        await _settle_decision(reservation, response, spent, estimate)
     answer = (getattr(response, "answers", None) or {}).get("who")
     chosen = str(getattr(answer, "choice", "none") or "none")
     log.info("Gemini addressed decision: pick=%s options=%s ms=%s tokens=%s decision_tpm_left=%s",
@@ -650,14 +670,18 @@ async def decide_open_thread(transcript: str, candidates: dict[str, str]) -> str
     started = time.monotonic()
     estimate = estimate_tokens(transcript) + estimate_tokens(payload["hang"]["instructions"])
     reservation = await decision_token_budget.reserve(estimate, label="open_thread")
-    response = await client.aio.decisions.create(
-        model=f"models/{config.decision_model}", input=transcript, questions=payload,
-    )
+    response = None
+    spent = None
+    try:
+        response = await client.aio.decisions.create(
+            model=f"models/{config.decision_model}", input=transcript, questions=payload,
+        )
+        usage = getattr(response, "usage", None)
+        spent = getattr(usage, "total_tokens", None)
+    finally:
+        await _settle_decision(reservation, response, spent, estimate)
     answer = (getattr(response, "answers", None) or {}).get("hang")
     chosen = str(getattr(answer, "choice", "none") or "none")
-    usage = getattr(response, "usage", None)
-    spent = getattr(usage, "total_tokens", None)
-    await decision_token_budget.settle(reservation, int(spent) if spent else estimate)
     log.info("Gemini open-thread decision: pick=%s options=%s ms=%s tokens=%s decision_tpm_left=%s",
              chosen, len(criteria), int((time.monotonic() - started) * 1000),
              spent or "unreported", decision_token_budget.available_tokens())
