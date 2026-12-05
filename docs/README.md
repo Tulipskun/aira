@@ -1,6 +1,6 @@
 # Documentation
 
-- [Installation and Pterodactyl deployment](installation.md)
+- [Installation and deployment](installation.md)
 - [Architecture](architecture.md)
 - [Discord integration](discord.md)
 - [Gemini integration](gemini.md)

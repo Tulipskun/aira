@@ -17,9 +17,16 @@ Discord AI character bot powered by Gemini and SQLite. Runtime: Python 3.13.
 
 ## Deployment
 
-Use a Python 3.13 egg/image and deploy https://github.com/Tulipskun/aira on main. Use the host's configured startup command to install requirements.txt and run main.py in the foreground.
+The bot runs on the operator's remote Linux host from `/root/aira` with Python 3.13 in `.venv`. SSH access details are supplied by the operator and are not stored in this repository. `.sandbox/start.sh` supervises `main.py`; the health endpoint listens on `127.0.0.1:8091`.
 
-No environment variables or .env file are required. On first start, paste the Discord bot token and Discord owner user ID into Console. Aira validates and saves them under .aira/discord.token and .aira/owner.id; later starts reuse them. Keep Console history private because the hosting panel may retain pasted input.
+To deploy an update, push it to main and run on the host:
+
+    cd /root/aira
+    bash scripts/aira.sh deploy --force
+
+The script fast-forwards to origin/main, runs the tests, restarts the bot and checks its health. A failing test leaves the running bot untouched.
+
+On first start, paste the Discord bot token and Discord owner user ID into Console. Aira validates and saves them under .aira/discord.token and .aira/owner.id; later starts reuse them. Gemini keys may come from a private env file outside the checkout (`AIRA_GEMINI_KEYS`) or be set below. Never commit credentials.
 
 After login, run /aira to open the private owner-only panel. Configure Gemini API keys, model names, response channel and characters there. Panel settings are stored privately in .aira/settings.json.
 
@@ -42,7 +49,7 @@ Legacy .aira/chroma/ files are intentionally deleted by the approved fresh-memor
     python -m pip install -r requirements.txt
     python main.py
 
-On first launch, enter the Discord bot token and owner ID in Console. Add Gemini API keys in /aira after the bot connects.
+On first launch, enter the Discord bot token and owner ID in Console. Gemini keys can be supplied through the environment or added in /aira after the bot connects.
 
 ## Discord command
 
