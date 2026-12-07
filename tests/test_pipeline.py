@@ -669,7 +669,8 @@ class AddressFormsTest(unittest.TestCase):
                 self.assertNotIn(other.given_name, block.split("การเรียกชื่อ")[0])
                 continue
             self.assertIn(other.given_name, block)
-        self.assertIn("นามสกุล + ซัง", block)
+        self.assertIn("คุณ + นามสกุล", block)
+        self.assertNotIn("ซัง", block)
         self.assertIn("ฉายา", block)
 
     def test_bocchi_is_reachable_by_all_three_forms(self) -> None:
