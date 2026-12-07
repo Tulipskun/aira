@@ -85,18 +85,13 @@ def _address_forms(character) -> str:
 
 
 def _address_context(character) -> str:
-    """Who the others are, and how far up the honourific ladder each one currently sits."""
+    """Who the others are and the spellings they answer to; how to call them is the speaker's own."""
     others = [item for item in load_characters() if item.id != character.id]
     lines = [f"- {_spoken_name(item)}: {_address_forms(item)}" for item in others]
     return "\n".join([
         "ชื่อของทุกคนในห้อง สะกดตามนี้เท่านั้น ห้ามเขียนชื่อเพื่อนใหม่เอง:",
         *lines,
-        "การเรียกชื่อคนอื่นใช้ธรรมเนียมญี่ปุ่น (นามสกุลก่อน) แต่พูดเป็นภาษาไทย ใช้คำนำหน้าแบบไทย "
-        "เลือกระดับจากความสัมพันธ์ที่คุณมีต่อคนนั้น:",
-        "  ยังไม่สนิท → คุณ + นามสกุล (คนที่ไม่มีนามสกุล ใช้ชื่อจริงของเขา)",
-        "  เริ่มสนิท → ชื่อจริง",
-        "  สนิทมาก → ฉายา ถ้ามี",
-        "ระดับความสนิทเป็นของคุณคนเดียว อย่าเปลี่ยนเพราะคนอื่นเรียกต่างจากคุณ",
+        "วิธีเรียกคนอื่นเป็นนิสัยของคุณเองตามที่ prompt ของคุณกำหนด ไม่ต้องเลียนแบบตัวละครอื่น",
     ])
 
 

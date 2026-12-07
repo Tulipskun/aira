@@ -660,17 +660,17 @@ class AddressFormsTest(unittest.TestCase):
         for character in load_characters():
             self.assertTrue(character.given_name, character.id)
 
-    def test_the_block_lists_every_other_character_and_the_ladder(self) -> None:
+    def test_the_block_lists_every_other_character_without_one_shared_ladder(self) -> None:
         characters = load_characters()
         speaker = next(item for item in characters if item.id == "isla")
         block = _address_context(speaker)
         for other in characters:
             if other.id == speaker.id:
-                self.assertNotIn(other.given_name, block.split("การเรียกชื่อ")[0])
+                self.assertNotIn(other.given_name, block.split("วิธีเรียกคนอื่น")[0])
                 continue
             self.assertIn(other.given_name, block)
-        self.assertIn("นามสกุลก่อน", block)
-        self.assertIn("คุณ + นามสกุล", block)
+        self.assertIn("วิธีเรียกคนอื่นเป็นนิสัยของคุณเอง", block)
+        self.assertNotIn("ยังไม่สนิท", block)
         self.assertNotIn("ซัง", block)
         self.assertIn("ฉายา", block)
 
