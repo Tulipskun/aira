@@ -669,6 +669,7 @@ class AddressFormsTest(unittest.TestCase):
                 self.assertNotIn(other.given_name, block.split("การเรียกชื่อ")[0])
                 continue
             self.assertIn(other.given_name, block)
+        self.assertIn("นามสกุลก่อน", block)
         self.assertIn("คุณ + นามสกุล", block)
         self.assertNotIn("ซัง", block)
         self.assertIn("ฉายา", block)
