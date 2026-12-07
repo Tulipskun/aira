@@ -100,7 +100,7 @@ start() {
 
 stop() {
   local pid waited=0 pids
-  pids="$(pgrep -f "$PATTERN")"
+  pids="$(pgrep -f "$PATTERN" || true)"
   if [ -z "$pids" ]; then
     echo "not running"
     return 0
