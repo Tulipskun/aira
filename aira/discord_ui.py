@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-import json
 import logging
 from typing import TYPE_CHECKING, Callable
 
 import discord
 
-from .characters import save_character
-from .config import ROOT, config, load_settings, save_settings
+from .characters import load_character, load_character_prompt, save_isla
+from .config import config, load_settings, save_settings
 
 if TYPE_CHECKING:
     from .discord_app import AiraBot
@@ -34,76 +33,55 @@ class ApiKeyModal(discord.ui.Modal, title="Gemini API Key"):
         save_settings(settings)
         config.gemini_keys = values
         config.gemini1_keys = values
-        config.gemini2_keys = values
         config.embedding_keys = values
         await interaction.response.send_message("บันทึก Gemini API Key แล้ว", ephemeral=True)
 
 
 class ModelModal(discord.ui.Modal, title="Gemini Model Settings"):
-    gemini1 = discord.ui.TextInput(label="Gemini 1 Live model", max_length=100)
-    gemini2 = discord.ui.TextInput(label="Gemini 2 Live model", max_length=100)
-    decision = discord.ui.TextInput(label="Assistant routing model", max_length=100)
+    gemini1 = discord.ui.TextInput(label="Gemini Live model", max_length=100)
     embedding = discord.ui.TextInput(label="Embedding model", max_length=100)
 
     def __init__(self):
         super().__init__()
         settings = load_settings()
         self.gemini1.default = config.gemini1_model
-        self.gemini2.default = config.gemini2_model
-        self.decision.default = config.decision_model
         self.embedding.default = settings.get("embeddingModel", config.embedding_model)
 
     async def on_submit(self, interaction: discord.Interaction):
         settings = load_settings()
         settings.update({
             "gemini1Model": str(self.gemini1.value).strip(),
-            "gemini2Model": str(self.gemini2.value).strip(),
-            "decisionModel": str(self.decision.value).strip(),
             "embeddingModel": str(self.embedding.value).strip(),
         })
         save_settings(settings)
         config.gemini1_model = settings["gemini1Model"]
-        config.gemini2_model = settings["gemini2Model"]
-        config.decision_model = settings["decisionModel"]
         config.embedding_model = settings["embeddingModel"]
         await interaction.response.send_message("บันทึก Model แล้ว มีผลกับคำขอถัดไป", ephemeral=True)
 
 
-class CharacterModal(discord.ui.Modal, title="Character Editor"):
-    character_id = discord.ui.TextInput(label="Character ID (a-z, 0-9, _ or -)", max_length=32)
+class CharacterModal(discord.ui.Modal, title="แก้ไขตัวละคร Isla"):
     name = discord.ui.TextInput(label="ชื่อที่แสดง", max_length=80)
-    aliases = discord.ui.TextInput(label="ชื่อเรียกอื่น คั่นด้วย comma", required=False, max_length=500)
     prompt = discord.ui.TextInput(
-        label="บุคลิก / System Prompt (เว้นว่างเพื่อคงค่าเดิม)",
+        label="บุคลิก / System Prompt",
         style=discord.TextStyle.paragraph,
         required=False,
         max_length=4000,
     )
-    enabled = discord.ui.TextInput(label="เปิดใช้งาน? true หรือ false", required=False, max_length=5, default="true")
+
+    def __init__(self):
+        super().__init__()
+        character = load_character()
+        self.name.default = character.name
+        self.prompt.default = load_character_prompt(character)
 
     async def on_submit(self, interaction: discord.Interaction):
         try:
-            active = str(self.enabled.value or "true").strip().lower()
-            if active not in {"true", "false"}:
-                raise ValueError("ค่าเปิดใช้งานต้องเป็น true หรือ false")
-            character_id = str(self.character_id.value).strip().lower()
-            prompt_text = str(self.prompt.value).strip()
-            if not prompt_text:
-                definition_path = ROOT / "characters" / f"{character_id}.json"
-                definition = json.loads(definition_path.read_text("utf-8"))
-                prompt_path = (ROOT / "characters" / str(definition["promptFile"])).resolve()
-                prompt_text = prompt_path.read_text("utf-8")
-            save_character(
-                character_id,
-                str(self.name.value).strip(),
-                [x.strip() for x in str(self.aliases.value).split(",") if x.strip()],
-                prompt_text,
-                active == "true",
-            )
+            prompt_text = str(self.prompt.value).strip() or load_character_prompt(load_character())
+            save_isla(str(self.name.value).strip(), prompt_text)
         except (ValueError, OSError) as exc:
             await interaction.response.send_message(str(exc), ephemeral=True)
             return
-        await interaction.response.send_message("บันทึกตัวละครแล้ว มีผลกับข้อความถัดไป", ephemeral=True)
+        await interaction.response.send_message("บันทึกตัวละคร Isla แล้ว มีผลกับข้อความถัดไป", ephemeral=True)
 
 
 class PanelView(discord.ui.View):
@@ -130,7 +108,7 @@ class PanelView(discord.ui.View):
             return
         await interaction.response.send_modal(ModelModal())
 
-    @discord.ui.button(label="เพิ่ม / แก้ตัวละคร", style=discord.ButtonStyle.secondary, custom_id="aira:character")
+    @discord.ui.button(label="แก้ไขตัวละคร Isla", style=discord.ButtonStyle.secondary, custom_id="aira:character")
     async def character_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not await self._ensure_owner(interaction):
             return

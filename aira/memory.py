@@ -498,8 +498,7 @@ def reset_persistent_memory_once(runtime_dir=None) -> dict[str, int]:
 
     tables = (
         "messages", "semantic_memories", "episodic_memories", "user_profiles",
-        "character_relationships", "character_pair_relationships",
-        "turn_state_applied", "relationships",
+        "character_relationships", "turn_state_applied", "relationships",
     )
     counts = {}
     store.db.execute("PRAGMA secure_delete=ON")

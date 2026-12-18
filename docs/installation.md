@@ -32,8 +32,8 @@ the environment takes precedence.
 
 Enable Message Content Intent in the Discord Developer Portal. Invite the bot with the
 `bot` and `applications.commands` scopes and grant View Channels, Send Messages, Read
-Message History, Embed Links, Attach Files and Manage Webhooks. Aira uses one reusable
-webhook per character and response channel.
+Message History, Embed Links and Attach Files. Isla replies under the bot's own account;
+no webhook permission is needed.
 
 ## Process supervision
 
@@ -62,7 +62,7 @@ Keep these paths across restarts and code updates:
 - `.aira/settings.json` — settings saved from `/aira`, when that panel is used.
 - `.aira/discord-config.json` — selected response channel.
 - `.aira/discord.token` and `.aira/owner.id` — verified credentials with owner-only permissions.
-- `.aira/gemini-tpm.json`, `.aira/decision-tpm.json`, `.aira/assistant-tpm.json` — token ledgers.
+- `.aira/gemini-tpm.json`, `.aira/assistant-tpm.json` — token ledgers.
 
 Do not delete or replace `.aira/` during an update.
 

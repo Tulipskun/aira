@@ -4,17 +4,16 @@ Aira uses `discord.py` with guild, guild-message and message-content intents. En
 
 ## Routing
 
-Only normal messages in the configured response channel enter the scheduler. Unknown prefix commands are ignored. Messages beginning with `!` are ignored; administration is available only through `/aira`. Bot-authored messages are discarded to prevent recursive replies.
+Only normal messages in the configured response channel enter the scheduler. Unknown prefix commands are ignored. Messages beginning with `!` are ignored; administration is available only through `/aira`. Bot-authored messages, other bots and webhooks are discarded: Isla talks with people, under the bot's own account. No webhook is created or used.
 
 ## Control Panel
 
 The bot does not publish a public panel. The exact Discord user ID entered in Console is the sole owner. `/aira` opens an ephemeral private admin panel, and every component checks the same owner ID. It provides:
 
 - Gemini API-key pool configuration.
-- Gemini 1, Gemini 2 and embedding model configuration.
-- Gemini-chan, the assistant, can be called in any channel by mentioning the bot or her name. Lines in other channels are kept as context she can read with her tools; the cast still answers only in the configured room.
+- Live model and embedding model configuration.
 - Response-channel selection.
-- Character prompt/alias editing.
+- Isla's display name and prompt editing.
 
 Settings are written under `.aira/` with restrictive file permissions. Do not upload that folder to GitHub.
 
@@ -28,18 +27,16 @@ Each channel selected as Aira's response channel has its own conversation histor
 
 ## Message processing
 
-Message batches are grouped by session, not by user alone. Attachments are downloaded only from Discord CDN hosts over HTTPS, with redirects disabled and a byte limit. Images are EXIF-corrected and resized to a maximum 1500-pixel edge before Gemini processing. The bot replies with a plain embed written by the assistant that answered. There is no expression image, mood colour or game attached to a reply.
+Message batches are grouped by session, not by user alone. Attachments are downloaded only from Discord CDN hosts over HTTPS, with redirects disabled and a byte limit. Images are EXIF-corrected and resized to a maximum 1500-pixel edge before Gemini processing. The reply is sent as an embed in Isla's colour with her mood in the footer and, when one fits the moment, a frame from her image folder. While she thinks the channel shows Discord's own typing indicator; nothing else is posted.
 
 ## Health endpoint
 
-The bot exposes `GET /health` on `127.0.0.1:8091` by default. It is loopback-only and returns gateway readiness, uptime, selected channel, queue state and message counters. Configure the port with `ISLA_HEALTH_PORT`.
+The bot exposes `GET /health` on `127.0.0.1:8091`. It is loopback-only and returns gateway readiness, uptime, selected channel, queue state and message counters.
 
 ## Secrets
 
 The Gemini key and the Discord token are read from the environment first
 (`AIRA_GEMINI_KEYS`, `GEMINI_API_KEY`, `AIRA_DISCORD_TOKEN`) and only then from
 `.aira/settings.json` and `.aira/discord.token`. `scripts/aira.sh keycheck` says which
-source is in use without printing a value. The shell tool runs with a minimal
-environment, refuses anything that touches `.aira`, and refuses commands that reach the
-network; there is no user namespace on the host, so isolation by filtering is what is
-available.
+source is in use without printing a value. The workspace tools run without a shell and
+refuse paths outside the workspace; there is no arbitrary command execution.

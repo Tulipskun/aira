@@ -88,9 +88,6 @@ class Config:
     gemini1_keys: list[str] = field(default_factory=lambda: _keys_from(
         ("AIRA_GEMINI1_KEYS", "AIRA_GEMINI_KEYS", "GEMINI_API_KEY"),
         ("gemini1ApiKeys", "geminiApiKeys")))
-    gemini2_keys: list[str] = field(default_factory=lambda: _keys_from(
-        ("AIRA_GEMINI2_KEYS", "AIRA_GEMINI_KEYS", "GEMINI_API_KEY"),
-        ("gemini2ApiKeys", "geminiApiKeys")))
     embedding_keys: list[str] = field(default_factory=lambda: _keys_from(
         ("AIRA_EMBEDDING_KEYS", "AIRA_GEMINI_KEYS", "GEMINI_API_KEY"),
         ("embeddingApiKeys", "geminiApiKeys")))
@@ -101,8 +98,6 @@ class Config:
     # MEDIUM: at HIGH it finishes thinking after the turn closes and speaks prose.
     cast_thinking_level: str = field(default_factory=lambda: str(
         _setting("castThinkingLevel", "MEDIUM")))
-    gemini2_model: str = field(default_factory=lambda: _model_setting("gemini2Model", "gemini-3.8-live", ("gemini-3.5-flash-lite", "gemini-3.8-flash")))
-    decision_model: str = field(default_factory=lambda: str(_setting("decisionModel", "gemini-decision-1")))
     assistant_model: str = field(default_factory=lambda: str(
         _setting("assistantModel", "gemini-3.8-live")))
     # The emotion and the expression frame are read off a finished reply by a small
@@ -119,8 +114,6 @@ class Config:
     health_port: int = 8091
     # Reading is level 1; file edits and task-state changes are level 2.
     # No permission level exposes a shell or arbitrary command execution.
-    idle_chat: bool = field(default_factory=lambda: os.environ.get(
-        "AIRA_IDLE_CHAT", "true").strip().lower() not in {"0", "false", "no"})
     permission_level: int = field(default_factory=lambda: int(
         os.environ.get("AIRA_PERMISSION_LEVEL", "3")))
     workspace_root: Path = field(default_factory=lambda: _resolve_path("workspace"))

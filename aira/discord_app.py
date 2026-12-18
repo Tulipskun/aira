@@ -5,10 +5,7 @@ import contextlib
 import json
 import logging
 import mimetypes
-import random
 import time
-from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,77 +14,40 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from . import gemini
-from .characters import load_characters
-from .config import ROOT, config, load_settings, save_settings
+from .characters import ISLA_ID, load_character
+from .config import ROOT, config
 from .media import prepare_attachments
-from .memory import overlap_ratio
 from .liveness import Liveness
-from .idle import idle_target_minutes, part_of_day, quiet_hours, should_start
 from .pipeline import (
-    _save_incoming_message, process_character_reply, room_history, select_characters,
-    shutdown_pipeline,
+    _save_incoming_message, process_message, shutdown_pipeline,
 )
 from .scheduler import MessageScheduler
-from .orchestrator import orchestrate_scene, orchestrate_speaker
-from .store import group_session_key, store, utc_now
-from .token_budget import assistant_token_budget, decision_token_budget, live_token_budget
+from .store import group_session_key, store
+from .token_budget import assistant_token_budget, live_token_budget
 
 log = logging.getLogger("aira.discord")
-# A paced exchange may wait for the window to refill, but not forever.
-MAX_CHAIN_WAIT_SECONDS = 120.0
-IDLE_POLL_SECONDS = 20.0
 # The whole channel is read back; this only stops a runaway channel from paging for ever.
 HISTORY_SCAN_LIMIT = 20_000
-# Two turns that share this much wording are the same turn said twice.
-EXCHANGE_REPEAT_RATIO = 0.45
-# A burst of characters talking to each other is a moment, not an evening: it is drawn
-# short, and the room goes back to waiting for a person.
-BURST_TURNS = (1, 2, 3)
+# The colour of everything the bot posts as itself: a notice reads as the same presence.
+EMBED_COLOR = 0x7C6EE6
 
 
-def _orchestrator_history(session_key: str) -> list[dict]:
-    """Use room history for fair rotation; keep orchestration available if history is unavailable."""
-    try:
-        return room_history(session_key)
-    except Exception:
-        log.exception("Could not load room history for conversation orchestration")
-        return []
-
-
-CHARACTER_WEBHOOK_PREFIX = "Aira Character ("
-
-
-def _is_character_webhook(message: discord.Message) -> bool:
-    """True when the message came from one of this bot's own character webhooks."""
-    author = getattr(message, "author", None)
-    name = str(getattr(author, "name", "") or "")
-    return bool(getattr(message, "webhook_id", None)) and name.startswith(CHARACTER_WEBHOOK_PREFIX)
-
-
-def _discord_row(message) -> dict | None:
+def _discord_row(message, bot_user_id: int | None) -> dict | None:
     """One Discord message as a history row, or None when it carries no conversation.
 
-    A line posted through a webhook is a character speaking, and the name the room sees is
-    the only thing that says who. The work log and the typing notice are the bot talking
-    to itself, so they are left out; a character's card keeps only the words it ended up
-    saying.
+    A line posted by this bot is Isla speaking and the words live in the embed
+    description. Another bot's line, or a webhook's, is not part of the conversation.
     """
     author = getattr(message, "author", None)
-    if author is None:
+    if author is None or getattr(message, "webhook_id", None):
         return None
-    is_character = bool(getattr(message, "webhook_id", None))
-    text = ""
-    if is_character:
-        parts = []
-        for embed in getattr(message, "embeds", []) or []:
-            description = str(getattr(embed, "description", "") or "").strip()
-            if not description or description.startswith(("💭", "✍️", "💬")):
-                continue
-            if str(getattr(embed, "title", "") or "").startswith("🔧"):
-                continue
-            parts.append(description)
-        text = "\n".join(parts).strip()
+    is_isla = bot_user_id is not None and getattr(author, "id", None) == bot_user_id
+    if getattr(author, "bot", False) and not is_isla:
+        return None
+    if is_isla:
+        parts = [str(getattr(embed, "description", "") or "").strip()
+                 for embed in (getattr(message, "embeds", []) or [])]
+        text = "\n".join(part for part in parts if part).strip()
     else:
         text = str(getattr(message, "clean_content", "") or "").strip()
     attachments = list(getattr(message, "attachments", []) or [])
@@ -96,36 +56,21 @@ def _discord_row(message) -> dict | None:
     reference = getattr(message, "reference", None)
     reply_to = getattr(reference, "message_id", None) if reference else None
     return {
-        "role": "model" if is_character else "user",
+        "role": "model" if is_isla else "user",
         "text": text or "(ไม่มีข้อความแนบมา)",
         "timestamp": message.created_at.isoformat(),
-        "user_id": None if is_character else str(author.id),
-        "user_name": getattr(author, "display_name", "") or str(getattr(author, "name", "") or ""),
-        "character_id": None,
+        "user_id": None if is_isla else str(author.id),
+        "user_name": "Isla" if is_isla else (getattr(author, "display_name", "")
+                                              or str(getattr(author, "name", "") or "")),
+        "character_id": ISLA_ID if is_isla else None,
         "discord_message_id": str(message.id),
         "reply_to_message_id": str(reply_to) if reply_to else None,
         "file_name": attachments[0].filename if attachments else None,
     }
 
 
-def _quiet_minutes(timestamp: str) -> float | None:
-    """Minutes since the stored message timestamp, or None when unreadable."""
-    try:
-        moment = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-    except (ValueError, AttributeError):
-        return None
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=ZoneInfo("UTC"))
-    return (datetime.now(ZoneInfo("UTC")) - moment).total_seconds() / 60
 DISCORD_CONFIG = ROOT / ".aira" / "discord-config.json"
-CHARACTER_WEBHOOKS: dict[tuple[int, str], discord.Webhook] = {}
-CHARACTER_WEBHOOK_AVATARS: set[tuple[int, str]] = set()
-# A person sees where their message stands: waiting its turn, then being worked on.
-QUEUE_WAITING = "⏳"
-QUEUE_WORKING = "✅"
-# One colour for everything the bot posts, so a reply, a work log and a notice read
-# as the same product. It says nothing about mood.
-EMBED_COLOR = 0x7C6EE6
+
 
 def make_embed(description: str, title: str | None = None,
                color: int = EMBED_COLOR) -> discord.Embed:
@@ -158,20 +103,11 @@ def set_response_channel_id(channel_id: str | None) -> None:
     _save_discord_config({"responseChannelId": channel_id})
 
 
-def _clip(text: str, limit: int) -> str:
-    text = " ".join((text or "").split())
-    return text if len(text) <= limit else text[:max(0, limit - 1)] + "…"
-
-
 from .discord_ui import ApiKeyModal, CharacterModal, ModelModal, PanelView
 
 
 def batch_incoming(messages: list[dict], media_summary: str, channel) -> dict:
-    """What one batch says, as the pipeline reads it.
-
-    Bot-ness travels with the batch: the lines the room's own tooling posts look like
-    text, and answering them turns the bot into its own conversation partner.
-    """
+    """What one batch says, as the pipeline reads it."""
     speakers = []
     for message in messages:
         speaker = {"user_id": message["user_id"], "user": message["user"]}
@@ -192,74 +128,61 @@ def batch_incoming(messages: list[dict], media_summary: str, channel) -> dict:
         "media_summary": media_summary,
         "discord_message_id": str(last["message_id"]),
         "reply_to_message_id": last.get("reply_to_message_id"),
-        "assistant_called": bool(last.get("assistant_called")),
-        "is_bot": bool(last.get("is_bot")),
         "channel": channel,
     }
 
 
 class CharacterTurn:
-    """One message per turn, sent in the assistant's own name and edited as it works.
+    """Isla's turn in the room, told the way a person tells one.
 
-    The first tool call opens the message with the work log, every later call edits the
-    same message, and the answer replaces the log at the end. A turn therefore costs one
-    message in the room instead of a log plus a reply under a different name.
+    Nothing is posted while she thinks: the room sees Discord's own typing indicator, the
+    way it sees a person writing. The answer then lands as one message in her colour, after
+    a pause as long as those words would take to type. Tool calls are logged, never posted.
     """
 
-    LIMIT = 12
-    # The notice moves while the character writes, so the room can see the turn is alive.
-    TYPING_FRAMES = ("💬 กำลังพิมพ์", "💬 กำลังพิมพ์.", "💬 กำลังพิมพ์..", "💬 กำลังพิมพ์...")
-    TYPING_SECONDS = 1.2
-    TYPING = TYPING_FRAMES[0]
-    # A refused edit is retried a few times before the turn gives up on that message.
+    # A person does not answer a paragraph in the instant they finish reading it: the pause
+    # before the words arrive grows with how much there is to say, inside a range that
+    # still feels alive rather than scripted.
+    TYPING_SECONDS_PER_CHAR = 0.055
+    MIN_TYPING_SECONDS = 0.8
+    MAX_TYPING_SECONDS = 9.0
+    # The indicator is renewed while the model is still working.
+    TYPING_REFRESH_SECONDS = 5.0
+    # A refused send is retried a few times before the turn gives up on that message.
     RETRY_ATTEMPTS = 3
 
-    def __init__(self, channel, character, webhook_factory, fallback_text: str = "กำลังทำงาน"):
+    def __init__(self, channel, character):
         self.channel = channel
         self.character = character
-        self.webhook_factory = webhook_factory
         self.lines: list[str] = []
         self.message = None
-        self.webhook = None
-        self._lock = asyncio.Lock()
         self._typing_task: asyncio.Task | None = None
-        self.fallback_text = fallback_text
-        # Once the answer is written the notice must never be written over: cancelling the
-        # animation is not enough, because a frame already in flight lands after the answer.
         self._closed = False
 
-    async def start(self) -> None:
-        """Show that the character is writing, so a slow answer is not a silent room."""
-        async with self._lock:
-            if self.message is not None:
-                return
-            await self._write(make_embed(self.TYPING, color=self.character.color))
-        self._typing_task = asyncio.create_task(self._animate_typing())
+    def typing_seconds(self, text: str) -> float:
+        """How long these words would take a person to write."""
+        return max(self.MIN_TYPING_SECONDS,
+                   min(self.MAX_TYPING_SECONDS, len(text) * self.TYPING_SECONDS_PER_CHAR))
 
-    async def _animate_typing(self) -> None:
-        """Keep the notice moving while the answer is being written."""
-        frame = 0
+    async def start(self) -> None:
+        """Show that she is writing, so a slow answer is not a silent room."""
+        if self._typing_task is not None or self._closed:
+            return
+        self._typing_task = asyncio.create_task(self._keep_typing())
+
+    async def _keep_typing(self) -> None:
         try:
-            while True:
-                await asyncio.sleep(self.TYPING_SECONDS)
-                if self._closed or self.message is None or self.lines:
-                    return
-                frame = (frame + 1) % len(self.TYPING_FRAMES)
-                async with self._lock:
-                    if self._closed or self.message is None or self.lines:
-                        return
-                    try:
-                        await self._write(
-                            make_embed(self.TYPING_FRAMES[frame], color=self.character.color))
-                    except (discord.HTTPException, aiohttp.ClientError, asyncio.TimeoutError):
-                        # A refused frame is cosmetic; the turn itself must keep going.
-                        log.warning("Typing frame could not be edited; backing off", exc_info=True)
-                        await asyncio.sleep(self.TYPING_SECONDS * 2)
+            while not self._closed:
+                async with self.channel.typing():
+                    await asyncio.sleep(self.TYPING_REFRESH_SECONDS)
         except asyncio.CancelledError:
             return
+        except (discord.HTTPException, aiohttp.ClientError, asyncio.TimeoutError):
+            # A missing indicator is cosmetic; the turn itself must keep going.
+            log.debug("Typing indicator could not be shown", exc_info=True)
 
     async def _stop_typing(self) -> None:
-        """End the animation and wait for it, so no frame can land after the answer."""
+        """End the indicator and wait for it, so nothing lands after the answer."""
         task, self._typing_task = self._typing_task, None
         if task is not None and task is not asyncio.current_task():
             task.cancel()
@@ -267,21 +190,19 @@ class CharacterTurn:
                 await task
 
     async def note(self, character, call: str) -> None:
+        """A tool ran during this turn: it stays in the log, out of the conversation."""
         if character.id != self.character.id or self._closed:
             return
-        if not self.lines:
-            # The work log takes the notice's place, so the notice stops moving.
-            await self._stop_typing()
-        async with self._lock:
-            self.lines.append(f"**{character.name}** ใช้ `{call}`")
-            embed = make_embed("\n".join(self.lines[-self.LIMIT:]), title="🔧 กำลังทำงาน",
-                               color=self.character.color)
-            await self._write(embed)
+        self.lines.append(call)
+        log.info("Tool call during %s's turn: %s", self.character.id, call)
 
     async def finish(self, text: str, mood: str = "", color: int | None = None,
-                     image: str = "", files: list[str] | None = None) -> discord.WebhookMessage:
-        self._closed = True
+                     image: str = "", files: list[str] | None = None) -> discord.Message:
         await self._stop_typing()
+        pause = self.typing_seconds(text)
+        if pause > 0:
+            await self._pause(pause)
+        self._closed = True
         embed = make_embed(text, color=color if color is not None else self.character.color)
         if mood:
             embed.set_footer(text=f"อารมณ์: {mood[:60]}")
@@ -295,21 +216,20 @@ class CharacterTurn:
             path = ROOT / item
             if path.is_file():
                 attachments.append(discord.File(path, filename=path.name))
-        return await self._write(embed, attachments)
+        return await self._send(embed, attachments)
+
+    async def _pause(self, seconds: float) -> None:
+        """Keep the typing indicator alive while the words are being written."""
+        try:
+            async with self.channel.typing():
+                await asyncio.sleep(seconds)
+        except (discord.HTTPException, aiohttp.ClientError, asyncio.TimeoutError):
+            await asyncio.sleep(seconds)
 
     async def discard(self) -> None:
-        """Nothing to say after all: take the placeholder back out of the room."""
+        """Nothing to say after all: stop typing and leave the room as it was."""
         self._closed = True
         await self._stop_typing()
-        if self.message is None:
-            return
-        try:
-            if self.webhook is not None:
-                await self.webhook.delete_message(int(self.message.id))
-        except discord.HTTPException:
-            log.debug("Could not remove the typing notice", exc_info=True)
-        finally:
-            self.message = None
 
     async def _attempt(self, action, what: str):
         """Run one Discord call, waiting out a rate limit instead of losing the message."""
@@ -327,47 +247,16 @@ class CharacterTurn:
                     raise
                 await asyncio.sleep(min(2 ** attempt, 6))
 
-    async def _post(self, embed: discord.Embed,
-                    files: list[discord.File] | None = None) -> discord.WebhookMessage:
-        send_kwargs = {"username": self.character.name, "wait": True, "embed": embed}
-        if isinstance(self.channel, discord.Thread):
-            send_kwargs["thread"] = self.channel
+    async def _send(self, embed: discord.Embed,
+                    files: list[discord.File] | None = None) -> discord.Message:
+        send_kwargs: dict = {"embed": embed}
         if files:
             send_kwargs["files"] = files
-        self.message = await self._attempt(lambda: self.webhook.send(**send_kwargs), "send")
-        if self.message is None:
+        message = await self._attempt(lambda: self.channel.send(**send_kwargs), "send")
+        if message is None:
             raise RuntimeError(f"Discord did not return the sent message for {self.character.id}")
-        return self.message
-
-    async def _write(self, embed: discord.Embed,
-                     files: list[discord.File] | None = None) -> discord.WebhookMessage:
-        if self.webhook is None:
-            self.webhook = await self.webhook_factory(self.channel, self.character)
-        if self.message is None:
-            send_kwargs = {"username": self.character.name, "wait": True, "embed": embed}
-            if isinstance(self.channel, discord.Thread):
-                send_kwargs["thread"] = self.channel
-            if files:
-                send_kwargs["files"] = files
-            self.message = await self.webhook.send(**send_kwargs)
-            if self.message is None:
-                raise RuntimeError(f"Discord did not return the sent message for {self.character.id}")
-            return self.message
-        edit_kwargs = {"embed": embed}
-        if files:
-            edit_kwargs["attachments"] = list(files)
-        try:
-            self.message = await self._attempt(
-                lambda: self.webhook.edit_message(int(self.message.id), **edit_kwargs), "edit")
-        except discord.HTTPException as error:
-            if error.status not in {403, 404}:
-                raise
-            # The placeholder is gone, so the words go into a new message rather than nowhere.
-            log.warning("Placeholder could not be edited (%s); posting the answer instead",
-                        error.status)
-            self.message = None
-            return await self._post(embed, files)
-        return self.message
+        self.message = message
+        return message
 
 
 class AiraBot(commands.Bot):
@@ -381,14 +270,9 @@ class AiraBot(commands.Bot):
         self.scheduler = MessageScheduler(self._flush, debounce_ms=320, max_wait_ms=1500)
         self.tree.add_command(app_commands.Command(name="aira", description="เปิดแผงควบคุมผู้ดูแล Aira", callback=self.open_admin_panel))
         self.in_flight = 0
-        self.idle_task: asyncio.Task | None = None
-        self.last_turn_at = time.time()
-        # Each stretch of silence gets its own drawn wait; a message starts a new one.
-        self.idle_wait_minutes: float | None = None
         self._history_rebuilt = False
         # One batch is answered at a time, in the order people sent their messages.
         self.batch_lock = asyncio.Lock()
-        self.queue_tasks: set[asyncio.Task] = set()
         self.started_at = time.time()
         self.health_server = None
         self._closed = False
@@ -409,18 +293,17 @@ class AiraBot(commands.Bot):
 
     def panel_embed(self) -> discord.Embed:
         channel_id = get_response_channel_id()
+        character = load_character()
         descriptions = [
             "ตั้งค่าบอทจากแผงควบคุมนี้ได้โดยตรง",
             "",
             f"**ช่องตอบกลับ:** {f'<#{channel_id}>' if channel_id else 'ยังไม่ได้เลือก'}",
             f"**Gemini API:** {'ตั้งค่าแล้ว' if config.gemini_keys else 'ยังไม่ได้ตั้งค่า'}",
-            f"**Gemini 1:** {config.gemini1_model}",
-            f"**Gemini 2:** {config.gemini2_model}",
-            f"**Decision:** {config.decision_model}",
+            f"**Model:** {config.gemini1_model}",
             "",
-            "**ทีมผู้ช่วย:** " + ", ".join(f"{x.name} ({x.role})" for x in load_characters()),
+            f"**ตัวละคร:** {character.name}",
             "",
-            "เลือกช่องตอบกลับ ตั้งค่า Gemini API/Model หรือจัดการตัวละครจากปุ่มด้านล่าง",
+            "เลือกช่องตอบกลับ ตั้งค่า Gemini API/Model หรือแก้ไขตัวละครจากปุ่มด้านล่าง",
         ]
         embed = discord.Embed(title="Aira • Control Panel", description="\n".join(descriptions), color=0x7C6EE6)
         embed.set_footer(text="การตั้งค่าสำคัญอนุญาตเฉพาะเจ้าของแอป Discord")
@@ -463,10 +346,6 @@ class AiraBot(commands.Bot):
                     log.warning("Cannot read the channel history: Missing Read Message History")
                 except Exception:
                     log.exception("Could not rebuild the room history from Discord")
-        if config.idle_chat and channel_id and self.idle_task is None:
-            self.idle_task = asyncio.create_task(self._run_idle_loop(channel_id),
-                                                 name="aira-idle")
-            log.info("Idle openings enabled: channel=%s", channel_id)
 
     async def _backfill_room_history(self, channel) -> int:
         """Read the room back from Discord, as far as the context window reaches.
@@ -482,8 +361,9 @@ class AiraBot(commands.Bot):
                 "AND discord_message_id IS NOT NULL", (session_key,)).fetchall()
         }
         collected: list[dict] = []
+        bot_user_id = self.user.id if self.user else None
         async for message in channel.history(limit=HISTORY_SCAN_LIMIT):
-            row = _discord_row(message)
+            row = _discord_row(message, bot_user_id)
             if row is None:
                 continue
             if str(message.id) in known:
@@ -510,7 +390,6 @@ class AiraBot(commands.Bot):
                 "inFlight": self.in_flight,
                 "historyCache": store.history_cache_stats(),
                 "geminiTPM": live_token_budget.snapshot(),
-                "decisionTPM": decision_token_budget.snapshot(),
                 "assistantTPM": assistant_token_budget.snapshot(),
                 "usageToday": store.usage_today(),
                 "queue": {"answering": self.batch_lock.locked(),
@@ -534,19 +413,15 @@ class AiraBot(commands.Bot):
     async def on_message(self, message: discord.Message):
         self.liveness.note("seen")
         if message.author.id == (self.user.id if self.user else None):
-            # The bot's own lines, including the work log it posts while running tools,
-            # are not input: reading them back would make it answer itself for ever.
+            # The bot's own lines are not input: reading them back would make it answer
+            # itself for ever.
             self.liveness.note("ownWebhook")
             return
         if message.author.bot:
-            # Another bot or webhook is part of the room and its line is read like
-            # anyone else's, but it is never answered (see is_bot below).
-            if _is_character_webhook(message):
-                self.liveness.note("ownWebhook")
-                return
+            # Another bot or a webhook is never answered: Isla talks with people.
             self.liveness.note("otherBot")
-        else:
-            self.liveness.note("nonBot")
+            return
+        self.liveness.note("nonBot")
         text = message.clean_content.strip()
         if text.startswith("!"):
             self.liveness.note("command")
@@ -555,7 +430,6 @@ class AiraBot(commands.Bot):
         if not response_channel or str(message.channel.id) != response_channel:
             self.liveness.note("offChannel")
             return
-        called = self._mentions_bot(message)
         attachments = list(message.attachments)
         for sticker in message.stickers:
             sticker_url = str(sticker.url)
@@ -581,287 +455,12 @@ class AiraBot(commands.Bot):
             "reply_to_message_id": (str(reply_reference.message_id)
                                     if getattr(reply_reference, "message_id", None) else None),
             "session_key": session_key,
-            "is_bot": bool(message.author.bot),
-            "assistant_called": called,
         }
         self.scheduler.interrupt_other_sessions(session_key)
         self.scheduler.push(scheduled)
         self.liveness.note("queued")
-        if not scheduled["is_bot"]:
-            self._spawn_queue_note(message.channel, message.id, QUEUE_WAITING, message=message)
         log.info("Message received and queued: message=%s channel=%s user=%s chars=%s attachments=%s",
                  message.id, message.channel.id, message.author.id, len(text), len(attachments))
-
-    def _mentions_bot(self, message: discord.Message) -> bool:
-        """Whether the line tags the bot. Who it is aimed at is judged later."""
-        return self.user is not None and self.user in message.mentions
-
-    async def _character_webhook(self, channel, character):
-        parent = channel.parent if isinstance(channel, discord.Thread) else channel
-        if not isinstance(parent, discord.TextChannel):
-            raise RuntimeError("Character webhooks require a text channel")
-        cache_key = (parent.id, character.id)
-        cached = CHARACTER_WEBHOOKS.get(cache_key)
-        if cached is not None:
-            return cached
-        me = parent.guild.me
-        permissions = parent.permissions_for(me) if me else None
-        if not permissions or not permissions.manage_webhooks:
-            raise PermissionError("Aira needs Manage Webhooks permission in the response channel")
-        hooks = await parent.webhooks()
-        hook_name = f"Aira Character ({character.id})"
-        webhook = next((item for item in hooks
-                        if item.name == hook_name and item.user and self.user
-                        and item.user.id == self.user.id), None)
-        if webhook is None:
-            webhook = await parent.create_webhook(name=hook_name, reason="Separate Aira character identities")
-        if character.avatar_url and cache_key not in CHARACTER_WEBHOOK_AVATARS:
-            try:
-                timeout = aiohttp.ClientTimeout(total=12, connect=5)
-                async with aiohttp.ClientSession(timeout=timeout) as session:
-                    async with session.get(character.avatar_url, allow_redirects=True) as response:
-                        response.raise_for_status()
-                        content_type = response.headers.get("Content-Type", "").split(";", 1)[0].lower()
-                        if not content_type.startswith("image/"):
-                            raise ValueError(f"avatar URL returned {content_type}")
-                        avatar_bytes = await response.read()
-                if not avatar_bytes or len(avatar_bytes) > 8 * 1024 * 1024:
-                    raise ValueError("avatar image is empty or over 8 MiB")
-                updated = await webhook.edit(avatar=avatar_bytes,
-                                             reason=f"Set {character.id} character avatar")
-                if updated is not None:
-                    webhook = updated
-                CHARACTER_WEBHOOK_AVATARS.add(cache_key)
-                log.info("Character webhook avatar updated: channel=%s character=%s bytes=%s",
-                         parent.id, character.id, len(avatar_bytes))
-            except Exception:
-                log.exception("Could not set the webhook avatar: character=%s", character.id)
-        CHARACTER_WEBHOOKS[cache_key] = webhook
-        return webhook
-
-    def _spawn_queue_note(self, channel, message_id: int, emoji: str,
-                          clear: str | None = None, message=None) -> None:
-        task = asyncio.create_task(self._queue_note(channel, message_id, emoji, clear, message))
-        self.queue_tasks.add(task)
-        task.add_done_callback(self.queue_tasks.discard)
-
-    async def _queue_note(self, channel, message_id: int, emoji: str,
-                          clear: str | None = None, message=None) -> None:
-        """Mark one queued message, never letting a failed reaction stop the queue."""
-        if not isinstance(channel, (discord.TextChannel, discord.Thread)):
-            return
-        try:
-            if message is None:
-                message = await channel.fetch_message(int(message_id))
-            if emoji:
-                await message.add_reaction(emoji)
-            if clear and self.user is not None:
-                await message.remove_reaction(clear, self.user)
-        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-            log.debug("Could not mark a queued message: message=%s emoji=%s", message_id, emoji,
-                      exc_info=True)
-
-    async def _mark_batch(self, messages: list[dict], emoji: str, clear: str | None = None) -> None:
-        for item in messages:
-            message_id = item.get("discord_message_id") or item.get("message_id")
-            if not message_id or item.get("is_bot"):
-                continue
-            channel = self.get_channel(int(item["channel_id"]))
-            if channel is None:
-                continue
-            self._spawn_queue_note(channel, int(message_id), emoji, clear)
-
-    async def _run_idle_loop(self, channel_id: str) -> None:
-        """Let the playwright start a scene once the room has been quiet long enough."""
-        try:
-            while not self._closed:
-                await asyncio.sleep(60)
-                if self.in_flight or self.scheduler.has_pending():
-                    continue
-                now = datetime.now(ZoneInfo(config.timezone))
-                if quiet_hours(now):
-                    continue
-                quiet_minutes = self._quiet_minutes(str(channel_id))
-                if self.idle_wait_minutes is None:
-                    self.idle_wait_minutes = idle_target_minutes(now)
-                if not should_start(now, quiet_minutes, self.idle_wait_minutes):
-                    continue
-                channel = self.get_channel(int(channel_id))
-                if not isinstance(channel, (discord.TextChannel, discord.Thread)):
-                    continue
-                await self._try_opening(channel, quiet_minutes)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.exception("Idle loop failed; it will not continue")
-            self.idle_task = None
-
-    def _quiet_minutes(self, channel_id: str) -> float:
-        """How long the room has really been quiet.
-
-        The last stored message decides, so a restart does not hand the room a fresh
-        silence and an idle opening is not delayed by however long the process has lived.
-        """
-        newest = store.newest_message_time(group_session_key(channel_id))
-        if newest:
-            try:
-                moment = datetime.fromisoformat(newest.replace("Z", "+00:00"))
-                if moment.tzinfo is None:
-                    moment = moment.replace(tzinfo=timezone.utc)
-                return (datetime.now(timezone.utc) - moment).total_seconds() / 60
-            except ValueError:
-                log.warning("Unreadable newest message time: %s", newest)
-        return (time.time() - self.last_turn_at) / 60
-
-    async def _try_opening(self, channel, quiet_minutes: float) -> None:
-        everyone = load_characters()
-        session_key = group_session_key(str(channel.id))
-        now = datetime.now(ZoneInfo(config.timezone))
-        part = part_of_day(now)
-        day = now.date().isoformat()
-        try:
-            plan = await orchestrate_scene(
-                everyone, room_history(session_key),
-                quiet_minutes=quiet_minutes, part_of_day=part,
-                scenes_today=store.scenes_today(session_key, day),
-            )
-        except Exception:
-            log.exception("The playwright could not write a scene for the quiet room")
-            return
-        if self.scheduler.has_pending_session(session_key):
-            return
-        speaker = plan["speaker"]
-        scene = plan["scene"]
-        card = CharacterTurn(channel, speaker, self._character_webhook)
-        await card.start()
-        message = {
-            "user_id": "0", "user": "ห้องแชท", "text": "",
-            "timestamp": utc_now(), "session_key": session_key, "speakers": [],
-            "character_turn": True, "ambient": True, "opening": True, "channel": channel,
-            "idle_minutes": quiet_minutes, "scene": scene, "part_of_day": part,
-        }
-        try:
-            response = await process_character_reply(message, speaker, None, input_saved=True,
-                                                     on_tool=card.note)
-        except Exception:
-            log.exception("Opening turn failed: character=%s", speaker.id)
-            await card.discard()
-            self.last_turn_at = time.time()
-            return
-        if not response.get("text"):
-            await card.discard()
-            self.last_turn_at = time.time()
-            return
-        response["character"] = speaker
-        sent = await self._deliver_turn(channel, speaker, card, response,
-                                        {"channel_id": str(channel.id),
-                                         "user_id": "0", "user": "ห้องแชท"},
-                                        "idle")
-        store.save_scene(session_key, day, scene["topic"], speaker.id)
-        log.info("Opening scene spoken: character=%s message=%s topic=%s",
-                 speaker.id, sent.id, scene["topic"][:80])
-        self.last_turn_at = time.time()
-        self.idle_wait_minutes = None
-        await self._opening_exchange(channel, speaker, response, session_key, scene)
-
-    async def _continue_character_exchange(self, channel, speaker, first_response: dict,
-                                           session_key: str, batch_id: str = "conversation",
-                                           should_stop=None, scene: dict | None = None) -> None:
-        """Ask the AI orchestrator after every generated character turn until it says stop."""
-        characters = load_characters()
-        previous_character = speaker
-        previous_response = first_response
-        # What the last turns actually said, used to notice an exchange that is only repeating itself.
-        said: list[str] = [str(first_response.get("text") or "")]
-        turn_number = 0
-        burst_limit = random.choice(BURST_TURNS)
-
-        while True:
-            if turn_number >= burst_limit:
-                log.info("Burst finished: turns=%s limit=%s session=%s",
-                         turn_number, burst_limit, session_key)
-                break
-            if should_stop is not None and should_stop():
-                log.info("Conversation interrupted by new room activity: session=%s",
-                         session_key)
-                break
-            try:
-                decision = await orchestrate_speaker(
-                    characters, _orchestrator_history(session_key),
-                    mode="character_continuation",
-                    incoming={"user": previous_character.name,
-                              "text": str(previous_response.get("text") or ""),
-                              "is_bot": True},
-                    previous_speaker_id=previous_character.id,
-                    superseded=should_stop,
-                    session_key=session_key,
-                )
-            except Exception:
-                log.exception("AI conversation orchestration failed: previous=%s",
-                              previous_character.id)
-                break
-            if should_stop is not None and should_stop():
-                log.info("Conversation interrupted while orchestrator was deciding: session=%s",
-                         session_key)
-                break
-            nxt = decision["speaker"]
-            if nxt is None:
-                log.info("AI orchestrator ended the exchange: previous=%s reason=%s",
-                         previous_character.id, decision["reason"][:180])
-                break
-
-            turn_message = {
-                "user_id": "0", "user": previous_character.name,
-                "text": str(previous_response.get("text") or ""),
-                "character_turn": True, "timestamp": utc_now(),
-                "trigger_character": previous_character.name,
-                "trigger_character_id": previous_character.id,
-                "session_key": session_key, "channel": channel,
-            }
-            if scene:
-                # Everyone in the scene plays the same plot, not just whoever opened it.
-                turn_message["scene"] = scene
-            card = CharacterTurn(channel, nxt, self._character_webhook)
-            await card.start()
-            try:
-                response = await process_character_reply(
-                    turn_message, nxt, None, input_saved=True, on_tool=card.note)
-            except Exception:
-                log.exception("Character exchange failed: from=%s to=%s",
-                              previous_character.id, nxt.id)
-                await card.discard()
-                break
-            if not response.get("text"):
-                await card.discard()
-                log.info("Conversation ended in character silence: character=%s", nxt.id)
-                break
-
-            response["character"] = nxt
-            await self._deliver_turn(
-                channel, nxt, card, response,
-                {"channel_id": str(channel.id), "user_id": "0",
-                 "user": previous_character.name}, batch_id)
-            turn_number += 1
-            log.info("Orchestrated conversation turn: turn=%s from=%s to=%s chars=%s",
-                     turn_number, previous_character.id, nxt.id, len(response["text"]))
-            said.append(str(response["text"]))
-            previous_character = nxt
-            previous_response = response
-            repeats = [line for line in said[-3:-1]
-                       if overlap_ratio(str(response["text"]), line) >= EXCHANGE_REPEAT_RATIO]
-            if len(repeats) == len(said[-3:-1]):
-                log.info("Conversation stopped: the last turns only repeated each other "
-                         "turn=%s character=%s", turn_number, nxt.id)
-                break
-        return None
-
-    async def _opening_exchange(self, channel, speaker, response: dict,
-                                session_key: str, scene: dict | None = None) -> None:
-        """Direct the turns that follow an invented scene, in the same plot."""
-        await self._continue_character_exchange(
-            channel, speaker, response, session_key, batch_id="idle",
-            should_stop=lambda: self.scheduler.has_pending_session(session_key),
-            scene=scene)
 
     async def _flush(self, messages: list[dict]):
         if not messages or messages[0]["channel_id"] != get_response_channel_id():
@@ -873,19 +472,7 @@ class AiraBot(commands.Bot):
             # Everything that arrived while this batch waited is answered with it, so
             # five people talking at once still cost one request.
             batch = [*messages, *self.scheduler.take_pending(messages[0]["channel_id"])]
-            await self._mark_batch(batch, QUEUE_WORKING, QUEUE_WAITING)
             await self._process_batch(batch)
-
-    @staticmethod
-    def _room_transcript(session_key: str) -> str:
-        """The room as a member reads it, ended with an instruction-free excerpt."""
-        lines = []
-        for row in room_history(session_key):
-            who = row.get("character_id") or row.get("user_name") or row.get("role")
-            text = " ".join(str(row.get("text") or "").split())
-            if text:
-                lines.append(f"{who}: {text}")
-        return "\n".join(lines)
 
     def _fresh_input(self, channel_id: str) -> str:
         """Whatever people said while the turn was working, as one piece of text."""
@@ -894,23 +481,21 @@ class AiraBot(commands.Bot):
             return ""
         for item in items:
             _save_incoming_message(item)
-        lines = " ".join(f"{item.get('user_name') or item.get('user_id')}: "
+        lines = " ".join(f"{item.get('user') or item.get('user_name') or item.get('user_id')}: "
                          f"{' '.join(str(item.get('text') or '').split())}" for item in items)
         return ("มีข้อความใหม่จากคนระหว่างที่คุณกำลังทำงาน:\n" + lines[:1500]
                 + "\nทำตามที่เขาบอกต่อจากงานที่กำลังทำอยู่")
 
     async def _deliver_turn(self, channel, character, turn: CharacterTurn, response: dict,
                             last: dict, batch_id: str):
-        """Send the answer, editing the work log the turn already posted when it exists."""
+        """Send the answer once it exists, then link the stored row to what was sent."""
         sent = await turn.finish(response["text"], response.get("mood", ""),
                                  response.get("color"), response.get("image", ""),
                                  response.get("files"))
         if response.get("message_row_id"):
             store.set_discord_message_id(int(response["message_row_id"]), str(sent.id))
-        log.info("Discord webhook send succeeded: message=%s channel=%s character=%s sent_message=%s "
-                 "webhook_id=%s",
-                 batch_id, last["channel_id"], character.id, sent.id,
-                 getattr(turn.webhook, "id", None))
+        log.info("Discord send succeeded: message=%s channel=%s character=%s sent_message=%s",
+                 batch_id, last["channel_id"], character.id, sent.id)
         return sent
 
     async def _process_batch(self, messages: list[dict]):
@@ -922,8 +507,6 @@ class AiraBot(commands.Bot):
         if not isinstance(channel, (discord.TextChannel, discord.Thread)):
             return
         self.in_flight += 1
-        self.last_turn_at = time.time()
-        self.idle_wait_minutes = None
         batch_id = messages[-1].get("message_id", "unknown")
         log.info("Processing batch: last_message=%s channel=%s messages=%s",
                  batch_id, messages[-1].get("channel_id"), len(messages))
@@ -943,71 +526,31 @@ class AiraBot(commands.Bot):
                     **item,
                     "media_summary": prepared.summary if index == len(messages) - 1 else None,
                 })
-            # A retry must not answer twice: if another message is already queued for this
-            # room, its batch owns the next turn and the stale attempt is dropped.
-            def superseded() -> bool:
-                return self.scheduler.has_pending_session(incoming["session_key"])
-
-            selected = await select_characters(incoming, prepared, superseded=superseded)
-            log.info("Conversation orchestrator selected: message=%s selected=%s",
-                     batch_id, [character.id for character in selected])
-            if not selected:
-                log.info("Orchestrator found no eligible speaker: message=%s channel=%s",
-                         batch_id, last["channel_id"])
-                return
-
-            outputs = []
-            failed = []
-            for character in selected:
-                turn = CharacterTurn(channel, character, self._character_webhook)
-                try:
-                    log.info("Generating character reply: message=%s character=%s", batch_id, character.id)
-                    # Each selected character gets one initial reply; directed follow-ups run
-                    # afterward as a separate, bounded conversation.
-                    await turn.start()
-                    response = await process_character_reply(
-                        incoming, character, prepared, input_saved=True,
-                        superseded=superseded, on_tool=turn.note,
-                        # The channel is already in hand; the batch dict is not guaranteed
-                        # to carry its id, and a KeyError here lost the whole turn.
-                        next_input=lambda: self._fresh_input(str(channel.id)))
-                    if not response["text"]:
-                        await turn.discard()
-                        log.info("Character chose silence: message=%s character=%s", batch_id, character.id)
-                        continue
-                    response["character"] = character
-                    sent = await self._deliver_turn(channel, character, turn, response, last,
-                                                    batch_id)
-                    outputs.append({**response, "discord_message_id": str(sent.id)})
-                    log.info("Character reply generated: message=%s character=%s chars=%s",
-                             batch_id, character.id, len(response["text"]))
-                except Exception:
-                    failed.append(character.name)
+            character = load_character()
+            turn = CharacterTurn(channel, character)
+            try:
+                await turn.start()
+                response = await process_message(
+                    incoming, prepared, input_saved=True, on_tool=turn.note,
+                    # The channel is already in hand; the batch dict is not guaranteed
+                    # to carry its id, and a KeyError here lost the whole turn.
+                    next_input=lambda: self._fresh_input(str(channel.id)))
+                if not response["text"]:
                     await turn.discard()
-                    log.exception("Character %s failed for %s", character.id, last["user_id"])
-
-            if failed and not outputs and len(failed) == len(selected):
-                raise RuntimeError("All selected characters failed: " + ", ".join(failed))
-            if outputs:
-                # Finish the initial replies first. Then let explicit character-to-character
-                # invitations continue, without repeating anyone who already answered this batch.
-                for item in outputs:
-                    await self._continue_character_exchange(
-                        channel, item["character"], item, incoming["session_key"],
-                        batch_id=batch_id, should_stop=superseded)
-
-            if not outputs:
-                log.info("Batch finished without a reply: message=%s selected=%s failed=%s",
-                         batch_id, len(selected), len(failed))
-        except Exception as exc:
+                    log.info("Isla had nothing to say: message=%s", batch_id)
+                    return
+                response["character"] = character
+                await self._deliver_turn(channel, character, turn, response, last, batch_id)
+                log.info("Isla reply generated: message=%s chars=%s",
+                         batch_id, len(response["text"]))
+            except Exception:
+                await turn.discard()
+                raise
+        except Exception:
             log.exception("Message pipeline failed")
             try:
-                if isinstance(exc, PermissionError):
-                    await channel.send(embed=make_embed(
-                        "ต้องมีสิทธิ์ **Manage Webhooks** ในห้องนี้ก่อน บอทจึงจะตอบในชื่อผู้ช่วยแต่ละคนได้"))
-                else:
-                    await channel.send(embed=make_embed(
-                        "ประมวลผลข้อความนี้ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง"))
+                await channel.send(embed=make_embed(
+                    "ประมวลผลข้อความนี้ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง"))
             except discord.HTTPException:
                 log.exception("Could not send failure notice")
         finally:
@@ -1018,13 +561,6 @@ class AiraBot(commands.Bot):
             return
         self._closed = True
         await self.scheduler.close()
-        if self.idle_task is not None and not self.idle_task.done():
-            self.idle_task.cancel()
-            await asyncio.gather(self.idle_task, return_exceptions=True)
-            self.idle_task = None
-        if self.queue_tasks:
-            await asyncio.gather(*self.queue_tasks, return_exceptions=True)
-        self.queue_tasks.clear()
         await shutdown_pipeline()
         await self.liveness.close()
         if self.health_server:

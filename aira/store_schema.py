@@ -102,25 +102,12 @@ def initialize_database(store: Any) -> None:
         tokens INTEGER NOT NULL,
         created_at TEXT NOT NULL
     )""")
-    db.execute("""CREATE TABLE IF NOT EXISTS idle_wait(
-        session_key TEXT PRIMARY KEY,
-        next_open_at TEXT NOT NULL
-    )""")
     db.execute("""CREATE TABLE IF NOT EXISTS project_notes(
         id TEXT PRIMARY KEY,
         project TEXT NOT NULL,
         text TEXT NOT NULL,
         created_at TEXT NOT NULL
     )""")
-    db.execute("""CREATE TABLE IF NOT EXISTS scenes(
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        session_key TEXT NOT NULL,
-        day TEXT NOT NULL,
-        topic TEXT NOT NULL,
-        speaker_id TEXT NOT NULL DEFAULT '',
-        created_at TEXT NOT NULL
-    )""")
-    db.execute("CREATE INDEX IF NOT EXISTS idx_scenes_session_day ON scenes(session_key, day)")
     # The first words a character has been opening with, so a turn cannot start the same way twice.
     db.execute("""CREATE TABLE IF NOT EXISTS openings(
         character_id TEXT NOT NULL,
@@ -165,20 +152,6 @@ def initialize_database(store: Any) -> None:
         character_id TEXT NOT NULL,
         image TEXT NOT NULL,
         used_at TEXT NOT NULL
-    )""")
-    db.execute("""CREATE TABLE IF NOT EXISTS idle_state(
-        session_key TEXT PRIMARY KEY,
-        next_open_at TEXT NOT NULL,
-        last_message_id INTEGER NOT NULL DEFAULT 0
-    )""")
-    if "last_message_id" not in store._columns("idle_state"):
-        db.execute("ALTER TABLE idle_state ADD COLUMN last_message_id INTEGER NOT NULL DEFAULT 0")
-    db.execute("""CREATE TABLE IF NOT EXISTS idle_material(
-        session_key TEXT NOT NULL,
-        kind TEXT NOT NULL,
-        ref TEXT NOT NULL,
-        used_at TEXT NOT NULL,
-        PRIMARY KEY(session_key, kind, ref)
     )""")
     db.execute("CREATE INDEX IF NOT EXISTS idx_messages_timestamp ON messages(timestamp)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_messages_user_id ON messages(user_id)")
@@ -255,10 +228,6 @@ def initialize_database(store: Any) -> None:
     db.execute("""CREATE TABLE IF NOT EXISTS character_relationships(
         character_id TEXT NOT NULL, user_id TEXT NOT NULL, relationship TEXT NOT NULL,
         updated_at TEXT NOT NULL, PRIMARY KEY(character_id,user_id))""")
-    db.execute("""CREATE TABLE IF NOT EXISTS character_pair_relationships(
-        character_id TEXT NOT NULL, target_character_id TEXT NOT NULL, relationship TEXT NOT NULL,
-        updated_at TEXT NOT NULL, PRIMARY KEY(character_id,target_character_id),
-        CHECK(character_id<>target_character_id))""")
 
     for row in db.execute("SELECT user_id,bond,xp FROM user_profiles").fetchall():
         if db.execute(

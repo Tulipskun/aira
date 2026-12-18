@@ -1,9 +1,9 @@
-"""Gemini-chan: the assistant in the room, not one of the cast.
+"""Isla's tool-capable Live session: the one voice in the room.
 
-She answers questions about the code, the docs and the conversation itself. She
-runs on the tool-capable Live model, so she looks things up herself on one open
-connection and answers from what she found. Her allowance is separate, so her
-turns never take a turn away from the characters.
+The same character answers with tools when a person asks for real work, on one open
+connection, looking things up herself and answering from what she found. Her token
+allowance is separate from the character turn budget, so a long tool session cannot
+starve the room.
 """
 from __future__ import annotations
 

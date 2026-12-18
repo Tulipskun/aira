@@ -1,6 +1,6 @@
 import unittest
 
-from aira.gemini import fill_partner
+from aira.gemini_parsing import fill_partner
 
 
 class FormatTests(unittest.TestCase):

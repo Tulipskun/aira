@@ -49,7 +49,6 @@ class MemoryTests(unittest.TestCase):
                                   None, "Isla", None, "old summary", "isla")
         memory.store.db.execute("INSERT INTO user_profiles(user_id,user_name) VALUES('u1','Alice')")
         memory.store.save_character_relationship("isla", "u1", "old relationship")
-        memory.store.save_character_pair_relationship("rem", "bocchi", "old character relationship")
         memory.store.db.execute("INSERT INTO turn_state_applied VALUES('group:1','u1','old-time','old-time')")
         memory.store.db.execute("CREATE TABLE relationships(user_id TEXT PRIMARY KEY, state TEXT)")
         memory.store.db.execute("INSERT INTO relationships VALUES('u1','friend')")
@@ -62,7 +61,6 @@ class MemoryTests(unittest.TestCase):
             self.assertEqual(result["episodic_memories"], 1)
             self.assertEqual(result["user_profiles"], 1)
             self.assertEqual(result["character_relationships"], 1)
-            self.assertEqual(result["character_pair_relationships"], 1)
             self.assertEqual(result["turn_state_applied"], 1)
             self.assertEqual(result["relationships"], 1)
             self.assertEqual(memory.count_memories(), 0)
@@ -71,7 +69,6 @@ class MemoryTests(unittest.TestCase):
             self.assertEqual(memory.store.list_profiles(), [])
             self.assertEqual(memory.store.get_character_relationship("isla", "u1"),
                              "ยังไม่เคยสร้างความสัมพันธ์")
-            self.assertEqual(memory.store.get_character_pair_relationship("rem", "bocchi"), "")
             self.assertEqual(memory.store.db.execute("SELECT COUNT(*) FROM turn_state_applied").fetchone()[0], 0)
             self.assertFalse(chroma.exists())
             self.assertFalse((runtime / "gemini-thought-signatures.json").exists())

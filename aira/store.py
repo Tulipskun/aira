@@ -261,25 +261,6 @@ class Store:
                ORDER BY used_at DESC LIMIT ?""", (character_id, session_key, int(limit))).fetchall()
         return [str(row["opening"]) for row in rows]
 
-    def save_scene(self, session_key: str, day: str, topic: str, speaker_id: str) -> None:
-        """Remember what the playwright staged, so the next scene is not the same scene."""
-        self.db.execute(
-            "INSERT INTO scenes(session_key, day, topic, speaker_id, created_at) VALUES(?,?,?,?,?)",
-            (session_key, day, topic, speaker_id, utc_now()))
-
-    def scenes_today(self, session_key: str, day: str) -> list[dict]:
-        rows = self.db.execute(
-            "SELECT topic, speaker_id, created_at FROM scenes WHERE session_key=? AND day=? "
-            "ORDER BY id", (session_key, day)).fetchall()
-        return [dict(row) for row in rows]
-
-    def recent_topics(self, session_key: str, limit: int = 12) -> list[dict]:
-        """The scenes already staged, newest first: what the room has been talking about."""
-        rows = self.db.execute(
-            "SELECT topic, speaker_id, created_at FROM scenes WHERE session_key=? "
-            "ORDER BY id DESC LIMIT ?", (session_key, int(limit))).fetchall()
-        return [dict(row) for row in rows]
-
     def save_message(self, role: str, text: str, timestamp: str, session_key: str,
                      user_id: str | None = None, user_name: str | None = None,
                      file_name: str | None = None, summary: str | None = None,
@@ -345,17 +326,6 @@ class Store:
             (utc_now()[:10],)).fetchall()
         return {str(row["character_id"] or "unknown"): int(row["total"] or 0) for row in rows}
 
-    def idle_wait(self, session_key: str) -> str | None:
-        row = self.db.execute("SELECT next_open_at FROM idle_wait WHERE session_key=?",
-                              (session_key,)).fetchone()
-        return str(row["next_open_at"]) if row else None
-
-    def set_idle_wait(self, session_key: str, when: str) -> None:
-        self.db.execute(
-            """INSERT INTO idle_wait(session_key,next_open_at) VALUES(?,?)
-               ON CONFLICT(session_key) DO UPDATE SET next_open_at=excluded.next_open_at""",
-            (session_key, when))
-
     def add_project_note(self, note_id: str, project: str, text: str, created_at: str) -> None:
         self.db.execute(
             "INSERT INTO project_notes(id,project,text,created_at) VALUES(?,?,?,?)",
@@ -377,18 +347,6 @@ class Store:
                (id,text,embedding_json,user_id,timestamp,session_key,metadata_json)
                VALUES(?,?,?,?,?,?,?)""",
             (note_id, text, json.dumps(embedding), user_id, timestamp, session_key, metadata))
-
-    def newest_message_time(self, session_key: str) -> str:
-        """The latest moment the room spoke, by time rather than by insertion.
-
-        History rebuilt from Discord is written oldest-first after the live messages, so the
-        last row written is not the last thing said.
-        """
-        row = self.db.execute(
-            "SELECT timestamp FROM messages WHERE session_key=? "
-            "ORDER BY timestamp DESC, id DESC LIMIT 1",
-            (session_key,)).fetchone()
-        return str(row["timestamp"]) if row else ""
 
     def has_message(self, session_key: str, discord_message_id: str) -> bool:
         if not discord_message_id:
@@ -557,33 +515,6 @@ class Store:
             (character_id, user_id, relationship, utc_now()))
         return True
 
-    def get_character_pair_relationship(self, character_id: str, target_character_id: str) -> str:
-        row = self.db.execute(
-            "SELECT relationship FROM character_pair_relationships WHERE character_id=? AND target_character_id=?",
-            (character_id, target_character_id),
-        ).fetchone()
-        return real_relationship(row["relationship"]) if row else ""
-
-    def get_character_pair_relationships(self, character_id: str) -> dict[str, str]:
-        rows = self.db.execute(
-            "SELECT target_character_id,relationship FROM character_pair_relationships WHERE character_id=?",
-            (character_id,),
-        ).fetchall()
-        return {row["target_character_id"]: real_relationship(row["relationship"])
-                for row in rows if real_relationship(row["relationship"])}
-
-    def save_character_pair_relationship(self, character_id: str, target_character_id: str,
-                                         relationship: str) -> bool:
-        relationship = real_relationship(relationship)
-        if character_id == target_character_id or not relationship:
-            return False
-        self.db.execute("""INSERT INTO character_pair_relationships(
-            character_id,target_character_id,relationship,updated_at) VALUES(?,?,?,?)
-            ON CONFLICT(character_id,target_character_id) DO UPDATE SET
-            relationship=excluded.relationship,updated_at=excluded.updated_at""",
-            (character_id, target_character_id, relationship, utc_now()))
-        return True
-
     def apply_turn_state(self, change: dict, facts: list[dict], nicknames: list[str],
                          timestamp: str, session_key: str) -> dict:
         user_id = change["user_id"]
@@ -686,88 +617,6 @@ class Store:
     def close(self) -> None:
         self.db.close()
 
-
-    def recent_styles(self, session_key: str, limit: int = 6) -> list[str]:
-            rows = self.db.execute(
-                """SELECT ref FROM idle_material WHERE session_key=? AND kind='style'
-                   ORDER BY used_at DESC LIMIT ?""", (session_key, int(limit))).fetchall()
-            return [str(row["ref"]) for row in rows]
-
-    def recent_materials(self, session_key: str, limit: int = 8) -> list[str]:
-            rows = self.db.execute(
-                """SELECT ref FROM idle_material WHERE session_key=? AND kind='ai'
-                   ORDER BY used_at DESC LIMIT ?""", (session_key, int(limit))).fetchall()
-            return [str(row["ref"]) for row in rows]
-
-    def mark_material(self, session_key: str, kind: str, ref: str) -> None:
-            self.db.execute(
-                """INSERT OR REPLACE INTO idle_material(session_key,kind,ref,used_at)
-                   VALUES(?,?,?,?)""", (session_key, kind, ref, utc_now()))
-
-    def unused_memory(self, character_session: str, session_key: str) -> tuple[str, str] | None:
-            """A memory this character has never used as an opening, at random."""
-            for _ in range(2):
-                row = self.db.execute(
-                    """SELECT id, text FROM semantic_memories
-                       WHERE session_key=?
-                         AND id NOT IN (SELECT ref FROM idle_material
-                                        WHERE session_key=? AND kind='memory')
-                       ORDER BY RANDOM() LIMIT 1""",
-                    (character_session, session_key)).fetchone()
-                if row:
-                    return str(row["id"]), str(row["text"])
-                # everything has been used once: forget the marks and start again
-                self.db.execute(
-                    "DELETE FROM idle_material WHERE session_key=? AND kind='memory'", (session_key,))
-            return None
-
-    def old_user_line(self, session_key: str, skip_recent: int = 30) -> str:
-            """Something a member said long ago, offered as raw material."""
-            row = self.db.execute(
-                """SELECT text FROM messages
-                   WHERE session_key=? AND role='user' AND length(trim(text)) > 12
-                   ORDER BY RANDOM() LIMIT 1""", (session_key,)).fetchone()
-            return str(row["text"]) if row else ""
-
-    def save_autonomous_continuation(self, session_key: str, channel_id: str, payload: dict) -> None:
-            # Keep the routing ID in both indexed form and payload so workers can
-            # resume from get_autonomous_continuation() without a second DB lookup.
-            payload = {**payload, "channel_id": str(channel_id)}
-            encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-            self.db.execute("""INSERT INTO autonomous_continuations(session_key,channel_id,payload_json,updated_at)
-                VALUES(?,?,?,?) ON CONFLICT(session_key) DO UPDATE SET
-                channel_id=excluded.channel_id,payload_json=excluded.payload_json,updated_at=excluded.updated_at""",
-                (session_key, str(channel_id), encoded, utc_now()))
-
-    def get_autonomous_continuation(self, session_key: str) -> dict | None:
-            row = self.db.execute("SELECT payload_json FROM autonomous_continuations WHERE session_key=?",
-                                  (session_key,)).fetchone()
-            if not row:
-                return None
-            try:
-                value = json.loads(row["payload_json"])
-                return value if isinstance(value, dict) else None
-            except (ValueError, TypeError):
-                return None
-
-    def list_autonomous_continuations(self) -> list[tuple[str, str, dict]]:
-            rows = self.db.execute("SELECT session_key,channel_id,payload_json FROM autonomous_continuations").fetchall()
-            result = []
-            for row in rows:
-                try:
-                    payload = json.loads(row["payload_json"])
-                except (ValueError, TypeError):
-                    self.delete_autonomous_continuation(row["session_key"])
-                    continue
-                if isinstance(payload, dict):
-                    result.append((row["session_key"], row["channel_id"], payload))
-            return result
-
-    def delete_autonomous_continuation(self, session_key: str) -> None:
-            self.db.execute("DELETE FROM autonomous_continuations WHERE session_key=?", (session_key,))
-
-    def autonomous_continuation_count(self) -> int:
-            return int(self.db.execute("SELECT COUNT(*) FROM autonomous_continuations").fetchone()[0])
 
 
 store = Store()

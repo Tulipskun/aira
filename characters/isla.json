@@ -1,17 +1,6 @@
 {
   "id": "isla",
   "name": "Isla",
-  "aliases": [
-    "ไอล่า",
-    "ไอลา"
-  ],
   "color": "#C7A8E8",
-  "promptFile": "prompts/isla.md",
-  "enabled": true,
-  "avatarFile": "isla_01.jpg",
-  "address": {
-    "family": "",
-    "given": "ไอล่า",
-    "nickname": ""
-  }
+  "promptFile": "prompts/isla.md"
 }

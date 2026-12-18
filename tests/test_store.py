@@ -22,12 +22,6 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.db.session_key_for("1", "10"), "group:10")
         self.assertEqual(self.db.session_key_for("1", None), "user:1")
 
-    def test_the_newest_message_is_the_newest_moment_not_the_last_row_written(self):
-        self.db.save_message("model", "เพิ่งพูด", "2026-12-02T23:35:00+00:00", "group:9", None, "Isla")
-        # History rebuilt from Discord is written oldest-first, after the live messages.
-        self.db.save_message("user", "ข้อความเก่า", "2026-12-02T12:04:00+00:00", "group:9", "1", "Alice")
-        self.assertEqual(self.db.newest_message_time("group:9"), "2026-12-02T23:35:00+00:00")
-
     def test_history_is_session_scoped(self):
         now = utc_now()
         self.db.save_message("user", "private", now, "user:1", "1", "Alice")
@@ -65,38 +59,22 @@ class StoreTests(unittest.TestCase):
         self.assertEqual([row["text"] for row in self.db.get_history(10, "group:cache")], ["keep"])
 
     def test_a_placeholder_answer_never_becomes_a_relationship(self):
-        self.assertFalse(self.db.save_character_pair_relationship("isla", "rem", "ยังไม่เคยสร้างความสัมพันธ์"))
-        self.assertEqual(self.db.get_character_pair_relationship("isla", "rem"), "")
         self.assertFalse(self.db.save_character_relationship("isla", "1", "เหมือนเดิม"))
         self.assertEqual(self.db.get_character_relationship("isla", "1"), "ยังไม่เคยสร้างความสัมพันธ์")
+        self.assertTrue(self.db.save_character_relationship("isla", "1", "เราคุยกันบ่อยขึ้น"))
+        self.assertEqual(self.db.get_character_relationship("isla", "1"), "เราคุยกันบ่อยขึ้น")
 
-    def test_each_character_keeps_its_own_view_of_the_other(self):
-        self.assertTrue(self.db.save_character_pair_relationship("rem", "bocchi", "เอ็นดูที่เธอตื่นเต้นง่าย"))
-        self.assertTrue(self.db.save_character_pair_relationship("bocchi", "rem", "พี่เรมใจดีมาก"))
-        self.assertEqual(self.db.get_character_pair_relationship("rem", "bocchi"), "เอ็นดูที่เธอตื่นเต้นง่าย")
-        self.assertEqual(self.db.get_character_pair_relationship("bocchi", "rem"), "พี่เรมใจดีมาก")
-        self.assertEqual(self.db.get_character_pair_relationships("bocchi"), {"rem": "พี่เรมใจดีมาก"})
-        self.assertEqual(self.db.get_character_pair_relationship("isla", "rem"), "")
-
-    def test_character_messages_and_directed_character_relationships_are_persisted(self):
+    def test_character_messages_and_relationships_are_persisted(self):
         timestamp = utc_now()
         self.db.save_message(
-            "model", "Nova speaks", timestamp, "group:9", None, "Nova", None,
-            "Nova joined the conversation", "nova",
+            "model", "Isla speaks", timestamp, "group:9", None, "Isla", None,
+            "Isla joined the conversation", "isla",
         )
         row = self.db.get_history(10, "group:9")[0]
-        self.assertEqual(row["character_id"], "nova")
-        self.assertEqual(row["user_name"], "Nova")
-        self.db.save_character_pair_relationship("nova", "isla", "Nova thinks Isla is kind")
-        self.db.save_character_pair_relationship("isla", "nova", "Isla finds Nova energetic")
-        self.assertEqual(self.db.get_character_pair_relationship("nova", "isla"),
-                         "Nova thinks Isla is kind")
-        self.assertEqual(self.db.get_character_pair_relationship("isla", "nova"),
-                         "Isla finds Nova energetic")
-        self.assertEqual(self.db.get_character_pair_relationships("nova"),
-                         {"isla": "Nova thinks Isla is kind"})
-        self.db.save_character_pair_relationship("nova", "nova", "invalid")
-        self.assertEqual(self.db.get_character_pair_relationship("nova", "nova"), "")
+        self.assertEqual(row["character_id"], "isla")
+        self.assertEqual(row["user_name"], "Isla")
+        self.db.save_character_relationship("isla", "1", "Isla finds Alice kind")
+        self.assertEqual(self.db.get_character_relationship("isla", "1"), "Isla finds Alice kind")
 
 
     def test_character_profile_updates_are_idempotent_and_owner_scoped(self):

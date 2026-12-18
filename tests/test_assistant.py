@@ -9,33 +9,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from aira import assistant, assistant_tools
-from aira.characters import load_characters
+from aira.characters import load_character
 from aira.store import Store, utc_now
 
 
 def writer():
-    return next(item for item in load_characters() if item.id == "origami")
-
-
-
-
-
-
-
-
-
-class OpeningToolTests(unittest.IsolatedAsyncioTestCase):
-    async def test_the_room_opens_only_when_the_model_has_a_reason(self):
-        from aira import gemini
-        with patch.object(gemini, "decide_speakers",
-                          new=AsyncMock(return_value={"isla": 0.1, "origami": 0.05})):
-            self.assertEqual(await gemini.decide_opening("เงียบแล้ว", {"isla": "Isla",
-                                                                     "origami": "Chan"}), "")
-        with patch.object(gemini, "decide_speakers",
-                          new=AsyncMock(return_value={"isla": 0.9, "origami": 0.1})):
-            self.assertEqual(await gemini.decide_opening("เงียบแล้ว", {"isla": "Isla",
-                                                                     "origami": "Chan"}), "isla")
-
+    return load_character()
 
 
 
@@ -116,7 +95,6 @@ class RedactionTests(unittest.TestCase):
             discord_token="tok-abcdefghij",
             owner_id="617201465437716493",
             gemini1_keys=["AQ.Ab8RN6K7WeORuZt"],
-            gemini2_keys=[],
             embedding_keys=[],
         )
 

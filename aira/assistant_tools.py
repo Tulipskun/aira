@@ -241,7 +241,7 @@ def _write_file(path: str, content: str) -> dict:
 def _redact(text: str) -> str:
     """Never let a command print a token, a key or the owner id into the room."""
     secrets = [config.discord_token, config.owner_id, *config.gemini1_keys,
-               *config.gemini2_keys, *config.embedding_keys]
+               *config.embedding_keys]
     for value in secrets:
         if isinstance(value, str) and len(value) >= 8:
             text = text.replace(value, REDACTED)
