@@ -6,4 +6,6 @@ The integration uses the Google Gen AI Python SDK Interactions API. Requests are
 
 Isla's prompt is characters/prompts/isla.md and is re-read on every turn, so a change made in the Control Panel applies to the next message.
 
+The face frame is chosen after the reply by a small text model from the manifest of her image folder. It returns `none` unless a frame clearly matches the situation, so most turns carry no image.
+
 Payload diagnostics are disabled by default. Request and response payloads may contain conversation history, attached media, system prompts and personal information.

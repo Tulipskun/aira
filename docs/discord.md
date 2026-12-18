@@ -27,7 +27,7 @@ Each channel selected as Aira's response channel has its own conversation histor
 
 ## Message processing
 
-Message batches are grouped by session, not by user alone. Attachments are downloaded only from Discord CDN hosts over HTTPS, with redirects disabled and a byte limit. Images are EXIF-corrected and resized to a maximum 1500-pixel edge before Gemini processing. The reply is sent as an embed in Isla's colour with her mood in the footer and, when one fits the moment, a frame from her image folder. While she thinks the channel shows Discord's own typing indicator; nothing else is posted.
+Message batches are grouped by session, not by user alone. Attachments are downloaded only from Discord CDN hosts over HTTPS, with redirects disabled and a byte limit. Images are EXIF-corrected and resized to a maximum 1500-pixel edge before Gemini processing. The reply is sent as a plain text message. A frame from her image folder is attached only when one clearly fits the moment; ordinary turns have no image. While she thinks the channel shows Discord's own typing indicator; nothing else is posted.
 
 ## Health endpoint
 

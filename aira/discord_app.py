@@ -28,15 +28,13 @@ from .token_budget import assistant_token_budget, live_token_budget
 log = logging.getLogger("aira.discord")
 # The whole channel is read back; this only stops a runaway channel from paging for ever.
 HISTORY_SCAN_LIMIT = 20_000
-# The colour of everything the bot posts as itself: a notice reads as the same presence.
-EMBED_COLOR = 0x7C6EE6
 
 
 def _discord_row(message, bot_user_id: int | None) -> dict | None:
     """One Discord message as a history row, or None when it carries no conversation.
 
-    A line posted by this bot is Isla speaking and the words live in the embed
-    description. Another bot's line, or a webhook's, is not part of the conversation.
+    A line posted by this bot is Isla speaking. Another bot's line, or a webhook's,
+    is not part of the conversation.
     """
     author = getattr(message, "author", None)
     if author is None or getattr(message, "webhook_id", None):
@@ -44,12 +42,7 @@ def _discord_row(message, bot_user_id: int | None) -> dict | None:
     is_isla = bot_user_id is not None and getattr(author, "id", None) == bot_user_id
     if getattr(author, "bot", False) and not is_isla:
         return None
-    if is_isla:
-        parts = [str(getattr(embed, "description", "") or "").strip()
-                 for embed in (getattr(message, "embeds", []) or [])]
-        text = "\n".join(part for part in parts if part).strip()
-    else:
-        text = str(getattr(message, "clean_content", "") or "").strip()
+    text = str(getattr(message, "clean_content", "") or "").strip()
     attachments = list(getattr(message, "attachments", []) or [])
     if not text and not attachments:
         return None
@@ -70,14 +63,6 @@ def _discord_row(message, bot_user_id: int | None) -> dict | None:
 
 
 DISCORD_CONFIG = ROOT / ".aira" / "discord-config.json"
-
-
-def make_embed(description: str, title: str | None = None,
-               color: int = EMBED_COLOR) -> discord.Embed:
-    """The one shape every message from Aira takes, in the speaker's own colour."""
-    embed = discord.Embed(title=title, description=description, color=color)
-    embed.timestamp = discord.utils.utcnow()
-    return embed
 
 
 def _load_discord_config() -> dict:
@@ -196,27 +181,23 @@ class CharacterTurn:
         self.lines.append(call)
         log.info("Tool call during %s's turn: %s", self.character.id, call)
 
-    async def finish(self, text: str, mood: str = "", color: int | None = None,
-                     image: str = "", files: list[str] | None = None) -> discord.Message:
+    async def finish(self, text: str, image: str = "",
+                     files: list[str] | None = None) -> discord.Message:
         await self._stop_typing()
         pause = self.typing_seconds(text)
         if pause > 0:
             await self._pause(pause)
         self._closed = True
-        embed = make_embed(text, color=color if color is not None else self.character.color)
-        if mood:
-            embed.set_footer(text=f"อารมณ์: {mood[:60]}")
         attachments: list[discord.File] = []
         if image:
             path = config.images_dir / self.character.id / Path(image).name
             if path.is_file():
                 attachments.append(discord.File(path, filename=path.name))
-                embed.set_image(url=f"attachment://{path.name}")
         for item in files or []:
             path = ROOT / item
             if path.is_file():
                 attachments.append(discord.File(path, filename=path.name))
-        return await self._send(embed, attachments)
+        return await self._send(text, attachments)
 
     async def _pause(self, seconds: float) -> None:
         """Keep the typing indicator alive while the words are being written."""
@@ -247,9 +228,9 @@ class CharacterTurn:
                     raise
                 await asyncio.sleep(min(2 ** attempt, 6))
 
-    async def _send(self, embed: discord.Embed,
+    async def _send(self, text: str,
                     files: list[discord.File] | None = None) -> discord.Message:
-        send_kwargs: dict = {"embed": embed}
+        send_kwargs: dict = {"content": text}
         if files:
             send_kwargs["files"] = files
         message = await self._attempt(lambda: self.channel.send(**send_kwargs), "send")
@@ -489,8 +470,7 @@ class AiraBot(commands.Bot):
     async def _deliver_turn(self, channel, character, turn: CharacterTurn, response: dict,
                             last: dict, batch_id: str):
         """Send the answer once it exists, then link the stored row to what was sent."""
-        sent = await turn.finish(response["text"], response.get("mood", ""),
-                                 response.get("color"), response.get("image", ""),
+        sent = await turn.finish(response["text"], response.get("image", ""),
                                  response.get("files"))
         if response.get("message_row_id"):
             store.set_discord_message_id(int(response["message_row_id"]), str(sent.id))
@@ -549,8 +529,7 @@ class AiraBot(commands.Bot):
         except Exception:
             log.exception("Message pipeline failed")
             try:
-                await channel.send(embed=make_embed(
-                    "ประมวลผลข้อความนี้ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง"))
+                await channel.send(content="ประมวลผลข้อความนี้ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง")
             except discord.HTTPException:
                 log.exception("Could not send failure notice")
         finally:

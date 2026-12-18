@@ -68,11 +68,10 @@ class DiscordRowTests(unittest.TestCase):
         self.assertEqual(row["text"], "สวัสดี")
         self.assertEqual(row["discord_message_id"], "100")
 
-    def test_the_bots_own_embed_is_isla_speaking(self):
+    def test_the_bots_own_message_is_isla_speaking(self):
         message = self._message(
             author=SimpleNamespace(id=1, bot=True, name="Aira", display_name="Aira"),
-            clean_content="",
-            embeds=[SimpleNamespace(description="ได้เลยค่ะ", title=None)],
+            clean_content="ได้เลยค่ะ",
         )
         row = discord_app._discord_row(message, bot_user_id=1)
         self.assertEqual(row["role"], "model")
@@ -315,21 +314,15 @@ class CharacterTurnTests(unittest.IsolatedAsyncioTestCase):
         await turn.finish("ได้เลยค่ะ")
         self.assertEqual(channel.active_typing, 0)
         channel.send.assert_awaited_once()
-        self.assertEqual(channel.send.await_args.kwargs["embed"].description, "ได้เลยค่ะ")
+        self.assertEqual(channel.send.await_args.kwargs["content"], "ได้เลยค่ะ")
 
-    async def test_the_answer_lands_in_her_colour_with_her_mood(self):
+    async def test_the_answer_is_a_plain_text_message(self):
         turn, channel = self._turn()
-        await turn.finish("สวัสดีค่ะ", mood="ดีใจ")
-        embed = channel.send.await_args.kwargs["embed"]
-        self.assertEqual(embed.description, "สวัสดีค่ะ")
-        self.assertEqual(embed.colour.value, ISLA.color)
-        self.assertEqual(embed.footer.text, "อารมณ์: ดีใจ")
-        self.assertNotIn("files", channel.send.await_args.kwargs)
-
-    async def test_a_colour_from_the_turn_overrides_hers(self):
-        turn, channel = self._turn()
-        await turn.finish("สวัสดีค่ะ", color=0x112233)
-        self.assertEqual(channel.send.await_args.kwargs["embed"].colour.value, 0x112233)
+        await turn.finish("สวัสดีค่ะ")
+        kwargs = channel.send.await_args.kwargs
+        self.assertEqual(kwargs["content"], "สวัสดีค่ะ")
+        self.assertNotIn("embed", kwargs)
+        self.assertNotIn("files", kwargs)
 
     async def test_the_pause_grows_with_the_words_inside_a_range(self):
         turn = discord_app.CharacterTurn(FakeChannel(), ISLA)
@@ -355,7 +348,8 @@ class CharacterTurnTests(unittest.IsolatedAsyncioTestCase):
                 await turn.finish("ดูนี่ค่ะ", image="images/isla/frame.png")
         kwargs = channel.send.await_args.kwargs
         self.assertEqual(len(kwargs["files"]), 1)
-        self.assertEqual(kwargs["embed"].image.url, "attachment://frame.png")
+        self.assertEqual(kwargs["content"], "ดูนี่ค่ะ")
+        self.assertNotIn("embed", kwargs)
 
     async def test_a_workspace_file_is_attached(self):
         turn, channel = self._turn()
@@ -373,7 +367,6 @@ class CharacterTurnTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(discord_app.config, "images_dir", Path("/nonexistent")):
             await turn.finish("ดูนี่ค่ะ", image="images/isla/missing.png")
         self.assertNotIn("files", channel.send.await_args.kwargs)
-        self.assertIsNone(channel.send.await_args.kwargs["embed"].image.url)
 
     async def test_a_rate_limited_send_is_retried_and_the_answer_lands(self):
         turn, channel = self._turn()
@@ -447,17 +440,15 @@ class BatchPipelineTests(unittest.IsolatedAsyncioTestCase):
         bot = AiraBot()
         channel = FakeChannel()
         process = AsyncMock(return_value={
-            "text": "ได้เลยค่ะ", "mood": "ยิ้ม", "color": None, "image": "",
-            "files": None, "message_row_id": 77,
+            "text": "ได้เลยค่ะ", "image": "", "files": None, "message_row_id": 77,
         })
         set_id = MagicMock()
         with contextlib_patches(self._patches(bot, channel, process, set_id)):
             await bot._process_batch(self._batch())
         channel.send.assert_awaited_once()
-        embed = channel.send.await_args.kwargs["embed"]
-        self.assertEqual(embed.description, "ได้เลยค่ะ")
-        self.assertEqual(embed.colour.value, ISLA.color)
-        self.assertEqual(embed.footer.text, "อารมณ์: ยิ้ม")
+        kwargs = channel.send.await_args.kwargs
+        self.assertEqual(kwargs["content"], "ได้เลยค่ะ")
+        self.assertNotIn("embed", kwargs)
         self.assertEqual(channel.active_typing, 0)
         set_id.assert_called_once_with(77, "4242")
         await bot.close()
@@ -498,7 +489,7 @@ class BatchPipelineTests(unittest.IsolatedAsyncioTestCase):
             await bot._process_batch(self._batch())
         self.assertEqual(channel.active_typing, 0)
         channel.send.assert_awaited_once()
-        self.assertIn("ไม่สำเร็จ", channel.send.await_args.kwargs["embed"].description)
+        self.assertIn("ไม่สำเร็จ", channel.send.await_args.kwargs["content"])
         await bot.close()
 
     async def test_fresh_input_saves_and_returns_what_arrived_mid_turn(self):
@@ -522,8 +513,8 @@ class HistoryRebuildTests(unittest.IsolatedAsyncioTestCase):
     def _message(self, number, text, bot_own=False, reference=None):
         if bot_own:
             author = SimpleNamespace(id=1, bot=True, name="Aira", display_name="Aira")
-            embeds = [SimpleNamespace(description=text, title=None)]
-            clean = ""
+            embeds = []
+            clean = text
         else:
             author = SimpleNamespace(id=900 + number, bot=False,
                                      name=f"human{number}", display_name=f"Human{number}")
