@@ -2,8 +2,8 @@
 
 Each image must show one character with the whole face inside the picture, the
 face roughly in the middle, and the face taking a reasonable share of the frame.
-The judgement comes from gemini-3.8-flash, the same reader class the bot uses for
-emotion/image selection, so a set can be checked without regenerating it.
+The judgement uses the configured main model, so a set can be checked without
+regenerating it.
 
     python scripts/verify_images.py isla            # audit Isla's folder
     python scripts/verify_images.py --all           # audit every folder
@@ -21,8 +21,9 @@ from google.genai import types
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 from aira import gemini  # noqa: E402  (reuses the configured API keys)
+from aira.config import config  # noqa: E402
 
-MODEL = "models/gemini-3.8-flash"
+MODEL = "models/" + config.gemini1_model
 IMAGES = pathlib.Path(__file__).resolve().parent.parent / "images"
 EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 BATCH = 5

@@ -105,7 +105,7 @@ class GeminiRequestTests(unittest.TestCase):
                 cfg = config_module.Config()
                 self.assertEqual(cfg.gemini1_model, "gemini-3.8-live-extended-thinking")
 
-    def test_emotion_model_never_uses_flash_lite(self):
+    def test_emotion_model_is_disabled_and_no_flash_model_is_used(self):
         import json
         import tempfile
         from pathlib import Path
@@ -113,15 +113,19 @@ class GeminiRequestTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             settings_path = Path(directory) / "settings.json"
             with patch.object(config_module, "SETTINGS_PATH", settings_path):
-                self.assertEqual(config_module.Config().emotion_model, "gemini-3.8-flash")
+                cfg = config_module.Config()
+                self.assertEqual(cfg.emotion_model, "")
+                self.assertNotIn("flash", cfg.gemini1_model.lower())
+                self.assertNotIn("flash", cfg.assistant_model.lower())
+                self.assertNotIn("flash", cfg.web_search_model.lower())
             settings_path.write_text(json.dumps({"emotionModel": "gemini-3.5-flash-lite"}),
                                      encoding="utf-8")
             with patch.object(config_module, "SETTINGS_PATH", settings_path):
-                self.assertEqual(config_module.Config().emotion_model, "gemini-3.8-flash")
-            settings_path.write_text(json.dumps({"emotionModel": "custom-flash-model"}),
+                self.assertEqual(config_module.Config().emotion_model, "")
+            settings_path.write_text(json.dumps({"emotionModel": "custom-model-a"}),
                                      encoding="utf-8")
             with patch.object(config_module, "SETTINGS_PATH", settings_path):
-                self.assertEqual(config_module.Config().emotion_model, "custom-flash-model")
+                self.assertEqual(config_module.Config().emotion_model, "custom-model-a")
 
     def test_legacy_default_model_is_upgraded_but_custom_model_is_preserved(self):
         import json

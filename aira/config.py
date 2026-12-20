@@ -38,9 +38,10 @@ def _load_panel_settings() -> dict:
 
 
 def _setting(key: str, default): return _load_panel_settings().get(key, default)
-def _model_setting(key: str, default: str, legacy_defaults: tuple[str, ...]) -> str:
+def _model_setting(key: str, default: str) -> str:
     value = str(_setting(key, default)).strip()
-    if value in legacy_defaults or "lite" in value.lower():
+    lowered = value.lower()
+    if not value or "lite" in lowered or "flash" in lowered:
         return default
     return value
 def _split_keys(value) -> list[str]:
@@ -94,24 +95,22 @@ class Config:
         ("AIRA_EMBEDDING_KEYS", "AIRA_GEMINI_KEYS", "GEMINI_API_KEY"),
         ("embeddingApiKeys", "geminiApiKeys")))
     gemini1_model: str = field(default_factory=lambda: _model_setting(
-        "gemini1Model", "gemini-3.8-live-extended-thinking",
-        ("gemini-3.8-flash",)))
+        "gemini1Model", "gemini-3.8-live-extended-thinking"))
     # The cast speaks on the thinking model, which only returns its JSON answer at
     # MEDIUM: at HIGH it finishes thinking after the turn closes and speaks prose.
     cast_thinking_level: str = field(default_factory=lambda: str(
         _setting("castThinkingLevel", "MEDIUM")))
-    assistant_model: str = field(default_factory=lambda: str(
-        _setting("assistantModel", "gemini-3.8-live")))
-    # The emotion and the expression frame are read off a finished reply by a
-    # separate text model, because the Live model answers with speech rather than fields.
-    # Flash-Lite models are not allowed for this deployment; a stale panel value falls
-    # back to the standard Flash model.
+    assistant_model: str = field(default_factory=lambda: _model_setting(
+        "assistantModel", "gemini-3.8-live"))
+    # No extra Flash/Lite model is used for emotion or frames: the main Live model is
+    # the only conversation model authorised here. Empty disables the extra call.
     emotion_model: str = field(default_factory=lambda: (
-        lambda value: value if value and "lite" not in value.lower() else "gemini-3.8-flash"
-    )(str(_setting("emotionModel", "gemini-3.8-flash")).strip()))
-    # Search runs on a model that can be given Google Search grounding.
-    web_search_model: str = field(default_factory=lambda: str(
-        _setting("webSearchModel", "gemini-2.5-flash-native-audio-latest")))
+        lambda value: value if value and "lite" not in value.lower() and "flash" not in value.lower()
+        else ""
+    )(str(_setting("emotionModel", "")).strip()))
+    # Search runs on a Live model; Flash/Lite settings are not accepted.
+    web_search_model: str = field(default_factory=lambda: _model_setting(
+        "webSearchModel", "gemini-3.8-live"))
     embedding_model: str = field(default_factory=lambda: str(_setting("embeddingModel", "gemini-embedding-2")))
     embedding_dimension: int = field(default_factory=lambda: int(_setting("embeddingDimension", 768)))
     sqlite_path: Path = field(default_factory=lambda: _resolve_path(".aira/aira.db"))

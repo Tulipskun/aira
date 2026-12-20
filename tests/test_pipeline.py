@@ -293,6 +293,7 @@ class EmotionTests(unittest.IsolatedAsyncioTestCase):
 
         client = SimpleNamespace(aio=SimpleNamespace(models=FakeModels()))
         with patch.object(gemini, "_live_client", return_value=client), \
+             patch.object(gemini.config, "emotion_model", "test-model"), \
              patch.object(gemini, "_image_names",
                           return_value=["isla_01.png", "isla_02.png"]):
             emotion = await gemini.describe_emotion("เจอแล้ว!", "isla")
@@ -309,6 +310,7 @@ class EmotionTests(unittest.IsolatedAsyncioTestCase):
 
         client = SimpleNamespace(aio=SimpleNamespace(models=FakeModels()))
         with patch.object(gemini, "_live_client", return_value=client), \
+             patch.object(gemini.config, "emotion_model", "test-model"), \
              patch.object(gemini, "_image_names", return_value=["x.png"]):
             emotion = await gemini.describe_emotion("ok", "isla")
         # A picture that is not in the catalogue is not a face she can make.

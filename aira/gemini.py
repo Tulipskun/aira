@@ -403,6 +403,9 @@ async def describe_emotion(text: str, character_id: str, model: str | None = Non
     spoken = str(text or "").strip()
     if not spoken:
         return {"mood": "", "color": None, "image": ""}
+    chosen_model = str(model or config.emotion_model or "").strip()
+    if not chosen_model or "lite" in chosen_model.lower() or "flash" in chosen_model.lower():
+        return {"mood": "", "color": None, "image": ""}
     catalog = _image_catalog_prompt(character_id, exclude)
     client = _live_client("gemini1")
     situation = []
@@ -417,7 +420,7 @@ async def describe_emotion(text: str, character_id: str, model: str | None = Non
     try:
         response = await asyncio.wait_for(
             client.aio.models.generate_content(
-                model=model or config.emotion_model,
+                model=chosen_model,
                 contents=prompt,
                 config=types.GenerateContentConfig(response_mime_type="application/json")),
             timeout=20.0)
