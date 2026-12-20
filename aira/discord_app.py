@@ -5,6 +5,7 @@ import contextlib
 import json
 import logging
 import mimetypes
+import os
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -246,7 +247,8 @@ class AiraBot(commands.Bot):
         intents.guilds = True
         intents.guild_messages = True
         intents.message_content = True
-        super().__init__(command_prefix="!", intents=intents, help_command=None)
+        proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY") or None
+        super().__init__(command_prefix="!", intents=intents, help_command=None, proxy=proxy)
         self.owner_id = int(config.owner_id) if config.owner_id.isdigit() else None
         self.scheduler = MessageScheduler(self._flush, debounce_ms=320, max_wait_ms=1500)
         self.tree.add_command(app_commands.Command(name="aira", description="เปิดแผงควบคุมผู้ดูแล Aira", callback=self.open_admin_panel))
