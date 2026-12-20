@@ -109,7 +109,7 @@ class ChannelSelectInteractionTests(unittest.IsolatedAsyncioTestCase):
         self.view = PanelView(self.bot)
         self.select = next(item for item in self.view.children if isinstance(item, discord.ui.ChannelSelect))
         self.bot.is_owner = lambda user_id: True
-        self.bot.panel_embed = lambda: discord.Embed(title="updated")
+        self.bot.panel_content = lambda: "updated"
 
     async def asyncTearDown(self):
         await self.bot.close()
@@ -205,11 +205,12 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
              patch.object(discord_app, "load_character", return_value=ISLA), \
              patch.object(discord_app.config, "gemini_keys", ["key"]), \
              patch.object(discord_app.config, "gemini1_model", "gemini-test"):
-            embed = self.bot.panel_embed()
-        self.assertIn("<#9>", embed.description)
-        self.assertIn("ตั้งค่าแล้ว", embed.description)
-        self.assertIn("gemini-test", embed.description)
-        self.assertIn("Isla", embed.description)
+            content = self.bot.panel_content()
+        self.assertIn("Aira • Control Panel", content)
+        self.assertIn("<#9>", content)
+        self.assertIn("ตั้งค่าแล้ว", content)
+        self.assertIn("gemini-test", content)
+        self.assertIn("Isla", content)
 
     async def test_only_the_owner_opens_the_panel(self):
         self.bot.owner_id = 10
@@ -223,7 +224,8 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
                                   response=SimpleNamespace(send_message=AsyncMock()))
         await self.bot.open_admin_panel(allowed)
         kwargs = allowed.response.send_message.await_args.kwargs
-        self.assertIn("Aira • Control Panel", kwargs["embed"].title)
+        self.assertIn("Aira • Control Panel", kwargs["content"])
+        self.assertNotIn("embed", kwargs)
         self.assertIsInstance(kwargs["view"], PanelView)
         self.assertTrue(kwargs["ephemeral"])
 

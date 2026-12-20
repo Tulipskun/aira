@@ -27,7 +27,7 @@ On first start, paste the Discord bot token and Discord owner user ID into Conso
 
 After login, run /aira to open the private owner-only panel. Configure Gemini API keys, model names, response channel and Isla's prompt there. Panel settings are stored privately in .aira/settings.json.
 
-Invite the bot with bot and applications.commands OAuth scopes. Grant View Channels, Send Messages, Read Message History, Embed Links and Attach Files. Enable Message Content Intent in the Discord Developer Portal.
+Invite the bot with bot and applications.commands OAuth scopes. Grant View Channels, Send Messages, Read Message History and Attach Files. Enable Message Content Intent in the Discord Developer Portal.
 
 ## Persistent data
 

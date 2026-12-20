@@ -118,7 +118,7 @@ class PanelView(discord.ui.View):
     async def refresh_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not await self._ensure_owner(interaction):
             return
-        await interaction.response.edit_message(embed=self.bot_ref.panel_embed(), view=self)
+        await interaction.response.edit_message(content=self.bot_ref.panel_content(), view=self)
 
     @discord.ui.select(
         cls=discord.ui.ChannelSelect,
@@ -153,7 +153,7 @@ class PanelView(discord.ui.View):
             else:
                 from . import discord_app
                 discord_app.set_response_channel_id(str(selected.id))
-            await interaction.edit_original_response(embed=self.bot_ref.panel_embed(), view=self)
+            await interaction.edit_original_response(content=self.bot_ref.panel_content(), view=self)
         except (discord.HTTPException, OSError, ValueError):
             log.exception("Failed to save selected response channel")
             await interaction.followup.send("บันทึกห้องไม่สำเร็จ กรุณาลองใหม่อีกครั้ง", ephemeral=True)

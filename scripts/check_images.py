@@ -4,8 +4,7 @@ Three things are checked at once, because they fail independently: whether the h
 whether the person in the picture is the character whose folder it sits in, and how the picture is
 framed. Nothing is deleted here; the frames that fail are named so a person decides.
 
-    PYTHONPATH=. .venv/bin/python scripts/check_images.py            # every character
-    PYTHONPATH=. .venv/bin/python scripts/check_images.py rem isla   # only these
+    PYTHONPATH=. .venv/bin/python scripts/check_images.py            # Isla
 """
 
 from __future__ import annotations
@@ -29,10 +28,6 @@ PER_CALL_PIXELS = 900
 
 WHO = {
     "isla": "Isla from Plastic Memories (long white hair, red eyes, white and navy uniform)",
-    "rem": "Rem from Re:Zero (short light-blue hair over one eye, blue eyes, maid outfit, and in her "
-           "oni form a single horn on her forehead with blood — both forms are Rem)",
-    "bocchi": "Hitori Gotoh, Bocchi, from Bocchi the Rock (pink hair, pink tracksuit, guitar)",
-    "origami": "Tobiichi Origami from Date A Live (short white hair, blue eyes, AST uniform)",
 }
 
 QUESTION = """Look at each numbered picture and answer with exactly one line per picture, nothing else:

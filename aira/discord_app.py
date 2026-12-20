@@ -270,12 +270,13 @@ class AiraBot(commands.Bot):
         if not self.is_owner(interaction.user.id):
             await interaction.response.send_message("คำสั่งนี้ใช้ได้เฉพาะเจ้าของบอท", ephemeral=True)
             return
-        await interaction.response.send_message(embed=self.panel_embed(), view=PanelView(self), ephemeral=True)
+        await interaction.response.send_message(content=self.panel_content(), view=PanelView(self), ephemeral=True)
 
-    def panel_embed(self) -> discord.Embed:
+    def panel_content(self) -> str:
         channel_id = get_response_channel_id()
         character = load_character()
-        descriptions = [
+        lines = [
+            "**Aira • Control Panel**",
             "ตั้งค่าบอทจากแผงควบคุมนี้ได้โดยตรง",
             "",
             f"**ช่องตอบกลับ:** {f'<#{channel_id}>' if channel_id else 'ยังไม่ได้เลือก'}",
@@ -285,10 +286,9 @@ class AiraBot(commands.Bot):
             f"**ตัวละคร:** {character.name}",
             "",
             "เลือกช่องตอบกลับ ตั้งค่า Gemini API/Model หรือแก้ไขตัวละครจากปุ่มด้านล่าง",
+            "การตั้งค่าสำคัญอนุญาตเฉพาะเจ้าของแอป Discord",
         ]
-        embed = discord.Embed(title="Aira • Control Panel", description="\n".join(descriptions), color=0x7C6EE6)
-        embed.set_footer(text="การตั้งค่าสำคัญอนุญาตเฉพาะเจ้าของแอป Discord")
-        return embed
+        return "\n".join(lines)
 
     async def setup_hook(self):
         from .memory import (

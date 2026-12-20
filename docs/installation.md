@@ -32,8 +32,8 @@ the environment takes precedence.
 
 Enable Message Content Intent in the Discord Developer Portal. Invite the bot with the
 `bot` and `applications.commands` scopes and grant View Channels, Send Messages, Read
-Message History, Embed Links and Attach Files. Isla replies under the bot's own account;
-no webhook permission is needed.
+Message History and Attach Files. Isla replies under the bot's own account as plain text;
+no webhook or embed permission is needed.
 
 ## Process supervision
 
