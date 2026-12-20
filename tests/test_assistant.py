@@ -85,6 +85,58 @@ class LiveInputTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ตอบแล้วค่ะ", reply)
 
 
+class FastTurnCompleteTests(unittest.IsolatedAsyncioTestCase):
+    """A finished answer does not sit idle for the tool-call grace period."""
+
+    async def test_turn_complete_returns_the_answer_without_waiting(self):
+        replies = asyncio.Queue()
+
+        class FakeSession:
+            async def send_client_content(self, turns, turn_complete=True):
+                pass
+
+            def receive(self):
+                return self
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                return await replies.get()
+
+        class FakeLive:
+            def connect(self, model=None, config=None):
+                session = FakeSession()
+
+                class Cm:
+                    async def __aenter__(self_inner):
+                        return session
+
+                    async def __aexit__(self_inner, *exc):
+                        return False
+                return Cm()
+
+        class FakeClient:
+            aio = type("Aio", (), {"live": FakeLive()})()
+
+        async def produce():
+            await replies.put(type("Msg", (), {"server_content": SimpleNamespace(
+                output_transcription=SimpleNamespace(text="เสร็จแล้วค่ะ"),
+                turn_complete=True)})())
+
+        with patch.object(assistant.gemini, "live_client", new=lambda *a, **k: FakeClient()), \
+             patch.object(assistant, "INPUT_CHECK_SECONDS", 5.0), \
+             patch.object(assistant, "QUIET_SECONDS", 30.0), \
+             patch.object(assistant, "assistant_token_budget") as budget, \
+             patch.object(assistant.store, "record_usage", new=lambda *a, **k: None):
+            budget.reserve = AsyncMock(return_value=object())
+            budget.settle = AsyncMock()
+            task = asyncio.create_task(produce())
+            reply = await asyncio.wait_for(assistant.respond("สวัสดี", "group:1", writer()), 2.0)
+            await task
+        self.assertEqual(reply, "เสร็จแล้วค่ะ")
+
+
 class RedactionTests(unittest.TestCase):
     """A secret is never printed into the room, and the notice does not name it."""
 
