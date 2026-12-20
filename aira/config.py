@@ -40,7 +40,9 @@ def _load_panel_settings() -> dict:
 def _setting(key: str, default): return _load_panel_settings().get(key, default)
 def _model_setting(key: str, default: str, legacy_defaults: tuple[str, ...]) -> str:
     value = str(_setting(key, default)).strip()
-    return default if value in legacy_defaults else value
+    if value in legacy_defaults or "lite" in value.lower():
+        return default
+    return value
 def _split_keys(value) -> list[str]:
     if isinstance(value, list): return [str(x).strip() for x in value if str(x).strip()]
     return [x.strip() for x in str(value or "").split(",") if x.strip()]
@@ -93,17 +95,20 @@ class Config:
         ("embeddingApiKeys", "geminiApiKeys")))
     gemini1_model: str = field(default_factory=lambda: _model_setting(
         "gemini1Model", "gemini-3.8-live-extended-thinking",
-        ("gemini-3.1-flash-lite", "gemini-3.8-flash")))
+        ("gemini-3.8-flash",)))
     # The cast speaks on the thinking model, which only returns its JSON answer at
     # MEDIUM: at HIGH it finishes thinking after the turn closes and speaks prose.
     cast_thinking_level: str = field(default_factory=lambda: str(
         _setting("castThinkingLevel", "MEDIUM")))
     assistant_model: str = field(default_factory=lambda: str(
         _setting("assistantModel", "gemini-3.8-live")))
-    # The emotion and the expression frame are read off a finished reply by a small
-    # text model, because the Live model answers with speech rather than fields.
-    emotion_model: str = field(default_factory=lambda: str(
-        _setting("emotionModel", "gemini-3.5-flash-lite")))
+    # The emotion and the expression frame are read off a finished reply by a
+    # separate text model, because the Live model answers with speech rather than fields.
+    # Flash-Lite models are not allowed for this deployment; a stale panel value falls
+    # back to the standard Flash model.
+    emotion_model: str = field(default_factory=lambda: (
+        lambda value: value if value and "lite" not in value.lower() else "gemini-3.8-flash"
+    )(str(_setting("emotionModel", "gemini-3.8-flash")).strip()))
     # Search runs on a model that can be given Google Search grounding.
     web_search_model: str = field(default_factory=lambda: str(
         _setting("webSearchModel", "gemini-2.5-flash-native-audio-latest")))

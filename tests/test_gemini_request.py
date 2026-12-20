@@ -105,6 +105,24 @@ class GeminiRequestTests(unittest.TestCase):
                 cfg = config_module.Config()
                 self.assertEqual(cfg.gemini1_model, "gemini-3.8-live-extended-thinking")
 
+    def test_emotion_model_never_uses_flash_lite(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        import aira.config as config_module
+        with tempfile.TemporaryDirectory() as directory:
+            settings_path = Path(directory) / "settings.json"
+            with patch.object(config_module, "SETTINGS_PATH", settings_path):
+                self.assertEqual(config_module.Config().emotion_model, "gemini-3.8-flash")
+            settings_path.write_text(json.dumps({"emotionModel": "gemini-3.5-flash-lite"}),
+                                     encoding="utf-8")
+            with patch.object(config_module, "SETTINGS_PATH", settings_path):
+                self.assertEqual(config_module.Config().emotion_model, "gemini-3.8-flash")
+            settings_path.write_text(json.dumps({"emotionModel": "custom-flash-model"}),
+                                     encoding="utf-8")
+            with patch.object(config_module, "SETTINGS_PATH", settings_path):
+                self.assertEqual(config_module.Config().emotion_model, "custom-flash-model")
+
     def test_legacy_default_model_is_upgraded_but_custom_model_is_preserved(self):
         import json
         import tempfile
