@@ -12,7 +12,7 @@ from aira import discord_app
 from aira.characters import Character
 from aira.discord_app import AiraBot, PanelView
 
-ISLA = Character("isla", "Isla", Path("isla.md"), 0xC7A8E8)
+LILY = Character("lily", "Lily", Path("lily.md"), 0xC7A8E8)
 
 
 class FakeChannel:
@@ -68,7 +68,7 @@ class DiscordRowTests(unittest.TestCase):
         self.assertEqual(row["text"], "สวัสดี")
         self.assertEqual(row["discord_message_id"], "100")
 
-    def test_the_bots_own_message_is_isla_speaking(self):
+    def test_the_bots_own_message_is_lily_speaking(self):
         message = self._message(
             author=SimpleNamespace(id=1, bot=True, name="Aira", display_name="Aira"),
             clean_content="ได้เลยค่ะ",
@@ -76,8 +76,8 @@ class DiscordRowTests(unittest.TestCase):
         row = discord_app._discord_row(message, bot_user_id=1)
         self.assertEqual(row["role"], "model")
         self.assertIsNone(row["user_id"])
-        self.assertEqual(row["user_name"], "Isla")
-        self.assertEqual(row["character_id"], "isla")
+        self.assertEqual(row["user_name"], "Lily")
+        self.assertEqual(row["character_id"], "lily")
         self.assertEqual(row["text"], "ได้เลยค่ะ")
 
     def test_another_bot_or_a_webhook_is_not_part_of_the_room(self):
@@ -200,9 +200,9 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.bot.close()
 
-    def test_the_panel_shows_the_channel_the_key_and_isla(self):
+    def test_the_panel_shows_the_channel_the_key_and_lily(self):
         with patch.object(discord_app, "get_response_channel_id", return_value="9"), \
-             patch.object(discord_app, "load_character", return_value=ISLA), \
+             patch.object(discord_app, "load_character", return_value=LILY), \
              patch.object(discord_app.config, "gemini_keys", ["key"]), \
              patch.object(discord_app.config, "gemini1_model", "gemini-test"):
             content = self.bot.panel_content()
@@ -210,7 +210,7 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<#9>", content)
         self.assertIn("ตั้งค่าแล้ว", content)
         self.assertIn("gemini-test", content)
-        self.assertIn("Isla", content)
+        self.assertIn("Lily", content)
 
     async def test_only_the_owner_opens_the_panel(self):
         self.bot.owner_id = 10
@@ -297,11 +297,11 @@ class BatchingTests(unittest.IsolatedAsyncioTestCase):
 
 
 class CharacterTurnTests(unittest.IsolatedAsyncioTestCase):
-    """Isla answers like a person: typing, a pause, one message in her own colour."""
+    """Lily answers like a person: typing, a pause, one message in her own colour."""
 
     def _turn(self):
         channel = FakeChannel()
-        turn = discord_app.CharacterTurn(channel, ISLA)
+        turn = discord_app.CharacterTurn(channel, LILY)
         turn.typing_seconds = lambda text: 0.0
         return turn, channel
 
@@ -327,7 +327,7 @@ class CharacterTurnTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("files", kwargs)
 
     async def test_the_pause_grows_with_the_words_inside_a_range(self):
-        turn = discord_app.CharacterTurn(FakeChannel(), ISLA)
+        turn = discord_app.CharacterTurn(FakeChannel(), LILY)
         self.assertEqual(turn.typing_seconds(""), turn.MIN_TYPING_SECONDS)
         self.assertEqual(turn.typing_seconds("a" * 400), turn.MAX_TYPING_SECONDS)
         self.assertAlmostEqual(turn.typing_seconds("a" * 100),
@@ -343,11 +343,11 @@ class CharacterTurnTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_frame_image_is_attached_from_her_folder(self):
         turn, channel = self._turn()
         with tempfile.TemporaryDirectory() as directory:
-            folder = Path(directory) / "isla"
+            folder = Path(directory) / "lily"
             folder.mkdir()
             (folder / "frame.png").write_bytes(b"png-bytes")
             with patch.object(discord_app.config, "images_dir", Path(directory)):
-                await turn.finish("ดูนี่ค่ะ", image="images/isla/frame.png")
+                await turn.finish("ดูนี่ค่ะ", image="images/lily/frame.png")
         kwargs = channel.send.await_args.kwargs
         self.assertEqual(len(kwargs["files"]), 1)
         self.assertEqual(kwargs["content"], "ดูนี่ค่ะ")
@@ -367,7 +367,7 @@ class CharacterTurnTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_missing_image_is_not_attached(self):
         turn, channel = self._turn()
         with patch.object(discord_app.config, "images_dir", Path("/nonexistent")):
-            await turn.finish("ดูนี่ค่ะ", image="images/isla/missing.png")
+            await turn.finish("ดูนี่ค่ะ", image="images/lily/missing.png")
         self.assertNotIn("files", channel.send.await_args.kwargs)
 
     async def test_a_rate_limited_send_is_retried_and_the_answer_lands(self):
@@ -400,11 +400,11 @@ class CharacterTurnTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_tool_calls_are_logged_but_never_posted(self):
         turn, channel = self._turn()
-        await turn.note(ISLA, 'read_file("aira/pipeline.py")')
+        await turn.note(LILY, 'read_file("aira/pipeline.py")')
         self.assertEqual(turn.lines, ['read_file("aira/pipeline.py")'])
         channel.send.assert_not_awaited()
         await turn.finish("ได้เลยค่ะ")
-        await turn.note(ISLA, 'bash("ls")')
+        await turn.note(LILY, 'bash("ls")')
         self.assertEqual(turn.lines, ['read_file("aira/pipeline.py")'])
 
     async def test_another_characters_call_is_ignored(self):
@@ -432,7 +432,7 @@ class BatchPipelineTests(unittest.IsolatedAsyncioTestCase):
             patch.object(discord_app, "prepare_attachments",
                          new=AsyncMock(return_value=SimpleNamespace(summary="รูปหนึ่งรูป"))),
             patch.object(discord_app, "_save_incoming_message"),
-            patch.object(discord_app, "load_character", return_value=ISLA),
+            patch.object(discord_app, "load_character", return_value=LILY),
             patch.object(discord_app, "process_message", new=process),
             patch.object(discord_app.store, "set_discord_message_id", new=set_id),
             patch.object(discord_app.CharacterTurn, "typing_seconds", lambda self, text: 0.0),
@@ -566,8 +566,8 @@ class HistoryRebuildTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first[0], "user")
         last = saved.call_args_list[-1].args
         self.assertEqual(last[0], "model")
-        self.assertEqual(last[5], "Isla")
-        self.assertEqual(last[8], "isla")
+        self.assertEqual(last[5], "Lily")
+        self.assertEqual(last[8], "lily")
         self.assertEqual(saved.call_args_list[-1].kwargs["discord_message_id"], "1003")
         await bot.close()
 

@@ -119,7 +119,7 @@ from .gemini_parsing import (
 
 def _character_image_dir(character_id: str | None) -> Path:
     # Every character uses the same directory convention: images/<character_id>/.
-    return config.images_dir / (character_id or "isla")
+    return config.images_dir / (character_id or "lily")
 
 
 def _image_names(character_id: str | None = None) -> list[str]:

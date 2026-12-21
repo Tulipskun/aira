@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Callable
 
 import discord
 
-from .characters import load_character, load_character_prompt, save_isla
+from .characters import load_character, load_character_prompt, save_lily
 from .config import config, load_settings, save_settings
 
 if TYPE_CHECKING:
@@ -59,7 +59,7 @@ class ModelModal(discord.ui.Modal, title="Gemini Model Settings"):
         await interaction.response.send_message("บันทึก Model แล้ว มีผลกับคำขอถัดไป", ephemeral=True)
 
 
-class CharacterModal(discord.ui.Modal, title="แก้ไขตัวละคร Isla"):
+class CharacterModal(discord.ui.Modal, title="แก้ไขตัวละคร Lily"):
     name = discord.ui.TextInput(label="ชื่อที่แสดง", max_length=80)
     prompt = discord.ui.TextInput(
         label="บุคลิก / System Prompt",
@@ -77,11 +77,11 @@ class CharacterModal(discord.ui.Modal, title="แก้ไขตัวละค�
     async def on_submit(self, interaction: discord.Interaction):
         try:
             prompt_text = str(self.prompt.value).strip() or load_character_prompt(load_character())
-            save_isla(str(self.name.value).strip(), prompt_text)
+            save_lily(str(self.name.value).strip(), prompt_text)
         except (ValueError, OSError) as exc:
             await interaction.response.send_message(str(exc), ephemeral=True)
             return
-        await interaction.response.send_message("บันทึกตัวละคร Isla แล้ว มีผลกับข้อความถัดไป", ephemeral=True)
+        await interaction.response.send_message("บันทึกตัวละคร Lily แล้ว มีผลกับข้อความถัดไป", ephemeral=True)
 
 
 class PanelView(discord.ui.View):
@@ -108,7 +108,7 @@ class PanelView(discord.ui.View):
             return
         await interaction.response.send_modal(ModelModal())
 
-    @discord.ui.button(label="แก้ไขตัวละคร Isla", style=discord.ButtonStyle.secondary, custom_id="aira:character")
+    @discord.ui.button(label="แก้ไขตัวละคร Lily", style=discord.ButtonStyle.secondary, custom_id="aira:character")
     async def character_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not await self._ensure_owner(interaction):
             return

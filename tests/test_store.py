@@ -59,22 +59,48 @@ class StoreTests(unittest.TestCase):
         self.assertEqual([row["text"] for row in self.db.get_history(10, "group:cache")], ["keep"])
 
     def test_a_placeholder_answer_never_becomes_a_relationship(self):
-        self.assertFalse(self.db.save_character_relationship("isla", "1", "เหมือนเดิม"))
-        self.assertEqual(self.db.get_character_relationship("isla", "1"), "ยังไม่เคยสร้างความสัมพันธ์")
-        self.assertTrue(self.db.save_character_relationship("isla", "1", "เราคุยกันบ่อยขึ้น"))
-        self.assertEqual(self.db.get_character_relationship("isla", "1"), "เราคุยกันบ่อยขึ้น")
+        self.assertFalse(self.db.save_character_relationship("lily", "1", "เหมือนเดิม"))
+        self.assertEqual(self.db.get_character_relationship("lily", "1"), "ยังไม่เคยสร้างความสัมพันธ์")
+        self.assertTrue(self.db.save_character_relationship("lily", "1", "เราคุยกันบ่อยขึ้น"))
+        self.assertEqual(self.db.get_character_relationship("lily", "1"), "เราคุยกันบ่อยขึ้น")
 
     def test_character_messages_and_relationships_are_persisted(self):
         timestamp = utc_now()
         self.db.save_message(
-            "model", "Isla speaks", timestamp, "group:9", None, "Isla", None,
-            "Isla joined the conversation", "isla",
+            "model", "Lily speaks", timestamp, "group:9", None, "Lily", None,
+            "Lily joined the conversation", "lily",
         )
         row = self.db.get_history(10, "group:9")[0]
-        self.assertEqual(row["character_id"], "isla")
-        self.assertEqual(row["user_name"], "Isla")
-        self.db.save_character_relationship("isla", "1", "Isla finds Alice kind")
-        self.assertEqual(self.db.get_character_relationship("isla", "1"), "Isla finds Alice kind")
+        self.assertEqual(row["character_id"], "lily")
+        self.assertEqual(row["user_name"], "Lily")
+        self.db.save_character_relationship("lily", "1", "Lily finds Alice kind")
+        self.assertEqual(self.db.get_character_relationship("lily", "1"), "Lily finds Alice kind")
+
+    def test_isla_rows_are_migrated_to_lily_on_open(self):
+        self.db.save_message(
+            "model", "old line", utc_now(), "group:9", None, "Isla", None, None, "isla",
+        )
+        self.db.save_character_relationship("isla", "1", "old relationship")
+        self.db.db.execute(
+            "INSERT INTO semantic_memories(id,text,embedding_json,user_id,timestamp,session_key) "
+            "VALUES('m1','old memory','[]','1',?,?)", (utc_now(), "group:9:character:isla"),
+        )
+        path = Path(self.temp.name) / "test.db"
+        self.db.close()
+        self.db = Store(path)
+        row = self.db.get_history(10, "group:9")[0]
+        self.assertEqual(row["character_id"], "lily")
+        self.assertEqual(row["user_name"], "Lily")
+        self.assertEqual(self.db.get_character_relationship("lily", "1"), "old relationship")
+        self.assertEqual(
+            self.db.db.execute("SELECT session_key FROM semantic_memories WHERE id='m1'").fetchone()[0],
+            "group:9:character:lily",
+        )
+        self.assertEqual(
+            self.db.db.execute(
+                "SELECT COUNT(*) FROM messages WHERE character_id='isla' OR user_name='Isla'"
+            ).fetchone()[0], 0,
+        )
 
 
     def test_character_profile_updates_are_idempotent_and_owner_scoped(self):
@@ -82,9 +108,9 @@ class StoreTests(unittest.TestCase):
         facts = [{"text": "Alice ชอบชา", "owner_user_id": "1", "confirmed_by_owner": True},
                  {"text": "Bob ชอบกาแฟ", "owner_user_id": "2", "confirmed_by_owner": True}]
         first = self.db.apply_character_profile_updates(
-            "1", "Alice", "isla", facts, ["คนรักชา"], timestamp, "group:9")
+            "1", "Alice", "lily", facts, ["คนรักชา"], timestamp, "group:9")
         second = self.db.apply_character_profile_updates(
-            "1", "Alice", "isla", facts, ["คนรักชา"], timestamp, "group:9")
+            "1", "Alice", "lily", facts, ["คนรักชา"], timestamp, "group:9")
         profile = self.db.get_profile("1")
         self.assertEqual(first["facts_added"], 1)
         self.assertTrue(second["duplicate"])
@@ -132,7 +158,7 @@ class StoreTests(unittest.TestCase):
         self.db = Store(legacy_path)
         self.assertEqual(self.db.get_profile("42")["bond"], "friend")
         self.assertEqual(self.db.get_profile("42")["xp"], 150)
-        self.assertEqual(self.db.get_character_relationship("isla", "42"),
+        self.assertEqual(self.db.get_character_relationship("lily", "42"),
                          "เรามีความเป็นเพื่อนและพูดคุยกันได้อย่างสบายใจ")
         self.assertEqual([x["session_key"] for x in self.db.get_history(10, "user:42")],
                          ["user:42", "user:42"])

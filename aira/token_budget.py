@@ -217,7 +217,7 @@ TURNS_PER_WINDOW = 6
 HISTORY_WINDOW_TOKENS = 3_900
 IMAGE_TOKENS = 258
 
-# The dialogue allowance: what Isla may spend on speaking, every turn counted
+# The dialogue allowance: what Lily may spend on speaking, every turn counted
 # against this one ledger.
 _LIMIT = int(os.environ.get("AIRA_GEMINI_TPM_LIMIT", "65000"))
 live_token_budget = SlidingWindowTokenBudget(

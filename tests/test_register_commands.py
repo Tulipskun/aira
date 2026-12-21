@@ -6,7 +6,7 @@ from aira.register_commands import AIRA_COMMAND, merge_commands
 class RegisterCommandTests(unittest.TestCase):
     def test_registration_replaces_all_commands_with_only_aira(self):
         existing = [
-            {"id": "old-isla", "name": "isla", "description": "old"},
+            {"id": "old-lily", "name": "lily", "description": "old"},
             {"id": "other-id", "name": "other", "description": "remove"},
         ]
         self.assertEqual(merge_commands(existing), [AIRA_COMMAND])

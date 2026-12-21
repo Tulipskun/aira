@@ -4,7 +4,7 @@ Three things are checked at once, because they fail independently: whether the h
 whether the person in the picture is the character whose folder it sits in, and how the picture is
 framed. Nothing is deleted here; the frames that fail are named so a person decides.
 
-    PYTHONPATH=. .venv/bin/python scripts/check_images.py            # Isla
+    PYTHONPATH=. .venv/bin/python scripts/check_images.py            # Lily
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ BATCH = 6
 PER_CALL_PIXELS = 900
 
 WHO = {
-    "isla": "Isla from Plastic Memories (long white hair, red eyes, white and navy uniform)",
+    "lily": "Lily (long silver-white hair, ruby-red eyes, white-and-black gothic bridal dress with white roses and black ribbons)",
 }
 
 QUESTION = """Look at each numbered picture and answer with exactly one line per picture, nothing else:

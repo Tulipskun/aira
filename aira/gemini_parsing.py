@@ -139,7 +139,7 @@ def parse_reply(raw: str) -> dict:
     parsed = _extract_object(raw)
     if not parsed:
         return {"text": (raw or "").strip(), "summary": "", "mood": "", "color": None, "rps": None, "parsed": False}
-    text = _pick(parsed, "Isla", "isla", "reply", "message", "text", "response")
+    text = _pick(parsed, "Lily", "lily", "reply", "message", "text", "response")
     summary = _pick(parsed, "summery", "summary", "recap", "note", "memory")
     mood = _pick(parsed, "mood", "emotion", "feeling", "อารมณ์")
     color = _pick(parsed, "color")
@@ -171,7 +171,7 @@ def _salvage_reply(raw: str) -> str:
     if not text:
         return ""
     match = re.search(
-        r'"(?:Isla|isla|reply|message|text|response|speech)"\s*:\s*"((?:[^"\\]|\\.)*)(?:"|$)',
+        r'"(?:Lily|lily|reply|message|text|response|speech)"\s*:\s*"((?:[^"\\]|\\.)*)(?:"|$)',
         text,
     )
     if match:

@@ -4,12 +4,12 @@ Discord AI character bot powered by Gemini and SQLite. Runtime: Python 3.13.
 
 ## Features
 
-- One Discord bot with one character: Isla, speaking under the bot's own account. No webhooks.
-- Isla answers people who talk to her in the selected response channel, in a group room with a shared per-channel history, per-user relationships and SQLite long-term memory (semantic and episodic, isolated to her own namespace).
+- One Discord bot with one character: Lily, speaking under the bot's own account. No webhooks.
+- Lily answers people who talk to her in the selected response channel, in a group room with a shared per-channel history, per-user relationships and SQLite long-term memory (semantic and episodic, isolated to her own namespace).
 - She behaves like a person in the room rather than a product: Discord's own typing indicator while she thinks, a pause before the answer sized to how much there is to say, a reply length and a way of telling it drawn fresh each turn, no repeated openings, a plain text reply with a face frame only when one clearly fits the moment, and no work log or bookkeeping posted into the chat.
 - No character-to-character conversation and no autonomous openings: she speaks when a person speaks to her.
 - Coding workspace tools: discover files, read numbered line ranges, write/edit files, unpack/pack archives, search the web and make HTTP requests. There is deliberately no shell or arbitrary command execution.
-- Owner-only Discord Control Panel for Gemini keys/models, response channel and Isla's prompt.
+- Owner-only Discord Control Panel for Gemini keys/models, response channel and Lily's prompt.
 - Attachment understanding for images, audio, video, PDF and text.
 
 ## Deployment
@@ -25,7 +25,7 @@ The script fast-forwards to origin/main, runs the tests, restarts the bot and ch
 
 On first start, paste the Discord bot token and Discord owner user ID into Console. Aira validates and saves them under .aira/discord.token and .aira/owner.id; later starts reuse them. Gemini keys may come from a private env file outside the checkout (`AIRA_GEMINI_KEYS`) or be set below. Never commit credentials.
 
-After login, run /aira to open the private owner-only panel. Configure Gemini API keys, model names, response channel and Isla's prompt there. Panel settings are stored privately in .aira/settings.json.
+After login, run /aira to open the private owner-only panel. Configure Gemini API keys, model names, response channel and Lily's prompt there. Panel settings are stored privately in .aira/settings.json.
 
 Invite the bot with bot and applications.commands OAuth scopes. Grant View Channels, Send Messages, Read Message History and Attach Files. Enable Message Content Intent in the Discord Developer Portal.
 

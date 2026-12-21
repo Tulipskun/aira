@@ -4,7 +4,7 @@ Aira uses `discord.py` with guild, guild-message and message-content intents. En
 
 ## Routing
 
-Only normal messages in the configured response channel enter the scheduler. Unknown prefix commands are ignored. Messages beginning with `!` are ignored; administration is available only through `/aira`. Bot-authored messages, other bots and webhooks are discarded: Isla talks with people, under the bot's own account. No webhook is created or used.
+Only normal messages in the configured response channel enter the scheduler. Unknown prefix commands are ignored. Messages beginning with `!` are ignored; administration is available only through `/aira`. Bot-authored messages, other bots and webhooks are discarded: Lily talks with people, under the bot's own account. No webhook is created or used.
 
 ## Control Panel
 
@@ -13,7 +13,7 @@ The bot does not publish a public panel. The exact Discord user ID entered in Co
 - Gemini API-key pool configuration.
 - Live model and embedding model configuration.
 - Response-channel selection.
-- Isla's display name and prompt editing.
+- Lily's display name and prompt editing.
 
 Settings are written under `.aira/` with restrictive file permissions. Do not upload that folder to GitHub.
 

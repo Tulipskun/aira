@@ -14,7 +14,7 @@ from aira.store import Store, utc_now
 class FakeResponder:
     """Stands in for the live tool session: it records the call and returns the model's object.
 
-    The pipeline sends the room context as the message and Isla's rules as the system
+    The pipeline sends the room context as the message and Lily's rules as the system
     instruction, so the recorded call keeps prompt, context in that order for the tests.
     """
 
@@ -85,7 +85,7 @@ class RoomWindowTests(PipelineTestCase):
     async def test_a_memory_that_echoes_the_current_room_is_not_injected(self):
         session = "group:echo-memory"
         self.store.save_message("model", "ฉันอยู่ตรงนี้ มีธุระอะไรกับหน่วย AST หรือเปล่าคะ",
-                                utc_now(), session, None, "Isla", None, None, "isla")
+                                utc_now(), session, None, "Lily", None, None, "lily")
         with patch.object(pipeline, "search_memories_by_vector", return_value=[
                 {"text": "ฉันอยู่ตรงนี้ มีธุระอะไรกับหน่วย AST หรือเปล่าคะ", "timestamp": utc_now()},
                 {"text": "คุณยูตะชอบชาเขียว", "timestamp": utc_now()}]):
@@ -111,32 +111,32 @@ class RoomWindowTests(PipelineTestCase):
 
     async def test_reply_note_shows_which_message_a_reply_answers(self):
         rows = [
-            {"role": "model", "character_id": "isla", "user_name": "Isla", "text": "กำลังชงชาค่ะ",
+            {"role": "model", "character_id": "lily", "user_name": "Lily", "text": "กำลังชงชาค่ะ",
              "discord_message_id": "card-1"},
             {"role": "user", "user_name": "Yuuta", "user_id": "1", "text": "งั้นขอถ้วยนึง",
              "discord_message_id": "msg-2", "reply_to_message_id": "card-1"},
         ]
         index = pipeline._quote_index(rows)
         note = pipeline._reply_note(rows[1], index, lambda row: row["user_name"])
-        self.assertEqual(note, ' (ตอบกลับ Isla: "กำลังชงชาค่ะ")')
+        self.assertEqual(note, ' (ตอบกลับ Lily: "กำลังชงชาค่ะ")')
 
     async def test_history_carries_the_reply_arrow(self):
         session = "group:9"
         stamp = utc_now()
-        self.store.save_message("model", "ชาอุ่น ๆ ค่ะ", utc_now(), session, None, "Isla",
-                                None, None, "isla", discord_message_id="card-1")
+        self.store.save_message("model", "ชาอุ่น ๆ ค่ะ", utc_now(), session, None, "Lily",
+                                None, None, "lily", discord_message_id="card-1")
         self.store.save_message("user", "ขอบใจนะ", stamp, session, "1", "Yuuta", None, None,
                                 reply_to_message_id="card-1", media_summary="ภาพถ้วยชา")
         message = {"user_id": "1", "user": "Yuuta", "text": "ขอบใจนะ", "session_key": session,
                    "timestamp": stamp}
         await pipeline.process_message(message)
         context = self.generate.await_args.args[1]
-        self.assertIn('Yuuta [Discord User ID: 1] (ตอบกลับ Isla: "ชาอุ่น ๆ ค่ะ"): ขอบใจนะ', context)
+        self.assertIn('Yuuta [Discord User ID: 1] (ตอบกลับ Lily: "ชาอุ่น ๆ ค่ะ"): ขอบใจนะ', context)
         self.assertIn("ภาพถ้วยชา", context)
 
-    async def test_isla_answers_people_and_keeps_her_own_relationship_and_memory_namespace(self):
+    async def test_lily_answers_people_and_keeps_her_own_relationship_and_memory_namespace(self):
         result = await pipeline.process_message({
-            "user_id": "alice", "user": "Alice", "text": "Hi Isla",
+            "user_id": "alice", "user": "Alice", "text": "Hi Lily",
             "timestamp": utc_now(), "session_key": "group:99",
         }, SimpleNamespace(parts=[], summary="", file_names=[]))
         self.assertEqual(result["text"], "สวัสดี")
@@ -144,7 +144,7 @@ class RoomWindowTests(PipelineTestCase):
         self.assertEqual(result["color"], 0x123456)
         # A frame the catalogue does not contain is never shown: the reply carries either a
         # real frame from the library or no picture at all.
-        folder = pipeline.config.images_dir / "isla"
+        folder = pipeline.config.images_dir / "lily"
         library = {path.name for path in folder.iterdir() if path.is_file()}
         self.assertTrue(result["image"] == "" or result["image"] in library)
         self.assertEqual(self.generate.await_count, 1)
@@ -156,13 +156,13 @@ class RoomWindowTests(PipelineTestCase):
         self.assertIn("current_time", context)
         self.assertIn("เวลาของข้อความต้นทาง", context)
         self.assertEqual(pipeline.search_memories_by_vector.call_args.args[1],
-                         "group:99:character:isla")
+                         "group:99:character:lily")
         self.assertEqual(pipeline.search_memories_by_vector.call_args.kwargs["user_id"], "alice")
         saved = self.store.get_history(10, "group:99")[-1]
-        self.assertEqual(saved["character_id"], "isla")
-        self.assertEqual(self.store.get_character_relationship("isla", "alice"),
+        self.assertEqual(saved["character_id"], "lily")
+        self.assertEqual(self.store.get_character_relationship("lily", "alice"),
                          "เราเริ่มคุ้นเคยและคุยกันได้อย่างสบายใจ")
-        self.assertNotIn("xp", self.store.get_character_relationship("isla", "alice").lower())
+        self.assertNotIn("xp", self.store.get_character_relationship("lily", "alice").lower())
 
     async def test_group_turn_does_not_merge_distinct_user_profiles(self):
         result = await pipeline.process_message({
@@ -174,9 +174,9 @@ class RoomWindowTests(PipelineTestCase):
             ],
         }, SimpleNamespace(parts=[], summary="", file_names=[]))
         self.assertEqual(result["text"], "สวัสดี")
-        self.assertEqual(self.store.get_character_relationship("isla", "alice"),
+        self.assertEqual(self.store.get_character_relationship("lily", "alice"),
                          "ยังไม่เคยสร้างความสัมพันธ์")
-        self.assertEqual(self.store.get_character_relationship("isla", "bob"),
+        self.assertEqual(self.store.get_character_relationship("lily", "bob"),
                          "เราเริ่มคุ้นเคยและคุยกันได้อย่างสบายใจ")
         messages = self.store.get_history(10, "group:99")
         self.assertEqual([row["role"] for row in messages], ["user", "model"])
@@ -223,8 +223,8 @@ class RoomWindowTests(PipelineTestCase):
     def test_a_reply_shows_which_line_it_answers(self):
         row = self.store.save_message("user", "เป็นไงบ้าง", utc_now(), "group:9", "1", "Alice",
                                       discord_message_id="m1")
-        self.store.save_message("model", "เรียบร้อย", utc_now(), "group:9", None, "Isla",
-                                None, None, "isla", reply_to_message_id="m1")
+        self.store.save_message("model", "เรียบร้อย", utc_now(), "group:9", None, "Lily",
+                                None, None, "lily", reply_to_message_id="m1")
         rows = self.store.get_history(10, "group:9")
         index = pipeline._quote_index(rows)
         note = pipeline._reply_note(rows[-1], index, lambda target: target.get("user_name") or "ผู้ใช้")
@@ -285,7 +285,7 @@ class EmotionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_reply_is_read_for_its_mood_and_frame(self):
         from aira import gemini
-        answer = '{"mood":"ตื่นเต้น","color":"#9B7BE8","image":"isla_02.png"}'
+        answer = '{"mood":"ตื่นเต้น","color":"#9B7BE8","image":"lily_02.png"}'
 
         class FakeModels:
             async def generate_content(self, **_kwargs):
@@ -295,11 +295,11 @@ class EmotionTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(gemini, "_live_client", return_value=client), \
              patch.object(gemini.config, "emotion_model", "test-model"), \
              patch.object(gemini, "_image_names",
-                          return_value=["isla_01.png", "isla_02.png"]):
-            emotion = await gemini.describe_emotion("เจอแล้ว!", "isla")
+                          return_value=["lily_01.png", "lily_02.png"]):
+            emotion = await gemini.describe_emotion("เจอแล้ว!", "lily")
         self.assertEqual(emotion["mood"], "ตื่นเต้น")
         self.assertEqual(emotion["color"], 0x9B7BE8)
-        self.assertEqual(emotion["image"], "isla_02.png")
+        self.assertEqual(emotion["image"], "lily_02.png")
 
     async def test_a_frame_outside_the_catalogue_is_not_used_at_all(self):
         from aira import gemini
@@ -312,7 +312,7 @@ class EmotionTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(gemini, "_live_client", return_value=client), \
              patch.object(gemini.config, "emotion_model", "test-model"), \
              patch.object(gemini, "_image_names", return_value=["x.png"]):
-            emotion = await gemini.describe_emotion("ok", "isla")
+            emotion = await gemini.describe_emotion("ok", "lily")
         # A picture that is not in the catalogue is not a face she can make.
         self.assertEqual(emotion["image"], "")
 
@@ -333,14 +333,14 @@ class ImageVarietyTests(unittest.IsolatedAsyncioTestCase):
         from pathlib import Path
         from aira import gemini
         with tempfile.TemporaryDirectory() as directory:
-            folder = Path(directory) / "isla"
+            folder = Path(directory) / "lily"
             folder.mkdir()
-            (folder / "isla_calm_01.jpg").write_bytes(b"x")
-            (folder / "isla_angry_02.jpg").write_bytes(b"x")
+            (folder / "lily_calm_01.jpg").write_bytes(b"x")
+            (folder / "lily_angry_02.jpg").write_bytes(b"x")
             (folder / "manifest.json").write_text(
-                '{"isla_calm_01.jpg": "ยิ้มสงบ", "isla_angry_02.jpg": "โกรธ"}', "utf-8")
+                '{"lily_calm_01.jpg": "ยิ้มสงบ", "lily_angry_02.jpg": "โกรธ"}', "utf-8")
             with patch.object(gemini, "_character_image_dir", return_value=folder):
-                text = gemini._image_catalog_prompt("isla")
+                text = gemini._image_catalog_prompt("lily")
         self.assertIn("ยิ้มสงบ", text)
         self.assertIn("โกรธ", text)
 

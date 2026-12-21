@@ -8,7 +8,7 @@ from pathlib import Path
 from .config import ROOT
 
 CHAR_DIR = ROOT / "characters"
-ISLA_ID = "isla"
+LILY_ID = "lily"
 DEFAULT_COLOR = 0x7C6EE6
 
 
@@ -47,11 +47,11 @@ def _validate(value: object, filename: str) -> Character:
 
 
 def load_character() -> Character:
-    """Isla, read fresh from disk so an edit in the Control Panel applies on the next turn."""
-    path = CHAR_DIR / f"{ISLA_ID}.json"
+    """Lily, read fresh from disk so an edit in the Control Panel applies on the next turn."""
+    path = CHAR_DIR / f"{LILY_ID}.json"
     character = _validate(json.loads(path.read_text("utf-8")), path.name)
-    if character.id != ISLA_ID:
-        raise ValueError(f"The character definition must be {ISLA_ID}: {path.name}")
+    if character.id != LILY_ID:
+        raise ValueError(f"The character definition must be {LILY_ID}: {path.name}")
     return character
 
 
@@ -60,20 +60,20 @@ def load_character_prompt(character: Character) -> str:
 
 
 def character_session_key(session_key: str) -> str:
-    """Isla's own memory namespace inside a room."""
-    return f"{session_key}:character:{ISLA_ID}"
+    """Lily's own memory namespace inside a room."""
+    return f"{session_key}:character:{LILY_ID}"
 
 
-def save_isla(name: str, prompt: str) -> None:
-    """Rewrite Isla's name and prompt from the Discord Control Panel."""
+def save_lily(name: str, prompt: str) -> None:
+    """Rewrite Lily's name and prompt from the Discord Control Panel."""
     if not name.strip():
         raise ValueError("ชื่อตัวละครห้ามว่าง")
     if not prompt.strip():
         raise ValueError("บุคลิก / System Prompt ห้ามว่าง")
-    prompt_path = CHAR_DIR / "prompts" / f"{ISLA_ID}.md"
+    prompt_path = CHAR_DIR / "prompts" / f"{LILY_ID}.md"
     prompt_path.parent.mkdir(parents=True, exist_ok=True)
     prompt_path.write_text(prompt.strip() + "\n", encoding="utf-8")
-    definition_path = CHAR_DIR / f"{ISLA_ID}.json"
+    definition_path = CHAR_DIR / f"{LILY_ID}.json"
     definition = json.loads(definition_path.read_text("utf-8"))
     definition["name"] = name.strip()
     definition_path.write_text(

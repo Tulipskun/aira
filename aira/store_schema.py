@@ -157,8 +157,25 @@ def initialize_database(store: Any) -> None:
     db.execute("CREATE INDEX IF NOT EXISTS idx_messages_user_id ON messages(user_id)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_messages_session_key ON messages(session_key)")
     store._migrate_message_sessions()
+    # One-time rename of the sole character from Isla to Lily: her stored history,
+    # relationships, usages and memory namespaces all follow, so nothing is orphaned
+    # under a character that no longer exists. Idempotent: after the first run no
+    # 'isla' rows remain for these statements to touch.
     db.execute(
-        "UPDATE messages SET character_id='isla' "
+        "UPDATE messages SET character_id='lily', user_name='Lily' "
+        "WHERE role='model' AND (character_id='isla' OR user_name='Isla')"
+    )
+    db.execute("UPDATE OR IGNORE openings SET character_id='lily' WHERE character_id='isla'")
+    db.execute("DELETE FROM openings WHERE character_id='isla'")
+    for table in ("token_usage", "image_usage"):
+        db.execute(f"UPDATE {table} SET character_id='lily' WHERE character_id='isla'")
+    for table in ("semantic_memories", "episodic_memories"):
+        db.execute(
+            f"UPDATE {table} SET session_key=REPLACE(session_key, ':character:isla', ':character:lily') "
+            f"WHERE session_key LIKE '%:character:isla%'"
+        )
+    db.execute(
+        "UPDATE messages SET character_id='lily' "
         "WHERE role='model' AND (user_name IS NULL OR user_name='') AND character_id IS NULL"
     )
 
@@ -228,10 +245,12 @@ def initialize_database(store: Any) -> None:
     db.execute("""CREATE TABLE IF NOT EXISTS character_relationships(
         character_id TEXT NOT NULL, user_id TEXT NOT NULL, relationship TEXT NOT NULL,
         updated_at TEXT NOT NULL, PRIMARY KEY(character_id,user_id))""")
+    db.execute("UPDATE OR IGNORE character_relationships SET character_id='lily' WHERE character_id='isla'")
+    db.execute("DELETE FROM character_relationships WHERE character_id='isla'")
 
     for row in db.execute("SELECT user_id,bond,xp FROM user_profiles").fetchall():
         if db.execute(
-            "SELECT 1 FROM character_relationships WHERE character_id='isla' AND user_id=?",
+            "SELECT 1 FROM character_relationships WHERE character_id='lily' AND user_id=?",
             (row["user_id"],),
         ).fetchone():
             continue
@@ -239,7 +258,7 @@ def initialize_database(store: Any) -> None:
         if bond == "stranger" and int(row["xp"] or 0) == 0:
             continue
         db.execute(
-            "INSERT INTO character_relationships(character_id,user_id,relationship,updated_at) VALUES('isla',?,?,?)",
+            "INSERT INTO character_relationships(character_id,user_id,relationship,updated_at) VALUES('lily',?,?,?)",
             (row["user_id"], LEGACY_BOND_DESCRIPTIONS[bond], utc_now()),
         )
 
@@ -250,6 +269,15 @@ def initialize_database(store: Any) -> None:
         session_key TEXT NOT NULL, user_id TEXT NOT NULL, character_id TEXT NOT NULL,
         event_timestamp TEXT NOT NULL, applied_at TEXT NOT NULL,
         PRIMARY KEY(session_key,user_id,character_id,event_timestamp))""")
+    # The Isla -> Lily rename for the tables created above (see the first half of
+    # the rename next to the messages backfill). Runs before any new 'lily' rows
+    # are seeded from legacy bonds on the next startup, and is a no-op afterwards.
+    db.execute("UPDATE OR IGNORE character_profile_updates SET character_id='lily' WHERE character_id='isla'")
+    db.execute("DELETE FROM character_profile_updates WHERE character_id='isla'")
+    db.execute(
+        "UPDATE turn_state_applied SET session_key=REPLACE(session_key, ':character:isla', ':character:lily') "
+        "WHERE session_key LIKE '%:character:isla%'"
+    )
 
     for row in db.execute("SELECT user_id,facts_json FROM user_profiles").fetchall():
         normalized = _normalize_facts(row["facts_json"])

@@ -43,12 +43,12 @@ class GeminiRequestTests(unittest.TestCase):
     def test_live_request_uses_audio_transcription_and_preserves_memory_context_and_json_schema(self):
         server_content = SimpleNamespace(
             model_turn=SimpleNamespace(parts=[SimpleNamespace(text=None)]),
-            output_transcription=SimpleNamespace(text='{"Isla":"Hello"}'),
+            output_transcription=SimpleNamespace(text='{"Lily":"Hello"}'),
             turn_complete=True,
         )
         live = FakeLive([SimpleNamespace(server_content=server_content)])
         fake_client = SimpleNamespace(aio=SimpleNamespace(live=live))
-        schema = {"type": "object", "properties": {"Isla": {"type": "string"}}}
+        schema = {"type": "object", "properties": {"Lily": {"type": "string"}}}
         with (
             patch.object(gemini, "_live_client", return_value=fake_client),
             patch.object(gemini, "_model_input_limit", return_value=131072),
@@ -57,7 +57,7 @@ class GeminiRequestTests(unittest.TestCase):
             output = asyncio.run(gemini.generate_text(
                 "gemini1", "hello\nความทรงจำที่ค้นพบ: Alice likes tea", "system", schema=schema,
             ))
-        self.assertEqual(output, '{"Isla":"Hello"}')
+        self.assertEqual(output, '{"Lily":"Hello"}')
         request = live.calls[0]
         self.assertEqual(request["model"], "gemini-3.8-live-extended-thinking")
         self.assertEqual(request["config"].response_modalities, ["AUDIO"])

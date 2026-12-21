@@ -4,7 +4,7 @@ Aira stores conversation history, semantic memories and episodic memories in the
 
 ## Semantic memory
 
-Incoming user text (or a short attachment description for media-only turns) is embedded with Gemini. The vector and its metadata are stored in semantic_memories. Retrieval compares query and stored vectors with cosine similarity in Python and filters by the Discord channel and by Isla's namespace (`<room>:character:isla`). User profile facts remain in the existing user-profile system and are supplied to Isla's relationship-aware pipeline.
+Incoming user text (or a short attachment description for media-only turns) is embedded with Gemini. The vector and its metadata are stored in semantic_memories. Retrieval compares query and stored vectors with cosine similarity in Python and filters by the Discord channel and by Lily's namespace (`<room>:character:lily`). User profile facts remain in the existing user-profile system and are supplied to Lily's relationship-aware pipeline.
 
 Background ingestion embeds the proposed memory as a document, checks for a near-duplicate in the same session and stores it. Failures are logged and do not roll back a successful Discord response.
 

@@ -1,0 +1,6 @@
+{
+  "id": "lily",
+  "name": "Lily",
+  "color": "#B4BAC6",
+  "promptFile": "prompts/lily.md"
+}

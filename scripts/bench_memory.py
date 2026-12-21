@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from aira import memory                       # noqa: E402
 from aira.store import Store                  # noqa: E402
 
-SESSION = "group:1:character:isla"
+SESSION = "group:1:character:lily"
 
 
 def fill(store: Store, rows: int, dimensions: int) -> None:

@@ -552,7 +552,7 @@ async def migrate_memory_sessions() -> dict[str, int]:
 
 
 def migrate_character_memory_sessions() -> dict[str, int]:
-    """Assign legacy room memories to Isla before enforcing per-character namespaces."""
+    """Assign legacy room memories to Lily before enforcing per-character namespaces."""
     migrated = {}
     for table in ("semantic_memories", "episodic_memories"):
         rows = store.db.execute(
@@ -562,7 +562,7 @@ def migrate_character_memory_sessions() -> dict[str, int]:
         for row in rows:
             store.db.execute(
                 f"UPDATE {table} SET session_key=? WHERE id=?",
-                (f"{row['session_key']}:character:isla", row["id"]),
+                (f"{row['session_key']}:character:lily", row["id"]),
             )
         migrated[table] = len(rows)
     return migrated

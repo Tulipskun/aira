@@ -5,7 +5,7 @@ face roughly in the middle, and the face taking a reasonable share of the frame.
 The judgement uses the configured main model, so a set can be checked without
 regenerating it.
 
-    python scripts/verify_images.py isla            # audit Isla's folder
+    python scripts/verify_images.py lily            # audit Lily's folder
     python scripts/verify_images.py --all           # audit every folder
 
 Exit status is 1 when any image fails, so a broken set cannot pass unnoticed.

@@ -1,4 +1,4 @@
-"""Isla's tool-capable Live session: the one voice in the room.
+"""Lily's tool-capable Live session: the one voice in the room.
 
 The same character answers with tools when a person asks for real work, on one open
 connection, looking things up herself and answering from what she found. Her token

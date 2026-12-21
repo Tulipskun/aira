@@ -15,7 +15,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from .characters import ISLA_ID, load_character
+from .characters import LILY_ID, load_character
 from .config import ROOT, config
 from .media import prepare_attachments
 from .liveness import Liveness
@@ -34,14 +34,14 @@ HISTORY_SCAN_LIMIT = 20_000
 def _discord_row(message, bot_user_id: int | None) -> dict | None:
     """One Discord message as a history row, or None when it carries no conversation.
 
-    A line posted by this bot is Isla speaking. Another bot's line, or a webhook's,
+    A line posted by this bot is Lily speaking. Another bot's line, or a webhook's,
     is not part of the conversation.
     """
     author = getattr(message, "author", None)
     if author is None or getattr(message, "webhook_id", None):
         return None
-    is_isla = bot_user_id is not None and getattr(author, "id", None) == bot_user_id
-    if getattr(author, "bot", False) and not is_isla:
+    is_lily = bot_user_id is not None and getattr(author, "id", None) == bot_user_id
+    if getattr(author, "bot", False) and not is_lily:
         return None
     text = str(getattr(message, "clean_content", "") or "").strip()
     attachments = list(getattr(message, "attachments", []) or [])
@@ -50,13 +50,13 @@ def _discord_row(message, bot_user_id: int | None) -> dict | None:
     reference = getattr(message, "reference", None)
     reply_to = getattr(reference, "message_id", None) if reference else None
     return {
-        "role": "model" if is_isla else "user",
+        "role": "model" if is_lily else "user",
         "text": text or "(ไม่มีข้อความแนบมา)",
         "timestamp": message.created_at.isoformat(),
-        "user_id": None if is_isla else str(author.id),
-        "user_name": "Isla" if is_isla else (getattr(author, "display_name", "")
+        "user_id": None if is_lily else str(author.id),
+        "user_name": "Lily" if is_lily else (getattr(author, "display_name", "")
                                               or str(getattr(author, "name", "") or "")),
-        "character_id": ISLA_ID if is_isla else None,
+        "character_id": LILY_ID if is_lily else None,
         "discord_message_id": str(message.id),
         "reply_to_message_id": str(reply_to) if reply_to else None,
         "file_name": attachments[0].filename if attachments else None,
@@ -119,7 +119,7 @@ def batch_incoming(messages: list[dict], media_summary: str, channel) -> dict:
 
 
 class CharacterTurn:
-    """Isla's turn in the room, told the way a person tells one.
+    """Lily's turn in the room, told the way a person tells one.
 
     Nothing is posted while she thinks: the room sees Discord's own typing indicator, the
     way it sees a person writing. The answer then lands as one message in her colour, after
@@ -308,7 +308,7 @@ class AiraBot(commands.Bot):
             log.info("SQLite memory sessions backfilled: %s", migration)
         character_memory = migrate_character_memory_sessions()
         if any(character_memory.values()):
-            log.info("Legacy room memories assigned to Isla: %s", character_memory)
+            log.info("Legacy room memories assigned to Lily: %s", character_memory)
         self.add_view(PanelView(self))
         log.info("Registered owner-only /aira admin panel command")
 
@@ -401,7 +401,7 @@ class AiraBot(commands.Bot):
             self.liveness.note("ownWebhook")
             return
         if message.author.bot:
-            # Another bot or a webhook is never answered: Isla talks with people.
+            # Another bot or a webhook is never answered: Lily talks with people.
             self.liveness.note("otherBot")
             return
         self.liveness.note("nonBot")
@@ -519,11 +519,11 @@ class AiraBot(commands.Bot):
                     next_input=lambda: self._fresh_input(str(channel.id)))
                 if not response["text"]:
                     await turn.discard()
-                    log.info("Isla had nothing to say: message=%s", batch_id)
+                    log.info("Lily had nothing to say: message=%s", batch_id)
                     return
                 response["character"] = character
                 await self._deliver_turn(channel, character, turn, response, last, batch_id)
-                log.info("Isla reply generated: message=%s chars=%s",
+                log.info("Lily reply generated: message=%s chars=%s",
                          batch_id, len(response["text"]))
             except Exception:
                 await turn.discard()

@@ -175,12 +175,12 @@ def room_history(session_key: str, token_budget: int | None = HISTORY_WINDOW_TOK
 
 async def process_message(message: dict, prepared_media=None, input_saved: bool = False,
                           on_tool=None, next_input=None) -> dict:
-    """Isla's one turn: read the room, remember, reach for tools when it helps, answer as herself."""
-    return await _isla_reply(message, load_character(), prepared_media, input_saved,
+    """Lily's one turn: read the room, remember, reach for tools when it helps, answer as herself."""
+    return await _lily_reply(message, load_character(), prepared_media, input_saved,
                              on_tool, next_input)
 
 
-async def _isla_reply(message: dict, character: Character, prepared_media=None,
+async def _lily_reply(message: dict, character: Character, prepared_media=None,
                       input_saved: bool = False, on_tool=None, next_input=None) -> dict:
     started = datetime.now(timezone.utc)
     base_session = str(message["session_key"])
