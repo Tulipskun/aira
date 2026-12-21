@@ -1,6 +1,8 @@
 # Character expression images
 
-Lily's frames live in `images/lily/`.
+Lily's frames live in `images/lily/`. The folder is currently empty on purpose:
+there is no Lily frame set yet, so the image system stays off. Dropping frames
+back into this folder turns it on again; no code change is needed.
 
 Broadcast anime screenshots (episode frames) are preferred, because a character always looks like the character on screen. A clean single-character illustration is also accepted when no usable frame exists, but it must show the same character, one person only, and carry no text, watermark, signature or subtitle.
 

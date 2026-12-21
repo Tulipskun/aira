@@ -316,6 +316,13 @@ class EmotionTests(unittest.IsolatedAsyncioTestCase):
         # A picture that is not in the catalogue is not a face she can make.
         self.assertEqual(emotion["image"], "")
 
+    async def test_no_frames_means_no_emotion_call_at_all(self):
+        from aira import gemini
+        with patch.object(gemini, "_live_client", side_effect=AssertionError("must not be called")), \
+             patch.object(gemini, "_image_names", return_value=[]):
+            emotion = await gemini.describe_emotion("สวัสดีค่ะ", "lily")
+        self.assertEqual(emotion, {"mood": "", "color": None, "image": ""})
+
 
 class PermissionTests(unittest.TestCase):
     def test_only_writing_costs_more_than_reading(self):
