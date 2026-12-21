@@ -122,16 +122,10 @@ class CharacterTurn:
     """Lily's turn in the room, told the way a person tells one.
 
     Nothing is posted while she thinks: the room sees Discord's own typing indicator, the
-    way it sees a person writing. The answer then lands as one message in her colour, after
-    a pause as long as those words would take to type. Tool calls are logged, never posted.
+    way it sees a person writing. The answer lands as one message in her colour the moment
+    it exists. Tool calls are logged, never posted.
     """
 
-    # A person does not answer a paragraph in the instant they finish reading it: the pause
-    # before the words arrive grows with how much there is to say, inside a range that
-    # still feels alive rather than scripted.
-    TYPING_SECONDS_PER_CHAR = 0.055
-    MIN_TYPING_SECONDS = 0.8
-    MAX_TYPING_SECONDS = 9.0
     # The indicator is renewed while the model is still working.
     TYPING_REFRESH_SECONDS = 5.0
     # A refused send is retried a few times before the turn gives up on that message.
@@ -144,11 +138,6 @@ class CharacterTurn:
         self.message = None
         self._typing_task: asyncio.Task | None = None
         self._closed = False
-
-    def typing_seconds(self, text: str) -> float:
-        """How long these words would take a person to write."""
-        return max(self.MIN_TYPING_SECONDS,
-                   min(self.MAX_TYPING_SECONDS, len(text) * self.TYPING_SECONDS_PER_CHAR))
 
     async def start(self) -> None:
         """Show that she is writing, so a slow answer is not a silent room."""
@@ -185,9 +174,6 @@ class CharacterTurn:
     async def finish(self, text: str, image: str = "",
                      files: list[str] | None = None) -> discord.Message:
         await self._stop_typing()
-        pause = self.typing_seconds(text)
-        if pause > 0:
-            await self._pause(pause)
         self._closed = True
         attachments: list[discord.File] = []
         if image:
@@ -199,14 +185,6 @@ class CharacterTurn:
             if path.is_file():
                 attachments.append(discord.File(path, filename=path.name))
         return await self._send(text, attachments)
-
-    async def _pause(self, seconds: float) -> None:
-        """Keep the typing indicator alive while the words are being written."""
-        try:
-            async with self.channel.typing():
-                await asyncio.sleep(seconds)
-        except (discord.HTTPException, aiohttp.ClientError, asyncio.TimeoutError):
-            await asyncio.sleep(seconds)
 
     async def discard(self) -> None:
         """Nothing to say after all: stop typing and leave the room as it was."""

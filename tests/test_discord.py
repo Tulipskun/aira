@@ -297,12 +297,11 @@ class BatchingTests(unittest.IsolatedAsyncioTestCase):
 
 
 class CharacterTurnTests(unittest.IsolatedAsyncioTestCase):
-    """Lily answers like a person: typing, a pause, one message in her own colour."""
+    """Lily answers like a person: typing while she thinks, then one message in her colour."""
 
     def _turn(self):
         channel = FakeChannel()
         turn = discord_app.CharacterTurn(channel, LILY)
-        turn.typing_seconds = lambda text: 0.0
         return turn, channel
 
     async def test_she_shows_typing_without_posting_anything(self):
@@ -326,19 +325,13 @@ class CharacterTurnTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("embed", kwargs)
         self.assertNotIn("files", kwargs)
 
-    async def test_the_pause_grows_with_the_words_inside_a_range(self):
-        turn = discord_app.CharacterTurn(FakeChannel(), LILY)
-        self.assertEqual(turn.typing_seconds(""), turn.MIN_TYPING_SECONDS)
-        self.assertEqual(turn.typing_seconds("a" * 400), turn.MAX_TYPING_SECONDS)
-        self.assertAlmostEqual(turn.typing_seconds("a" * 100),
-                               100 * turn.TYPING_SECONDS_PER_CHAR)
-
-    async def test_she_waits_like_she_is_typing_before_the_message_lands(self):
+    async def test_the_answer_lands_immediately_no_typing_pause(self):
+        import time
         turn, channel = self._turn()
-        turn.typing_seconds = lambda text: 2.5
-        turn._pause = AsyncMock()
-        await turn.finish("ได้เลยค่ะ")
-        turn._pause.assert_awaited_once_with(2.5)
+        started = time.monotonic()
+        await turn.finish("ก" * 500)
+        self.assertLess(time.monotonic() - started, 1.0)
+        channel.send.assert_awaited_once()
 
     async def test_a_frame_image_is_attached_from_her_folder(self):
         turn, channel = self._turn()
@@ -435,7 +428,6 @@ class BatchPipelineTests(unittest.IsolatedAsyncioTestCase):
             patch.object(discord_app, "load_character", return_value=LILY),
             patch.object(discord_app, "process_message", new=process),
             patch.object(discord_app.store, "set_discord_message_id", new=set_id),
-            patch.object(discord_app.CharacterTurn, "typing_seconds", lambda self, text: 0.0),
         ]
 
     async def test_a_batch_is_answered_as_one_embed(self):
