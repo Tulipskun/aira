@@ -15,7 +15,7 @@ from .gemini import (
     current_time_block,
 )
 from .memory import (
-    embed, ingest_memory_background, overlap_ratio, persist_episode_background,
+    embed, has_memories, ingest_memory_background, overlap_ratio, persist_episode_background,
     recall_episodes, search_memories_by_vector,
 )
 from .store import store, utc_now
@@ -247,14 +247,17 @@ async def _lily_reply(message: dict, character: Character, prepared_media=None,
         "ข้อความในประวัติที่ขึ้นต้นด้วยชื่อและ Discord User ID เป็นของบุคคลนั้น ห้ามสับสนตัวตนหรือย้ายความทรงจำ/ความสัมพันธ์ข้ามคน",
     ])
 
-    vector = await embed(str(message.get("text") or media.summary or "(no text)"), "query")
-    memories = search_memories_by_vector(
-        vector, session_key, config.memory_max_results, config.memory_min_similarity,
-        user_id=user_id,
-    )
-    episodes = await recall_episodes(
-        vector, session_key, str(message.get("text") or ""), user_id=user_id,
-    )
+    if has_memories(session_key):
+        vector = await embed(str(message.get("text") or media.summary or "(no text)"), "query")
+        memories = search_memories_by_vector(
+            vector, session_key, config.memory_max_results, config.memory_min_similarity,
+            user_id=user_id,
+        )
+        episodes = await recall_episodes(
+            vector, session_key, str(message.get("text") or ""), user_id=user_id,
+        )
+    else:
+        memories, episodes = [], []
     # A memory that repeats something already on screen adds nothing and teaches
     # her to say it again.
     own_recent = [str(row.get("text") or "") for row in history

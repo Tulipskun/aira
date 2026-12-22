@@ -7,6 +7,7 @@ import logging
 import mimetypes
 import os
 import time
+from datetime import timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,6 +20,7 @@ from .characters import LILY_ID, load_character
 from .config import ROOT, config
 from .media import prepare_attachments
 from .liveness import Liveness
+from .memory import history_floor
 from .pipeline import (
     _save_incoming_message, process_message, shutdown_pipeline,
 )
@@ -323,7 +325,16 @@ class AiraBot(commands.Bot):
         }
         collected: list[dict] = []
         bot_user_id = self.user.id if self.user else None
+        floor = history_floor()
         async for message in channel.history(limit=HISTORY_SCAN_LIMIT):
+            # History arrives newest first: the first line from before the memory floor
+            # marks where old room memory starts, and everything older stays erased.
+            created_at = getattr(message, "created_at", None)
+            if floor is not None and created_at is not None:
+                if created_at.tzinfo is None:
+                    created_at = created_at.replace(tzinfo=timezone.utc)
+                if created_at < floor:
+                    break
             row = _discord_row(message, bot_user_id)
             if row is None:
                 continue

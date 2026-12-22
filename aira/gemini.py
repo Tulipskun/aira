@@ -16,6 +16,17 @@ from .token_budget import (
 from .debug_dump import debug_dump
 
 log = logging.getLogger("aira.gemini")
+# google-genai's Live context manager otherwise waits up to 10 seconds for the
+# audio playback turn to finish closing, even after generation_complete.
+LIVE_CLOSE_TIMEOUT_SECONDS = 0.1
+
+
+def shorten_live_close_timeout(session) -> None:
+    websocket = getattr(session, "_ws", None)
+    if websocket is not None:
+        websocket.close_timeout = LIVE_CLOSE_TIMEOUT_SECONDS
+
+
 _clients: dict[str, genai.Client] = {}
 _live_clients: dict[str, genai.Client] = {}
 _model_input_limits: dict[str, int] = {}
@@ -260,6 +271,7 @@ async def _create_live_response(stage: str, input_parts: list[dict], system_inst
         try:
             output = []
             async with client.aio.live.connect(model=chosen_model, config=live_config) as session:
+                shorten_live_close_timeout(session)
                 await session.send_client_content(
                     turns=types.Content(role="user", parts=content_parts),
                     turn_complete=True,

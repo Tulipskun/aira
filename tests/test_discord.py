@@ -603,6 +603,20 @@ class HistoryRebuildTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved.call_args.kwargs["reply_to_message_id"], "777")
         await bot.close()
 
+    async def test_lines_older_than_the_reset_floor_are_not_brought_back(self):
+        bot = AiraBot()
+        channel = self.FakeHistoryChannel([
+            self._message(4, "หลังรีเซ็ต", bot_own=False),
+            self._message(3, "ก่อนรีเซ็ต"),
+            self._message(2, "เก่ากว่านั้น"),
+        ])
+        floor = datetime(2026, 12, 2, 10, 3, 30, tzinfo=timezone.utc)
+        with patch.object(discord_app, "history_floor", return_value=floor):
+            count, saved = await self._run(bot, channel)
+        self.assertEqual(count, 1)
+        self.assertEqual([call.args[1] for call in saved.call_args_list], ["หลังรีเซ็ต"])
+        await bot.close()
+
 
 class contextlib_patches:
     """Start several patches at once and always stop them in reverse order."""

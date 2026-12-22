@@ -190,8 +190,8 @@ class FastTurnCompleteTests(unittest.IsolatedAsyncioTestCase):
 class LiveCloseTimeoutTests(unittest.TestCase):
     def test_live_session_close_timeout_is_shortened(self):
         websocket = SimpleNamespace(close_timeout=10.0)
-        assistant._shorten_live_close_timeout(SimpleNamespace(_ws=websocket))
-        self.assertEqual(websocket.close_timeout, assistant.LIVE_CLOSE_TIMEOUT_SECONDS)
+        assistant.gemini.shorten_live_close_timeout(SimpleNamespace(_ws=websocket))
+        self.assertEqual(websocket.close_timeout, assistant.gemini.LIVE_CLOSE_TIMEOUT_SECONDS)
 
 
 class RedactionTests(unittest.TestCase):

@@ -497,6 +497,7 @@ async def _web_search(query: str) -> dict:
                 response_modalities=[types.Modality.AUDIO],
                 output_audio_transcription=types.AudioTranscriptionConfig(),
                 tools=[types.Tool(google_search=types.GoogleSearch())])) as session:
+            gemini.shorten_live_close_timeout(session)
             await session.send_client_content(
                 turns=types.Content(role="user", parts=[types.Part.from_text(
                     text=question + "\n\nตอบให้จบในคำตอบเดียว และบอกแหล่งที่มาถ้ามี")]),

@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from aira import pipeline
+from aira import memory, pipeline
 from aira.characters import Character, load_character
 from aira.store import Store, utc_now
 
@@ -44,6 +44,7 @@ class PipelineTestCase(unittest.IsolatedAsyncioTestCase):
         self.generate = FakeResponder()
         self.patches = [
             patch.object(pipeline, "store", self.store),
+            patch.object(memory, "store", self.store),
             patch("aira.assistant.respond", new=self.generate),
             patch.object(pipeline, "load_character_prompt", return_value="prompt"),
             patch.object(pipeline, "embed", new=AsyncMock(return_value=[0.1] * 8)),
@@ -86,7 +87,8 @@ class RoomWindowTests(PipelineTestCase):
         session = "group:echo-memory"
         self.store.save_message("model", "ฉันอยู่ตรงนี้ มีธุระอะไรกับหน่วย AST หรือเปล่าคะ",
                                 utc_now(), session, None, "Lily", None, None, "lily")
-        with patch.object(pipeline, "search_memories_by_vector", return_value=[
+        with patch.object(pipeline, "has_memories", return_value=True), \
+             patch.object(pipeline, "search_memories_by_vector", return_value=[
                 {"text": "ฉันอยู่ตรงนี้ มีธุระอะไรกับหน่วย AST หรือเปล่าคะ", "timestamp": utc_now()},
                 {"text": "คุณยูตะชอบชาเขียว", "timestamp": utc_now()}]):
             await pipeline.process_message(
@@ -97,6 +99,18 @@ class RoomWindowTests(PipelineTestCase):
         memory_section = context.split("สิ่งที่คุณจำได้เองเกี่ยวกับเรื่องนี้", 1)[-1]
         self.assertNotIn("มีธุระอะไรกับหน่วย AST", memory_section)
         self.assertIn("คุณยูตะชอบชาเขียว", memory_section)
+
+    async def test_a_room_without_memories_skips_the_query_embedding(self):
+        embed_mock = AsyncMock(return_value=[0.1] * 8)
+        with patch.object(pipeline, "embed", new=embed_mock):
+            await pipeline.process_message(
+                {"user_id": "1", "user": "Yuuta", "text": "สวัสดี",
+                 "session_key": "group:no-memories", "timestamp": utc_now()},
+                input_saved=True,
+            )
+        embed_mock.assert_not_awaited()
+        context = self.generate.await_args.args[1]
+        self.assertIn("คุณยังไม่มีอะไรที่จำได้เกี่ยวกับเรื่องนี้", context)
 
     async def test_a_file_the_turn_attaches_travels_with_the_reply(self):
         session = "group:files"
@@ -135,10 +149,11 @@ class RoomWindowTests(PipelineTestCase):
         self.assertIn("ภาพถ้วยชา", context)
 
     async def test_lily_answers_people_and_keeps_her_own_relationship_and_memory_namespace(self):
-        result = await pipeline.process_message({
-            "user_id": "alice", "user": "Alice", "text": "Hi Lily",
-            "timestamp": utc_now(), "session_key": "group:99",
-        }, SimpleNamespace(parts=[], summary="", file_names=[]))
+        with patch.object(pipeline, "has_memories", return_value=True):
+            result = await pipeline.process_message({
+                "user_id": "alice", "user": "Alice", "text": "Hi Lily",
+                "timestamp": utc_now(), "session_key": "group:99",
+            }, SimpleNamespace(parts=[], summary="", file_names=[]))
         self.assertEqual(result["text"], "สวัสดี")
         self.assertEqual(result["mood"], "ดีใจ")
         self.assertEqual(result["color"], 0x123456)

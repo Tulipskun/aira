@@ -50,8 +50,18 @@ class MemoryTests(unittest.TestCase):
         memory.store.db.execute("INSERT INTO user_profiles(user_id,user_name) VALUES('u1','Alice')")
         memory.store.save_character_relationship("lily", "u1", "old relationship")
         memory.store.db.execute("INSERT INTO turn_state_applied VALUES('group:1','u1','old-time','old-time')")
+        memory.store.remember_opening("lily", "group:1", "สวัสดี")
+        memory.store.remember_image("lily", "old.png")
+        memory.store.set_relationship("lily", "u1", "old note")
+        memory.store.add_project_note("p1", "project", "old note", "2026-11-25T00:00:00Z")
+        memory.store.db.execute(
+            "INSERT INTO character_profile_updates VALUES('group:1','u1','lily','t1','t2')")
         memory.store.db.execute("CREATE TABLE relationships(user_id TEXT PRIMARY KEY, state TEXT)")
         memory.store.db.execute("INSERT INTO relationships VALUES('u1','friend')")
+        memory.store.db.execute("CREATE TABLE character_pair_relationships(a TEXT, b TEXT, text TEXT, at TEXT)")
+        memory.store.db.execute("INSERT INTO character_pair_relationships VALUES('lily','isla','old','t')")
+        memory.store.db.execute("CREATE TABLE scenes(id INTEGER PRIMARY KEY, session_key TEXT, title TEXT)")
+        memory.store.db.execute("INSERT INTO scenes(session_key, title) VALUES('group:1','old scene')")
 
         with patch.object(memory_module, "ROOT", Path(self.temp.name)):
             result = memory_module.reset_persistent_memory_once(runtime)
@@ -63,6 +73,13 @@ class MemoryTests(unittest.TestCase):
             self.assertEqual(result["character_relationships"], 1)
             self.assertEqual(result["turn_state_applied"], 1)
             self.assertEqual(result["relationships"], 1)
+            self.assertEqual(result["openings"], 1)
+            self.assertEqual(result["image_usage"], 1)
+            self.assertEqual(result["agent_relationships"], 1)
+            self.assertEqual(result["project_notes"], 1)
+            self.assertEqual(result["character_profile_updates"], 1)
+            self.assertEqual(result["character_pair_relationships"], 1)
+            self.assertEqual(result["scenes"], 1)
             self.assertEqual(memory.count_memories(), 0)
             self.assertEqual(memory.store.db.execute("PRAGMA secure_delete").fetchone()[0], 1)
             self.assertEqual(memory.store.count_messages(), 0)
@@ -75,11 +92,23 @@ class MemoryTests(unittest.TestCase):
             self.assertTrue((runtime / "chroma-migration-v1").exists())
             self.assertEqual((runtime / "discord.token").read_text("utf-8"), "keep-token")
             self.assertEqual((runtime / "settings.json").read_text("utf-8"), '{"geminiApiKeys":["keep"]}')
+            for table in ("openings", "image_usage", "agent_relationships", "project_notes",
+                          "character_profile_updates", "character_pair_relationships", "scenes"):
+                self.assertEqual(
+                    memory.store.db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0)
+            # The reset time is the room's history floor: older Discord lines stay erased.
+            self.assertIsNotNone(memory_module.history_floor(runtime))
+            self.assertTrue((runtime / "fresh-memory-v2").exists())
 
             memory.save_memory_vector("new memory", [1, 0, 0], "u2", "2026-11-25T01:00:00Z", "group:1")
             again = memory_module.reset_persistent_memory_once(runtime)
             self.assertFalse(again["reset"])
             self.assertEqual(memory.count_memories(), 1)
+
+    def test_history_floor_is_none_without_a_reset_marker(self):
+        runtime = Path(self.temp.name) / ".aira-empty"
+        runtime.mkdir()
+        self.assertIsNone(memory.history_floor(runtime))
 
     def test_semantic_memory_is_session_scoped(self):
         memory.save_memory_vector("Alice likes tea",[1,0,0],"1","2026-11-25T00:00:00Z","user:1")
@@ -143,6 +172,12 @@ class MemoryTests(unittest.TestCase):
             "group:9:character:nova", "group:9", "nova",
         ))
         self.assertEqual(episode["text"], "Nova memory")
+
+    def test_has_memories_reports_only_the_sessions_own_records(self):
+        self.assertFalse(memory.has_memories("user:1"))
+        memory.save_memory_vector("Tea", [1, 0, 0], "1", "2026-11-25T00:00:00Z", "user:1")
+        self.assertTrue(memory.has_memories("user:1"))
+        self.assertFalse(memory.has_memories("user:2"))
 
     def test_memory_crud(self):
         ident=memory.save_memory_vector("Tea",[1,0,0],"1","2026-11-25T00:00:00Z","user:1")

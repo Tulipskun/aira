@@ -190,6 +190,17 @@ def _semantic_rows(session_key: str | None = None, user_id: str | None = None) -
     return [dict(row) for row in store.db.execute("SELECT * FROM semantic_memories" + where, args).fetchall()]
 
 
+def has_memories(session_key: str) -> bool:
+    """Whether the session has any long-term memory a turn should embed a query for."""
+    for table in ("semantic_memories", "episodic_memories"):
+        row = store.db.execute(
+            f"SELECT 1 FROM {table} WHERE session_key=? LIMIT 1", (session_key,),
+        ).fetchone()
+        if row:
+            return True
+    return False
+
+
 def search_memories_by_vector(vector: list[float], session_key: str, limit: int = 8,
                               min_similarity: float | None = None,
                               user_id: str | None = None) -> list[dict]:
@@ -486,27 +497,44 @@ async def recall_episodes(vector: list[float], session_key: str, query_text: str
     return episodes
 
 
-def reset_persistent_memory_once(runtime_dir=None) -> dict[str, int]:
-    """Erase all pre-v1 persistent conversation/memory state once on the next deployment."""
+RESET_MARKER_NAME = "fresh-memory-v2"
+RESET_TABLES = (
+    "messages", "semantic_memories", "episodic_memories", "user_profiles",
+    "character_relationships", "character_pair_relationships", "character_profile_updates",
+    "scenes", "openings", "image_usage", "turn_state_applied", "relationships",
+    "agent_relationships", "project_notes", "idle_wait", "idle_state", "idle_material",
+)
+
+
+def history_floor(runtime_dir=None) -> datetime | None:
+    """The instant before which Discord channel lines belong to old memory and stay out."""
+    runtime = Path(runtime_dir) if runtime_dir is not None else ROOT / ".aira"
+    try:
+        payload = json.loads((runtime / RESET_MARKER_NAME).read_text("utf-8"))
+        stamp = datetime.fromisoformat(str(payload["reset_at"]).replace("Z", "+00:00"))
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return stamp if stamp.tzinfo is not None else stamp.replace(tzinfo=timezone.utc)
+
+
+def reset_persistent_memory_once(runtime_dir=None) -> dict:
+    """Erase all pre-v2 persistent conversation/memory state once on the next deployment."""
     import shutil
 
     runtime = Path(runtime_dir) if runtime_dir is not None else ROOT / ".aira"
     runtime.mkdir(parents=True, exist_ok=True)
-    marker = runtime / "fresh-memory-v1"
+    marker = runtime / RESET_MARKER_NAME
     if marker.exists():
         return {"reset": False, "reason": "already_reset"}
+    reset_at = datetime.now(timezone.utc)
 
-    tables = (
-        "messages", "semantic_memories", "episodic_memories", "user_profiles",
-        "character_relationships", "turn_state_applied", "relationships",
-    )
     counts = {}
     store.db.execute("PRAGMA secure_delete=ON")
     with store.transaction(immediate=True):
         existing = {row["name"] for row in store.db.execute(
             "SELECT name FROM sqlite_master WHERE type='table'"
         ).fetchall()}
-        for table in tables:
+        for table in RESET_TABLES:
             if table in existing:
                 counts[table] = int(store.db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
                 store.db.execute(f"DELETE FROM {table}")
@@ -529,7 +557,8 @@ def reset_persistent_memory_once(runtime_dir=None) -> dict[str, int]:
         thought_state.unlink()
 
     temporary = marker.with_suffix(".tmp")
-    temporary.write_text("Aira fresh memory reset v1\n", encoding="utf-8")
+    temporary.write_text(json.dumps({"version": 2, "reset_at": reset_at.isoformat()}) + "\n",
+                         encoding="utf-8")
     try:
         temporary.chmod(0o600)
     except OSError:
