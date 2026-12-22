@@ -225,7 +225,10 @@ async def respond(question: str, session_key: str, character, channel=None,
                     chunk = content.output_transcription.text or ""
                     if chunk.strip():
                         text.append(chunk)
-                if content and getattr(content, "turn_complete", False) and text:
+                if content and text and (
+                    getattr(content, "generation_complete", False)
+                    or getattr(content, "turn_complete", False)
+                ):
                     break
                 if getattr(message, "go_away", None):
                     log.warning("Assistant session received go_away; stopping")
