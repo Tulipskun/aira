@@ -25,6 +25,17 @@ log = logging.getLogger("aira.assistant")
 # A tool call arrives a few seconds after the turn completes, so the socket is read
 # until it goes quiet instead of closing when the first turn ends.
 QUIET_SECONDS = 15
+# google-genai's Live context manager otherwise waits up to 10 seconds for the
+# audio playback turn to finish closing, even after generation_complete.
+LIVE_CLOSE_TIMEOUT_SECONDS = 0.1
+
+
+def _shorten_live_close_timeout(session) -> None:
+    websocket = getattr(session, "_ws", None)
+    if websocket is not None:
+        websocket.close_timeout = LIVE_CLOSE_TIMEOUT_SECONDS
+
+
 # How often a running turn looks for a message that arrived while it was working.
 INPUT_CHECK_SECONDS = 3.0
 # Every send is bounded too: a wedged socket used to hold the turn (and the room's queue)
@@ -154,6 +165,7 @@ async def respond(question: str, session_key: str, character, channel=None,
         async with client.aio.live.connect(
                 model=model,
                 config=_live_config(system_instruction or _persona(character))) as session:
+            _shorten_live_close_timeout(session)
             await asyncio.wait_for(
                 session.send_client_content(
                     turns=types.Content(
