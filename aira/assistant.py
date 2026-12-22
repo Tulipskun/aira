@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import re
 import time
@@ -34,6 +35,8 @@ INPUT_CHECK_SECONDS = 3.0
 # Every send is bounded too: a wedged socket used to hold the turn (and the room's queue)
 # for as long as the connection lived.
 SEND_TIMEOUT_SECONDS = 20.0
+# A tool round can end its socket without speaking; the results are carried into the next one.
+MAX_TOOL_ROUNDS = 8
 TOOL_INSTRUCTIONS = (
     "กติกาการทำงาน:\n"
     "0. ถ้าคนในห้องขอให้ทำของจริง เช่น เขียนโค้ด สร้างไฟล์ แก้บั๊ก ค้นข้อมูล หรืออ่านข้อความย้อนหลัง "
@@ -139,6 +142,22 @@ async def _tool_responses(call, session_key: str, character, channel=None,
     return responses
 
 
+def _followup_prompt(question: str, tool_results: list[str]) -> str:
+    """Carry a finished tool run into the next Live turn: the answer is built from it."""
+    body = "\n".join(tool_results[-12:])
+    if len(body) > 12000:
+        body = body[-12000:]
+    return "\n".join([
+        f"ผู้ใช้ถามว่า:\n{question}",
+        "",
+        "ผลลัพธ์จากเครื่องมือที่เรียกไปแล้ว:",
+        body,
+        "",
+        "ตอบจากผลลัพธ์ข้างบนนี้เป็นคำตอบสุดท้ายเลย ถ้ามีข้อมูลพอแล้วให้ตอบทันที "
+        "ถ้ายังจำเป็นต้องเรียกเครื่องมือเพิ่มจึงค่อยเรียก",
+    ])
+
+
 async def respond(question: str, session_key: str, character, channel=None,
                   on_tool=None, next_input=None, system_instruction: str | None = None,
                   extra_parts: list[dict] | None = None,
@@ -154,9 +173,11 @@ async def respond(question: str, session_key: str, character, channel=None,
     reservation = await assistant_token_budget.reserve(estimate, label="assistant_live")
     spent: list[int] = []
     text: list[str] = []
+    tool_results: list[str] = []
     calls = 0
 
-    async def session_body_for(model: str) -> None:
+    async def session_body_for(model: str, prompt_text: str,
+                               round_parts: list[dict] | None) -> None:
         nonlocal calls
         async with client.aio.live.connect(
                 model=model,
@@ -166,8 +187,8 @@ async def respond(question: str, session_key: str, character, channel=None,
                 session.send_client_content(
                     turns=types.Content(
                         role="user",
-                        parts=[types.Part.from_text(text=question),
-                               *gemini._live_parts(extra_parts or [])]),
+                        parts=[types.Part.from_text(text=prompt_text),
+                               *gemini._live_parts(round_parts or [])]),
                     turn_complete=True),
                 timeout=SEND_TIMEOUT_SECONDS,
             )
@@ -231,8 +252,13 @@ async def respond(question: str, session_key: str, character, channel=None,
                                             role="user", parts=[types.Part.from_text(text=fresh)]),
                                         turn_complete=True),
                                     timeout=SEND_TIMEOUT_SECONDS)
+                        responses = work.result()
+                        for item in responses:
+                            tool_results.append(
+                                f"- {item.name}: "
+                                f"{json.dumps(item.response, ensure_ascii=False)[:MAX_TOOL_RESULT_CHARS]}")
                         await asyncio.wait_for(
-                            session.send_tool_response(function_responses=work.result()),
+                            session.send_tool_response(function_responses=responses),
                             timeout=SEND_TIMEOUT_SECONDS,
                         )
                         last_activity = time.monotonic()
@@ -257,9 +283,22 @@ async def respond(question: str, session_key: str, character, channel=None,
                         await pending
 
     try:
-        await session_body_for(config.assistant_model)
-    except Exception:
-        log.exception("Assistant session failed: character=%s", character.id)
+        prompt_text = question
+        for round_index in range(MAX_TOOL_ROUNDS):
+            text.clear()
+            before_calls = calls
+            try:
+                await session_body_for(config.assistant_model, prompt_text,
+                                       extra_parts if round_index == 0 else None)
+            except Exception:
+                log.exception("Assistant session failed: character=%s", character.id)
+                if calls == before_calls:
+                    break
+            if text or calls == before_calls:
+                break
+            # The tool ran, the socket closed before she spoke: the next round answers
+            # from the results instead of dropping the turn.
+            prompt_text = _followup_prompt(question, tool_results)
     finally:
         await assistant_token_budget.settle(reservation, sum(spent) or estimate)
         store.record_usage(character.id, config.assistant_model, sum(spent) or estimate)

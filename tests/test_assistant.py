@@ -650,3 +650,84 @@ class SlowFirstResponseTests(unittest.IsolatedAsyncioTestCase):
             reply = await asyncio.wait_for(
                 assistant.respond("สวัสดี", "group:1", writer()), 2.0)
         self.assertEqual(reply, "ตอบช้าแต่มาค่ะ")
+
+
+class ToolFollowupTests(unittest.IsolatedAsyncioTestCase):
+    """A tool round that closes its socket without words is answered in the next turn."""
+
+    async def test_tool_results_are_answered_in_a_followup_session(self):
+        questions: list[str] = []
+        connects: list[str] = []
+
+        def message(text=None):
+            content = SimpleNamespace(
+                output_transcription=SimpleNamespace(text=text) if text is not None else None,
+                generation_complete=text is not None,
+                turn_complete=text is not None,
+            )
+            return SimpleNamespace(server_content=content)
+
+        class FirstSession:
+            async def send_client_content(self, turns, turn_complete=True):
+                questions.append(turns.parts[0].text)
+
+            def receive(self):
+                async def stream():
+                    call = SimpleNamespace(function_calls=[SimpleNamespace(
+                        id="c1", name="read_history", args={"limit": 2})])
+                    yield SimpleNamespace(tool_call=call)
+                    yield message()
+                return stream()
+
+            async def send_tool_response(self, function_responses):
+                self.responses = function_responses
+
+        class SecondSession:
+            async def send_client_content(self, turns, turn_complete=True):
+                questions.append(turns.parts[0].text)
+
+            def receive(self):
+                async def stream():
+                    yield message("ข้อความแรกคือสวัสดีค่ะ")
+                return stream()
+
+        class FakeLive:
+            def __init__(self):
+                self.count = 0
+
+            def connect(self, model=None, config=None):
+                self.count += 1
+                connects.append(model)
+                session = FirstSession() if self.count == 1 else SecondSession()
+
+                class Cm:
+                    async def __aenter__(self_inner):
+                        return session
+
+                    async def __aexit__(self_inner, *exc):
+                        return False
+
+                return Cm()
+
+        class FakeClient:
+            aio = type("Aio", (), {"live": FakeLive()})()
+
+        async def fake_tool_responses(call, session_key, character, channel=None,
+                                      on_tool=None, on_file=None):
+            return [SimpleNamespace(name="read_history",
+                                    response={"messages": "[test] Alice: สวัสดี"})]
+
+        with patch.object(assistant.gemini, "live_client", new=lambda *a, **k: FakeClient()), \
+             patch.object(assistant, "_tool_responses", new=fake_tool_responses), \
+             patch.object(assistant, "INPUT_CHECK_SECONDS", 0.01), \
+             patch.object(assistant, "QUIET_SECONDS", 0.3), \
+             patch.object(assistant, "assistant_token_budget") as budget, \
+             patch.object(assistant.store, "record_usage", new=lambda *a, **k: None):
+            budget.reserve = AsyncMock(return_value=object())
+            budget.settle = AsyncMock()
+            reply = await asyncio.wait_for(
+                assistant.respond("ข้อความแรกวันนี้คืออะไร", "group:1", writer()), 3.0)
+        self.assertEqual(reply, "ข้อความแรกคือสวัสดีค่ะ")
+        self.assertEqual(len(connects), 2)
+        self.assertIn("ผลลัพธ์จากเครื่องมือที่เรียกไปแล้ว", questions[1])
+        self.assertIn("Alice: สวัสดี", questions[1])
