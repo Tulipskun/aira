@@ -8,6 +8,7 @@ starve the room.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 import time
@@ -171,75 +172,89 @@ async def respond(question: str, session_key: str, character, channel=None,
                 timeout=SEND_TIMEOUT_SECONDS,
             )
             last_activity = time.monotonic()
-            while True:
-                try:
-                    message = await asyncio.wait_for(
-                        session.receive().__anext__(), timeout=INPUT_CHECK_SECONDS)
-                except asyncio.TimeoutError:
-                    # Somebody may have spoken while this turn was working: what they said
-                    # belongs in the turn that is running, not in the next one.
-                    fresh = next_input() if next_input is not None else ""
-                    if fresh:
-                        log.info("New message joins the running turn: character=%s chars=%s",
-                                 character.id, len(fresh))
-                        text.clear()
-                        await asyncio.wait_for(
-                            session.send_client_content(
-                                turns=types.Content(
-                                    role="user", parts=[types.Part.from_text(text=fresh)]),
-                                turn_complete=True),
-                            timeout=SEND_TIMEOUT_SECONDS)
-                        last_activity = time.monotonic()
-                        continue
-                    if time.monotonic() - last_activity >= QUIET_SECONDS:
-                        break
-                    continue
-                except StopAsyncIteration:
-                    break
-                last_activity = time.monotonic()
-                usage = getattr(message, "usage_metadata", None)
-                if usage is not None:
-                    spent.append(usage_tpm_tokens(usage) or 0)
-                call = getattr(message, "tool_call", None)
-                if call:
-                    calls += 1
-                    text.clear()
-                    # A tool may run for a minute. The turn must still notice what people say
-                    # while it runs, otherwise the queue waits for the slowest command.
-                    work = asyncio.create_task(
-                        _tool_responses(call, session_key, character, channel, on_tool,
-                                        files.append if files is not None else None))
-                    while not work.done():
-                        await asyncio.wait({work}, timeout=INPUT_CHECK_SECONDS)
+            stream = session.receive()
+            pending: asyncio.Task | None = None
+            try:
+                while True:
+                    if pending is None:
+                        # One read stays in flight while the turn watches the room: timing a
+                        # slow answer out with a timeout would cancel the socket read and
+                        # lose the very transcript the turn is waiting for.
+                        pending = asyncio.create_task(stream.__anext__())
+                    done, _ = await asyncio.wait({pending}, timeout=INPUT_CHECK_SECONDS)
+                    if not done:
+                        # Somebody may have spoken while this turn was working: what they said
+                        # belongs in the turn that is running, not in the next one.
                         fresh = next_input() if next_input is not None else ""
                         if fresh:
                             log.info("New message joins the running turn: character=%s chars=%s",
                                      character.id, len(fresh))
+                            text.clear()
                             await asyncio.wait_for(
                                 session.send_client_content(
                                     turns=types.Content(
                                         role="user", parts=[types.Part.from_text(text=fresh)]),
                                     turn_complete=True),
                                 timeout=SEND_TIMEOUT_SECONDS)
-                    await asyncio.wait_for(
-                        session.send_tool_response(function_responses=work.result()),
-                        timeout=SEND_TIMEOUT_SECONDS,
-                    )
+                            last_activity = time.monotonic()
+                            continue
+                        if time.monotonic() - last_activity >= QUIET_SECONDS:
+                            break
+                        continue
+                    task, pending = pending, None
+                    try:
+                        message = task.result()
+                    except StopAsyncIteration:
+                        break
                     last_activity = time.monotonic()
-                    continue
-                content = getattr(message, "server_content", None)
-                if content and content.output_transcription:
-                    chunk = content.output_transcription.text or ""
-                    if chunk.strip():
-                        text.append(chunk)
-                if content and text and (
-                    getattr(content, "generation_complete", False)
-                    or getattr(content, "turn_complete", False)
-                ):
-                    break
-                if getattr(message, "go_away", None):
-                    log.warning("Assistant session received go_away; stopping")
-                    break
+                    usage = getattr(message, "usage_metadata", None)
+                    if usage is not None:
+                        spent.append(usage_tpm_tokens(usage) or 0)
+                    call = getattr(message, "tool_call", None)
+                    if call:
+                        calls += 1
+                        text.clear()
+                        # A tool may run for a minute. The turn must still notice what people say
+                        # while it runs, otherwise the queue waits for the slowest command.
+                        work = asyncio.create_task(
+                            _tool_responses(call, session_key, character, channel, on_tool,
+                                            files.append if files is not None else None))
+                        while not work.done():
+                            await asyncio.wait({work}, timeout=INPUT_CHECK_SECONDS)
+                            fresh = next_input() if next_input is not None else ""
+                            if fresh:
+                                log.info("New message joins the running turn: character=%s chars=%s",
+                                         character.id, len(fresh))
+                                await asyncio.wait_for(
+                                    session.send_client_content(
+                                        turns=types.Content(
+                                            role="user", parts=[types.Part.from_text(text=fresh)]),
+                                        turn_complete=True),
+                                    timeout=SEND_TIMEOUT_SECONDS)
+                        await asyncio.wait_for(
+                            session.send_tool_response(function_responses=work.result()),
+                            timeout=SEND_TIMEOUT_SECONDS,
+                        )
+                        last_activity = time.monotonic()
+                        continue
+                    content = getattr(message, "server_content", None)
+                    if content and content.output_transcription:
+                        chunk = content.output_transcription.text or ""
+                        if chunk.strip():
+                            text.append(chunk)
+                    if content and text and (
+                        getattr(content, "generation_complete", False)
+                        or getattr(content, "turn_complete", False)
+                    ):
+                        break
+                    if getattr(message, "go_away", None):
+                        log.warning("Assistant session received go_away; stopping")
+                        break
+            finally:
+                if pending is not None:
+                    pending.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
+                        await pending
 
     try:
         await session_body_for(config.assistant_model)

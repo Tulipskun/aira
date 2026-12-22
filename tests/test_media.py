@@ -1,13 +1,16 @@
+import asyncio
 import io
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from types import SimpleNamespace
 
 from PIL import Image
 
+from aira import media
 from aira.media import (
     MAX_MEDIA_ITEMS, _allowed_url, _custom_emoji_sources, _effective_mime,
     _ffmpeg_binary, _gif_duration, _image_for_model, _looks_binary, _sniff_mime,
+    prepare_attachments,
 )
 
 
@@ -54,6 +57,31 @@ class MediaTests(unittest.TestCase):
         frames[0].save(gif, format="GIF", save_all=True, append_images=frames[1:],
                        duration=[300, 400], loop=0)
         self.assertAlmostEqual(_gif_duration(gif.getvalue()), 0.7, delta=0.1)
+
+    def test_a_corrupt_image_becomes_a_note_instead_of_model_input(self):
+        image = Image.new("RGB", (400, 300), "red")
+        buffer = io.BytesIO()
+        image.save(buffer, format="JPEG")
+        bad = buffer.getvalue()[:300]
+        self.assertEqual(_image_for_model(bad, "image/jpeg"), (b"", ""))
+
+        class Session:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+        attachment = SimpleNamespace(
+            filename="shot.jpg", url="https://cdn.discordapp.com/shot.jpg",
+            proxy_url=None, content_type="image/jpeg", size=len(bad))
+        with patch.object(media.aiohttp, "ClientSession", return_value=Session()), \
+             patch.object(media, "_fetch_source", new=AsyncMock(return_value=(bad, False))):
+            prepared = asyncio.run(prepare_attachments([attachment]))
+        self.assertEqual(prepared.parts[0]["type"], "text")
+        self.assertIn("could not be read", prepared.parts[0]["text"])
+        self.assertIn("could not be read", prepared.summary)
+        self.assertFalse(prepared.has_visual)
 
 
 if __name__ == "__main__":

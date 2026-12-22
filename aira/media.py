@@ -120,6 +120,11 @@ def _looks_binary(data: bytes) -> bool:
 
 
 def _image_for_model(data: bytes, mime: str) -> tuple[bytes, str]:
+    """Re-encoded pixels for the model, or empty bytes when the image cannot be decoded.
+
+    A truncated or corrupt picture used to be sent through untouched; the Live API then
+    stalled before rejecting it and the turn ended with no answer.
+    """
     try:
         with Image.open(io.BytesIO(data)) as source:
             if getattr(source, "is_animated", False):
@@ -136,7 +141,7 @@ def _image_for_model(data: bytes, mime: str) -> tuple[bytes, str]:
             )
             return output.getvalue(), out_mime
     except Exception:
-        return data, mime
+        return b"", ""
 
 
 def _ffmpeg_binary() -> str | None:
@@ -350,6 +355,10 @@ async def prepare_attachments(attachments, content: str = "", embeds=None,
 
             if mime in IMAGE_TYPES or mime == "image/gif":
                 data, mime = _image_for_model(data, mime)
+                if not data:
+                    descriptions.append(f"{filename} (image could not be read)")
+                    parts.append({"type": "text", "text": f"[{filename} — image could not be read]"})
+                    continue
                 parts.append({"type": "image", "data": base64.b64encode(data).decode("ascii"), "mime_type": mime})
                 descriptions.append(f"{filename} [image]")
                 names.append(filename)

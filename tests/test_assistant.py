@@ -608,3 +608,45 @@ class ToolSetTests(unittest.IsolatedAsyncioTestCase):
 
 
 
+
+
+class SlowFirstResponseTests(unittest.IsolatedAsyncioTestCase):
+    """A slow answer is still read: polling the room must not cancel the open read."""
+
+    async def test_a_first_chunk_after_the_poll_interval_is_kept(self):
+        class FakeSession:
+            async def send_client_content(self, turns, turn_complete=True):
+                pass
+
+            def receive(self):
+                async def stream():
+                    await asyncio.sleep(0.08)
+                    yield SimpleNamespace(server_content=SimpleNamespace(
+                        output_transcription=SimpleNamespace(text="ตอบช้าแต่มาค่ะ"),
+                        generation_complete=True, turn_complete=False))
+                return stream()
+
+        class FakeLive:
+            def connect(self, model=None, config=None):
+                class Cm:
+                    async def __aenter__(self_inner):
+                        return FakeSession()
+
+                    async def __aexit__(self_inner, *exc):
+                        return False
+
+                return Cm()
+
+        class FakeClient:
+            aio = type("Aio", (), {"live": FakeLive()})()
+
+        with patch.object(assistant.gemini, "live_client", new=lambda *a, **k: FakeClient()), \
+             patch.object(assistant, "INPUT_CHECK_SECONDS", 0.01), \
+             patch.object(assistant, "QUIET_SECONDS", 0.3), \
+             patch.object(assistant, "assistant_token_budget") as budget, \
+             patch.object(assistant.store, "record_usage", new=lambda *a, **k: None):
+            budget.reserve = AsyncMock(return_value=object())
+            budget.settle = AsyncMock()
+            reply = await asyncio.wait_for(
+                assistant.respond("สวัสดี", "group:1", writer()), 2.0)
+        self.assertEqual(reply, "ตอบช้าแต่มาค่ะ")
