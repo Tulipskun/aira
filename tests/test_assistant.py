@@ -378,6 +378,7 @@ class ToolSetTests(unittest.IsolatedAsyncioTestCase):
         self.store = Store(Path(self.temp.name) / "tools.db")
         self.patches = [
             patch.object(assistant, "store", self.store),
+            patch.object(assistant_tools, "store", self.store),
             patch.object(assistant.config, "workspace_root", self.workspace),
         ]
         for item in self.patches:
@@ -400,7 +401,30 @@ class ToolSetTests(unittest.IsolatedAsyncioTestCase):
     def test_the_tool_list_exposes_workspace_tools_without_a_shell(self):
         names = [item.name for item in assistant.declarations()]
         self.assertEqual(names, ["read_file", "list_files", "write_file", "edit_file", "unpack", "pack",
-                                 "send_file", "web_search", "curl"])
+                                 "send_file", "read_history", "web_search", "curl"])
+        self.assertIn("read_history", assistant.TOOL_INSTRUCTIONS)
+
+    async def test_read_history_returns_older_room_lines_with_filters(self):
+        for index, text in enumerate(("คุยเรื่องชา", "คุยเรื่องหนังสือ", "คุยเรื่องสวน")):
+            self.store.save_message(
+                "user", text, f"2026-12-22T0{index + 1}:00:00Z", "group:7", "1", "Alice")
+        boundary = self.store.save_message(
+            "user", "ข้อความล่าสุด", "2026-12-22T05:00:00Z", "group:7", "1", "Alice")
+        self.assertGreater(boundary, 0)
+        latest = await assistant.run_tool(
+            "read_history", {"limit": 2}, "group:7", writer())
+        self.assertEqual(latest["count"], 2)
+        self.assertIn("คุยเรื่องสวน", latest["messages"])
+        self.assertIn("ข้อความล่าสุด", latest["messages"])
+        self.assertNotIn("คุยเรื่องชา", latest["messages"])
+        older = await assistant.run_tool(
+            "read_history", {"before": "2026-12-22T02:30:00Z"}, "group:7", writer())
+        self.assertIn("คุยเรื่องชา", older["messages"])
+        self.assertNotIn("คุยเรื่องสวน", older["messages"])
+        found = await assistant.run_tool(
+            "read_history", {"search": "หนังสือ"}, "group:7", writer())
+        self.assertEqual(found["count"], 1)
+        self.assertIn("คุยเรื่องหนังสือ", found["messages"])
 
 
     async def test_a_file_is_written_inside_the_workspace(self):

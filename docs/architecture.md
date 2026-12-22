@@ -13,7 +13,7 @@ The runtime is Python 3.13. `.sandbox/start.sh` supervises main.py on the deploy
 - aira/characters.py: Lily's definition and prompt.
 - aira/media.py: safe attachment download, MIME detection and image preprocessing.
 - aira/liveness.py: gateway/queue activity and health metrics.
-- aira/assistant.py: Lily's tool sessions and workspace operations (file discovery, bounded reads/writes, archive handling, web search and HTTP).
+- aira/assistant.py: Lily's tool sessions and workspace operations (file discovery, bounded reads/writes, archive handling, older room history, web search and HTTP).
 - aira/permissions.py: read/write permission gates; no shell or arbitrary command execution.
 
 SQLite is authoritative for shared room history, per-user state and Lily's semantic/episodic memories. Every turn sees the public room history and retrieves only Lily's own long-term memories. Runtime settings and secrets are stored under .aira/, which is Git-ignored; the deployment host also keeps a private env file outside the checkout for keys it supplies there. The bot runs as a single process supervised by `.sandbox/start.sh`, and updates are applied with `scripts/aira.sh deploy --force`.

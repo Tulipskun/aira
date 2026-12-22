@@ -17,6 +17,7 @@ from google.genai import types
 
 from . import gemini, permissions
 from .config import config
+from .store import store
 from .token_budget import assistant_token_budget, estimate_tokens, usage_tpm_tokens
 
 log = logging.getLogger("aira.assistant")
@@ -102,6 +103,20 @@ DECLARATIONS = [
                     "properties": {"path": {"type": "string",
                                             "description": "พาธไฟล์เทียบจากราก workspace"}},
                     "required": ["path"]}),
+    types.FunctionDeclaration(
+        name="read_history",
+        description="อ่านข้อความย้อนหลังในห้องแชทนี้จากบันทึกที่เก็บไว้ (เช่น ข้อความก่อนหน้าเทิร์นนี้ "
+                    "หรือค้นหาข้อความเก่าด้วยคำ)",
+        parameters={"type": "object",
+                    "properties": {
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 50,
+                                  "description": "จำนวนข้อความย้อนหลังสูงสุด (ค่าเริ่มต้น 20)"},
+                        "before": {"type": "string",
+                                   "description": "เวลา ISO ของข้อความล่าสุดที่จะอ่านย้อนก่อนหน้านั้น"},
+                        "search": {"type": "string",
+                                   "description": "คำที่ต้องการค้นในข้อความย้อนหลัง"},
+                    },
+                    "required": []}),
     types.FunctionDeclaration(
         name="web_search",
         description="ค้นข้อมูลบนเว็บผ่าน Google Search",
@@ -477,6 +492,28 @@ async def _curl(url: str, method: str = "GET", headers: str = "", data: str = ""
     return result
 
 
+def _read_history(session_key: str, arguments: dict) -> dict:
+    """Room lines from the log, including ones older than the turn's context window."""
+    try:
+        limit = int(arguments.get("limit") or 20)
+    except (TypeError, ValueError):
+        limit = 20
+    before = str(arguments.get("before") or "").strip() or None
+    search = str(arguments.get("search") or "").strip() or None
+    rows = store.read_history(session_key, limit, before, search)
+    if not rows:
+        return {"messages": "ไม่พบข้อความย้อนหลังตามเงื่อนไข", "count": 0, "truncated": False}
+    lines = []
+    for row in rows:
+        speaker = row.get("user_name") or ("Lily" if row.get("role") == "model" else "ผู้ใช้")
+        text = " ".join(str(row.get("text") or "").split())
+        attachment = f" [แนบ: {row['media_summary']}]" if row.get("media_summary") else ""
+        lines.append(f"[{gemini.thai_timestamp(row.get('timestamp'))}] {speaker}: {text}{attachment}")
+    body = "\n".join(lines)
+    return {"messages": body[:MAX_TOOL_RESULT_CHARS], "count": len(rows),
+            "truncated": len(body) > MAX_TOOL_RESULT_CHARS}
+
+
 async def _web_search(query: str) -> dict:
     """Search with the grounded native-audio model and keep everything it says.
 
@@ -601,6 +638,8 @@ async def run_tool(name: str, arguments: dict, session_key: str, character, chan
         if on_file is not None and result.get("attached"):
             on_file(str(result["file"]))
         return result
+    if name == "read_history":
+        return _read_history(session_key, arguments)
     if name == "web_search":
         return await _web_search(arguments.get("query", ""))
     if name == "curl":

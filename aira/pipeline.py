@@ -77,13 +77,37 @@ def _quote_index(rows: list[dict]) -> dict[str, dict]:
     return {str(row["discord_message_id"]): row for row in rows if row.get("discord_message_id")}
 
 
-def _reply_note(row: dict, index: dict[str, dict], label_of) -> str:
+def _reply_note(row: dict, index: dict[str, dict], label_of, lookup=None) -> str:
     """Render the Discord reply arrow so the model can see who answers whom."""
-    target = index.get(str(row.get("reply_to_message_id") or ""))
+    target_id = str(row.get("reply_to_message_id") or "")
+    if not target_id:
+        return ""
+    target = index.get(target_id)
+    if target is None and lookup is not None:
+        target = lookup(target_id)
     if target is None:
         return ""
     quoted = " ".join(str(target.get("text") or "").split())
     return f' (ตอบกลับ {label_of(target)}: "{quoted[:80]}{"…" if len(quoted) > 80 else ""}")'
+
+
+def _reply_quote_note(quote) -> str:
+    """The line a Discord reply points at when the original is older than the room window."""
+    if not isinstance(quote, dict):
+        return ""
+    author = " ".join(str(quote.get("author") or "ผู้ใช้").split())
+    quoted = " ".join(str(quote.get("text") or "").split())
+    if not quoted:
+        return ""
+    return f' (ตอบกลับ {author}: "{quoted[:80]}{"…" if len(quoted) > 80 else ""}")'
+
+
+def _reply_target(requested: str, trigger_id: str | None, candidates: set[str]) -> str | None:
+    """The message Lily's answer answers: the one she chose, or the one that triggered it."""
+    value = str(requested or "").strip()
+    if value and value in candidates:
+        return value
+    return trigger_id
 
 
 def _row_label(row: dict, character_name: str) -> str:
@@ -203,15 +227,29 @@ async def _lily_reply(message: dict, character: Character, prepared_media=None,
                    "reply_to_message_id": stored_row.get("reply_to_message_id")}
 
     history_index = _quote_index(history)
+    quote_cache: dict[str, dict | None] = {}
+
+    def quote_lookup(discord_message_id: str) -> dict | None:
+        if discord_message_id not in quote_cache:
+            quote_cache[discord_message_id] = store.get_message_by_discord_id(
+                base_session, discord_message_id)
+        return quote_cache[discord_message_id]
+
+    def label_of(row: dict) -> str:
+        return _row_label(row, character.name)
+
     history_lines = []
     for row in history:
         speaker = row.get("user_name") or (character.name if row["role"] == "model" else "ผู้ใช้")
         if row["role"] == "user" and row.get("user_id"):
             speaker += f" [Discord User ID: {row['user_id']}]"
-        reply_note = _reply_note(row, history_index, lambda target: _row_label(target, character.name))
+        reply_note = _reply_note(row, history_index, label_of, quote_lookup)
         attachment = f" [แนบ: {row['media_summary']}]" if row.get("media_summary") else ""
+        message_id = row.get("discord_message_id")
+        id_tag = f"[id:{message_id}] " if message_id else ""
         history_lines.append(
-            f"[{thai_timestamp(row.get('timestamp'))}] {speaker}{reply_note}: {row['text']}{attachment}")
+            f"[{thai_timestamp(row.get('timestamp'))}] {id_tag}{speaker}{reply_note}: "
+            f"{row['text']}{attachment}")
 
     context_lines = [
         f"คุณคือ {character.name}. ตอบเป็นตัวละครนี้ตามบุคลิกใน system prompt",
@@ -221,14 +259,19 @@ async def _lily_reply(message: dict, character: Character, prepared_media=None,
     # arrow the room shows is invisible to the model.
     reply_note = _reply_note(
         {"reply_to_message_id": message.get("reply_to_message_id")}, history_index,
-        lambda row: _row_label(row, character.name))
+        label_of, quote_lookup)
+    if not reply_note:
+        reply_note = _reply_quote_note(message.get("reply_quote"))
+    sender = f"{owner_name} [Discord User ID: {user_id}]"
+    if message.get("discord_message_id"):
+        sender += f" [id:{message['discord_message_id']}]"
     if reply_note:
         context_lines.append(
-            f"ผู้ส่งข้อความ: {owner_name} [Discord User ID: {user_id}]{reply_note}: "
+            f"ผู้ส่งข้อความ: {sender}{reply_note}: "
             f"{message.get('text') or '(ไม่มีข้อความแนบมา)'}")
     else:
         context_lines.extend([
-            f"ผู้ส่งข้อความ: {owner_name} [Discord User ID: {user_id}]",
+            f"ผู้ส่งข้อความ: {sender}",
             f"ข้อความจาก {owner_name}: {message.get('text') or '(ไม่มีข้อความแนบมา)'}",
         ])
     # The row already knows what came with this message when the turn is rebuilt from the
@@ -317,8 +360,13 @@ async def _lily_reply(message: dict, character: Character, prepared_media=None,
         "ความสัมพันธ์เชิงรักต้องโตจากความรู้สึกจริงและความยินยอมของทั้งสองฝ่าย ห้ามสรุปว่าเป็นคนรักหรือคู่ชีวิตจากการหยอกล้อครั้งเดียว",
         "ความสัมพันธ์กับผู้ใช้แต่ละคนเป็นคนละเรื่อง ห้ามนำมาปนกันหรือเหมารวม",
         "รูปแบบคำตอบ: JSON ก้อนเดียวเสมอ ประกอบด้วย reply (ข้อความที่คุณจะพูด), mood (อารมณ์สั้น ๆ ภาษาไทย 1-3 คำ), "
-        "color (สี HEX 6 หลักที่เข้าอารมณ์), summary, memory, relationship และ rps (เฉพาะเมื่อเล่นเป่ายิ้งฉุบ) — "
-        "reply ต้องเป็นบทพูดที่เป็นธรรมชาติและไม่ว่าง",
+        "color (สี HEX 6 หลักที่เข้าอารมณ์), summary, memory, relationship, reply_to (ไม่บังคับ: Discord Message ID "
+        "ของข้อความที่คุณกำลังตอบกลับ) และ rps (เฉพาะเมื่อเล่นเป่ายิ้งฉุบ) — "
+        "reply ต้องเป็นบทพูดที่เป็นธรรมชาติ และเป็นสตริงว่าง \"\" ได้เมื่อคุณเลือกจะไม่ตอบ",
+        "คุณเลือกไม่ตอบได้: ถ้าข้อความในเทิร์นนี้ไม่ได้คุยกับคุณจริง ๆ (เช่น คนในห้องคุยกันเอง) หรือคุณไม่มีอะไรจะพูดเพิ่ม "
+        "ให้ใส่ reply เป็น \"\" แล้วระบบจะไม่ส่งข้อความออกไป แต่ถ้ามีคนเรียกชื่อคุณ ถามคุณ หรือตอบกลับข้อความของคุณ ต้องตอบเสมอ",
+        "ถ้าคุณกำลังตอบข้อความใดข้อความหนึ่งโดยเฉพาะ ให้ใส่ reply_to เป็น Discord Message ID ของข้อความนั้น "
+        "(ดูจาก [id:...] นำหน้าข้อความในประวัติ) ถ้าไม่ระบุหรือไม่พบ ระบบจะตอบกลับข้อความล่าสุดของผู้ใช้ให้เอง",
         "memory คือสิ่งที่คุณอยากจำเกี่ยวกับผู้ใช้คนนี้ และ summary คือสรุปสั้น ๆ ของเทิร์นนี้",
         "ถ้าผู้ใช้ยืนยันข้อเท็จจริงหรือบอกชื่อเรียกที่ยอมรับเอง เก็บใน add_facts และ add_nicknames (พร้อม owner_user_id) "
         "ได้ไม่เกิน 3 ข้อต่อเทิร์น ห้ามเดาหรือสันนิษฐาน",
@@ -379,15 +427,30 @@ async def _lily_reply(message: dict, character: Character, prepared_media=None,
         log.error("Character answer was not readable; nothing is sent: character=%s", character.id)
         raise ValueError("Gemini returned an unreadable character answer; raw output was not sent")
     text = result["reply"]
+    elapsed = (datetime.now(timezone.utc) - started).total_seconds() * 1000
+    if not text:
+        log.info("Character chose not to answer: character=%s user=%s %.0fms",
+                 character.id, user_id, elapsed)
+        return {
+            "character": character, "text": "", "summary": "", "mood": "",
+            "color": None, "files": [], "image": "", "rps": None,
+            "timestamp": utc_now(), "tools": tools_used, "session_key": base_session,
+            "message_row_id": None, "reply_to_message_id": None,
+        }
     timestamp = str(message.get("timestamp") or utc_now())
     reply_timestamp = utc_now()
-    message_row_id = None
-    if text:
-        store.remember_opening(character.id, session_key, opening_of(text))
-        message_row_id = store.save_message(
-            "model", text, reply_timestamp, base_session, None, character.name, None,
-            result.get("summary") or None, character.id, reply_to_message_id=trigger_message_id,
-        )
+    candidates = {str(row.get("discord_message_id")) for row in history
+                  if row.get("discord_message_id")}
+    if trigger_message_id:
+        candidates.add(trigger_message_id)
+    if message.get("reply_to_message_id"):
+        candidates.add(str(message["reply_to_message_id"]))
+    reply_target = _reply_target(result.get("reply_to", ""), trigger_message_id, candidates)
+    store.remember_opening(character.id, session_key, opening_of(text))
+    message_row_id = store.save_message(
+        "model", text, reply_timestamp, base_session, None, character.name, None,
+        result.get("summary") or None, character.id, reply_to_message_id=reply_target,
+    )
     if result.get("relationship"):
         store.save_character_relationship(character.id, user_id, result["relationship"])
     profile_result = store.apply_character_profile_updates(
@@ -402,7 +465,6 @@ async def _lily_reply(message: dict, character: Character, prepared_media=None,
     if result.get("summary"):
         _spawn(persist_episode_background(session_key, base_session, character.id))
 
-    elapsed = (datetime.now(timezone.utc) - started).total_seconds() * 1000
     log.info("Character turn complete: character=%s user=%s %.0fms (retrieval + one Gemini call)",
              character.id, user_id, elapsed)
     return {
@@ -415,6 +477,7 @@ async def _lily_reply(message: dict, character: Character, prepared_media=None,
         "timestamp": reply_timestamp,
         "tools": tools_used,
         "session_key": base_session, "message_row_id": message_row_id,
+        "reply_to_message_id": reply_target,
     }
 
 

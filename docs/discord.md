@@ -27,7 +27,7 @@ Each channel selected as Aira's response channel has its own conversation histor
 
 ## Message processing
 
-Message batches are grouped by session, not by user alone. Attachments are downloaded only from Discord CDN hosts over HTTPS, with redirects disabled and a byte limit. Images are EXIF-corrected and resized to a maximum 1500-pixel edge before Gemini processing. The reply is sent as a plain text message. A frame from her image folder is attached only when one clearly fits the moment; ordinary turns have no image. While she thinks the channel shows Discord's own typing indicator; nothing else is posted.
+Message batches are grouped by session, not by user alone. Attachments are downloaded only from Discord CDN hosts over HTTPS, with redirects disabled and a byte limit. Images are EXIF-corrected and resized to a maximum 1500-pixel edge before Gemini processing. The reply is sent as a plain text message that uses Discord's reply arrow for the message it answers (or another message the model explicitly chose from the room). When a person replies to a message, the referenced message is read from Discord even if it is older than the room window, so Lily sees what they answered. A turn may also choose to stay silent: nothing is posted and no relationship or memory state changes. A frame from her image folder is attached only when one clearly fits the moment; ordinary turns have no image. While she thinks the channel shows Discord's own typing indicator; nothing else is posted.
 
 ## Health endpoint
 

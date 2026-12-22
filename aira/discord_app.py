@@ -116,6 +116,7 @@ def batch_incoming(messages: list[dict], media_summary: str, channel) -> dict:
         "media_summary": media_summary,
         "discord_message_id": str(last["message_id"]),
         "reply_to_message_id": last.get("reply_to_message_id"),
+        "reply_quote": last.get("reply_quote"),
         "channel": channel,
     }
 
@@ -174,7 +175,8 @@ class CharacterTurn:
         log.info("Tool call during %s's turn: %s", self.character.id, call)
 
     async def finish(self, text: str, image: str = "",
-                     files: list[str] | None = None) -> discord.Message:
+                     files: list[str] | None = None,
+                     reply_to: str | None = None) -> discord.Message:
         await self._stop_typing()
         self._closed = True
         attachments: list[discord.File] = []
@@ -186,7 +188,7 @@ class CharacterTurn:
             path = ROOT / item
             if path.is_file():
                 attachments.append(discord.File(path, filename=path.name))
-        return await self._send(text, attachments)
+        return await self._send(text, attachments, reply_to)
 
     async def discard(self) -> None:
         """Nothing to say after all: stop typing and leave the room as it was."""
@@ -210,10 +212,18 @@ class CharacterTurn:
                 await asyncio.sleep(min(2 ** attempt, 6))
 
     async def _send(self, text: str,
-                    files: list[discord.File] | None = None) -> discord.Message:
+                    files: list[discord.File] | None = None,
+                    reply_to: str | None = None) -> discord.Message:
         send_kwargs: dict = {"content": text}
         if files:
             send_kwargs["files"] = files
+        if reply_to and str(reply_to).isdigit():
+            guild = getattr(self.channel, "guild", None)
+            send_kwargs["reference"] = discord.MessageReference(
+                message_id=int(reply_to), channel_id=int(self.channel.id),
+                guild_id=int(guild.id) if guild is not None else None,
+                fail_if_not_exists=False,
+            )
         message = await self._attempt(lambda: self.channel.send(**send_kwargs), "send")
         if message is None:
             raise RuntimeError(f"Discord did not return the sent message for {self.character.id}")
@@ -417,6 +427,8 @@ class AiraBot(commands.Bot):
             return
         session_key = store.session_key_for(str(message.author.id), str(message.channel.id))
         reply_reference = getattr(message, "reference", None)
+        reply_to_message_id = (str(reply_reference.message_id)
+                               if getattr(reply_reference, "message_id", None) else None)
         scheduled = {
             "user_id": str(message.author.id), "user": message.author.display_name,
             "text": text, "raw_content": message.content, "timestamp": message.created_at.isoformat(),
@@ -424,8 +436,8 @@ class AiraBot(commands.Bot):
             "attachments": attachments, "embeds": list(message.embeds),
             "channel_id": str(message.channel.id), "message_id": str(message.id),
             "discord_message_id": str(message.id),
-            "reply_to_message_id": (str(reply_reference.message_id)
-                                    if getattr(reply_reference, "message_id", None) else None),
+            "reply_to_message_id": reply_to_message_id,
+            "reply_quote": await self._reply_quote(message) if reply_to_message_id else None,
             "session_key": session_key,
         }
         self.scheduler.interrupt_other_sessions(session_key)
@@ -433,6 +445,34 @@ class AiraBot(commands.Bot):
         self.liveness.note("queued")
         log.info("Message received and queued: message=%s channel=%s user=%s chars=%s attachments=%s",
                  message.id, message.channel.id, message.author.id, len(text), len(attachments))
+
+    async def _reply_quote(self, message) -> dict | None:
+        """The message a person replied to, even when it is older than the room window."""
+        reference = getattr(message, "reference", None)
+        target_id = getattr(reference, "message_id", None) if reference else None
+        if not target_id:
+            return None
+        target = getattr(reference, "resolved", None)
+        if target is None or isinstance(target, discord.DeletedReferencedMessage):
+            try:
+                target = await asyncio.wait_for(
+                    message.channel.fetch_message(target_id), timeout=5.0)
+            except (discord.HTTPException, aiohttp.ClientError, asyncio.TimeoutError):
+                target = None
+        if target is None or isinstance(target, discord.DeletedReferencedMessage):
+            return None
+        author = getattr(target, "author", None)
+        bot_user_id = self.user.id if self.user else None
+        if bot_user_id is not None and getattr(author, "id", None) == bot_user_id:
+            name = "Lily"
+        else:
+            name = getattr(author, "display_name", "") or getattr(author, "name", "") or ""
+        text = str(getattr(target, "clean_content", "") or "").strip()
+        if not text and getattr(target, "attachments", None):
+            text = "(ไม่มีข้อความแนบมา)"
+        if not text:
+            return None
+        return {"message_id": str(target_id), "author": name, "text": text[:300]}
 
     async def _flush(self, messages: list[dict]):
         if not messages or messages[0]["channel_id"] != get_response_channel_id():
@@ -462,7 +502,7 @@ class AiraBot(commands.Bot):
                             last: dict, batch_id: str):
         """Send the answer once it exists, then link the stored row to what was sent."""
         sent = await turn.finish(response["text"], response.get("image", ""),
-                                 response.get("files"))
+                                 response.get("files"), response.get("reply_to_message_id"))
         if response.get("message_row_id"):
             store.set_discord_message_id(int(response["message_row_id"]), str(sent.id))
         log.info("Discord send succeeded: message=%s channel=%s character=%s sent_message=%s",

@@ -373,6 +373,35 @@ class Store:
         rows = self.db.execute(sql, parameters).fetchall()
         return [dict(row) for row in reversed(rows)]
 
+    def read_history(self, session_key: str, limit: int = 20, before: str | None = None,
+                     search: str | None = None) -> list[dict]:
+        """Room lines from the log for the history tool, oldest first."""
+        clauses = ["session_key=?"]
+        parameters: list = [session_key]
+        if before:
+            clauses.append("julianday(timestamp) < julianday(?)")
+            parameters.append(before)
+        if search:
+            escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            clauses.append("text LIKE ? ESCAPE '\\'")
+            parameters.append(f"%{escaped}%")
+        parameters.append(max(1, min(50, int(limit))))
+        rows = self.db.execute(
+            """SELECT id,role,user_id,user_name,text,timestamp,character_id,media_summary,
+               discord_message_id,reply_to_message_id FROM messages WHERE """
+            + " AND ".join(clauses) + " ORDER BY id DESC LIMIT ?", parameters).fetchall()
+        return [dict(row) for row in reversed(rows)]
+
+    def get_message_by_discord_id(self, session_key: str,
+                                  discord_message_id: str) -> dict | None:
+        """One stored room line by its Discord id, so a reply arrow to it still shows."""
+        row = self.db.execute(
+            """SELECT id,role,user_id,user_name,text,summary,timestamp,file_name,
+               session_key,character_id,discord_message_id,reply_to_message_id,media_summary
+               FROM messages WHERE session_key=? AND discord_message_id=? LIMIT 1""",
+            (session_key, str(discord_message_id))).fetchone()
+        return dict(row) if row else None
+
     def get_history(self, limit: int, session_key: str) -> list[dict]:
         cached = self._history_cache.get(session_key)
         if cached is None:

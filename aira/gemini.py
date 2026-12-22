@@ -497,6 +497,7 @@ def character_reply_fields(parsed: dict) -> dict:
                  if isinstance(item, str) and item.strip()][:8] if isinstance(raw_nicknames, list) else []
     rps = parsed.get("rps")
     return {"reply": str(parsed.get("reply") or "").strip(),
+            "reply_to": str(parsed.get("reply_to") or parsed.get("reply_to_message_id") or "").strip(),
             "summary": str(parsed.get("summary") or "").strip(),
             "memory": str(parsed.get("memory") or "").strip(),
             "relationship": str(parsed.get("relationship") or "").strip()[:1200],

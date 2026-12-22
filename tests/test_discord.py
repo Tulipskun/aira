@@ -296,6 +296,63 @@ class BatchingTests(unittest.IsolatedAsyncioTestCase):
         work.assert_not_awaited()
 
 
+class ReplyQuoteTests(unittest.IsolatedAsyncioTestCase):
+    """A person using Discord's reply arrow is understood even when the target is old."""
+
+    def _message(self, reference):
+        author = SimpleNamespace(id=7, bot=False, name="alice", display_name="Alice")
+        return SimpleNamespace(
+            id=555, author=author, webhook_id=None, content="แล้วอันนั้นล่ะ",
+            clean_content="แล้วอันนั้นล่ะ", attachments=[], stickers=[], embeds=[],
+            created_at=datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc),
+            channel=SimpleNamespace(id=9, fetch_message=AsyncMock()),
+            reference=reference,
+        )
+
+    async def _capture(self, bot, message):
+        pushed: list[dict] = []
+        with patch.object(discord_app, "get_response_channel_id", return_value="9"), \
+             patch.object(AiraBot, "user", new_callable=PropertyMock,
+                          return_value=SimpleNamespace(id=1)), \
+             patch.object(bot.scheduler, "push", side_effect=pushed.append):
+            await bot.on_message(message)
+        return pushed[0]
+
+    async def test_a_resolved_reply_target_travels_with_the_scheduled_message(self):
+        bot = AiraBot()
+        target = SimpleNamespace(
+            author=SimpleNamespace(id=42, bot=False, display_name="Bob", name="bob"),
+            clean_content="ข้อความที่ถูกตอบกลับ", attachments=[])
+        reference = SimpleNamespace(message_id=900, resolved=target)
+        scheduled = await self._capture(bot, self._message(reference))
+        self.assertEqual(scheduled["reply_to_message_id"], "900")
+        self.assertEqual(scheduled["reply_quote"],
+                         {"message_id": "900", "author": "Bob", "text": "ข้อความที่ถูกตอบกลับ"})
+        await bot.close()
+
+    async def test_an_uncached_reply_target_is_fetched_and_read(self):
+        bot = AiraBot()
+        target = SimpleNamespace(
+            author=SimpleNamespace(id=1, bot=True, display_name="Project aira", name="Aira"),
+            clean_content="คำตอบเก่าของลิลลี่", attachments=[])
+        message = self._message(SimpleNamespace(message_id=901, resolved=None))
+        message.channel.fetch_message = AsyncMock(return_value=target)
+        scheduled = await self._capture(bot, message)
+        message.channel.fetch_message.assert_awaited_once_with(901)
+        self.assertEqual(scheduled["reply_quote"]["author"], "Lily")
+        self.assertEqual(scheduled["reply_quote"]["text"], "คำตอบเก่าของลิลลี่")
+        await bot.close()
+
+    def test_batch_keeps_the_reply_quote_of_the_message_being_answered(self):
+        messages = [{"user_id": "1", "user": "Alice", "text": "ต่อ", "timestamp": "t",
+                     "session_key": "group:9", "message_id": "30",
+                     "reply_to_message_id": "900",
+                     "reply_quote": {"author": "Bob", "text": "เก่า"}}]
+        batch = discord_app.batch_incoming(messages, "", SimpleNamespace(id=9))
+        self.assertEqual(batch["reply_to_message_id"], "900")
+        self.assertEqual(batch["reply_quote"], {"author": "Bob", "text": "เก่า"})
+
+
 class CharacterTurnTests(unittest.IsolatedAsyncioTestCase):
     """Lily answers like a person: typing while she thinks, then one message in her colour."""
 
@@ -324,6 +381,16 @@ class CharacterTurnTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(kwargs["content"], "สวัสดีค่ะ")
         self.assertNotIn("embed", kwargs)
         self.assertNotIn("files", kwargs)
+        self.assertNotIn("reference", kwargs)
+
+    async def test_a_reply_points_at_the_message_it_answers(self):
+        turn, channel = self._turn()
+        await turn.finish("สวัสดีค่ะ", reply_to="12345")
+        reference = channel.send.await_args.kwargs["reference"]
+        self.assertIsInstance(reference, discord.MessageReference)
+        self.assertEqual(reference.message_id, 12345)
+        self.assertEqual(reference.channel_id, 9)
+        self.assertFalse(reference.fail_if_not_exists)
 
     async def test_the_answer_lands_immediately_no_typing_pause(self):
         import time
@@ -473,6 +540,20 @@ class BatchPipelineTests(unittest.IsolatedAsyncioTestCase):
             await bot._process_batch(self._batch())
         channel.send.assert_not_awaited()
         self.assertEqual(channel.active_typing, 0)
+        await bot.close()
+
+    async def test_a_delivered_answer_replies_to_the_chosen_message(self):
+        bot = AiraBot()
+        channel = FakeChannel()
+        process = AsyncMock(return_value={
+            "text": "ได้เลยค่ะ", "image": "", "files": None, "message_row_id": None,
+            "reply_to_message_id": "30",
+        })
+        with contextlib_patches(self._patches(bot, channel, process, MagicMock())):
+            await bot._process_batch(self._batch())
+        reference = channel.send.await_args.kwargs["reference"]
+        self.assertEqual(reference.message_id, 30)
+        self.assertEqual(reference.channel_id, 9)
         await bot.close()
 
     async def test_a_failed_turn_stops_typing_and_reports_failure(self):

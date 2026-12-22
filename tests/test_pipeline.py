@@ -246,6 +246,73 @@ class RoomWindowTests(PipelineTestCase):
         self.assertIn("ตอบกลับ Alice", note)
         self.assertTrue(row > 0)
 
+    def test_a_reply_to_an_older_line_is_found_through_the_lookup(self):
+        row = {"reply_to_message_id": "old-1"}
+        lookup = lambda ident: {"role": "user", "user_name": "Alice",
+                                "text": "ข้อความเก่ามาก"} if ident == "old-1" else None
+        note = pipeline._reply_note(row, {}, lambda target: target.get("user_name") or "ผู้ใช้", lookup)
+        self.assertIn('ตอบกลับ Alice: "ข้อความเก่ามาก"', note)
+
+    async def test_a_reply_quote_outside_the_window_is_shown_in_context(self):
+        self.store.save_message("model", "ข้อความของลิลลี่", utc_now(), "group:quote", None, "Lily",
+                                None, None, "lily", discord_message_id="card-7")
+        await pipeline.process_message({
+            "user_id": "1", "user": "Yuuta", "text": "อันนี้หมายถึงอะไร",
+            "timestamp": utc_now(), "session_key": "group:quote",
+            "discord_message_id": "msg-8", "reply_to_message_id": "old-999",
+            "reply_quote": {"author": "Alice", "text": "ข้อความที่อยู่นอกหน้าต่างประวัติ"},
+        }, input_saved=True)
+        context = self.generate.await_args.args[1]
+        self.assertIn('(ตอบกลับ Alice: "ข้อความที่อยู่นอกหน้าต่างประวัติ")', context)
+        self.assertIn("[id:msg-8]", context)
+        self.assertIn("[id:card-7]", context)
+
+    async def test_the_reply_targets_the_triggering_message_unless_another_is_chosen(self):
+        session = "group:targets"
+        self.store.save_message("user", "ข้อความก่อนหน้า", utc_now(), session, "2", "Bob",
+                                discord_message_id="m-old")
+        message = {"user_id": "1", "user": "Yuuta", "text": "ว่าไง",
+                   "timestamp": utc_now(), "session_key": session,
+                   "discord_message_id": "m-now"}
+        result = await pipeline.process_message(message, input_saved=True)
+        self.assertEqual(result["reply_to_message_id"], "m-now")
+        self.assertEqual(
+            self.store.get_history(10, session)[-1]["reply_to_message_id"], "m-now")
+
+        self.generate.return_value = {**self.generate.return_value, "reply_to": "m-old"}
+        result = await pipeline.process_message(message, input_saved=True)
+        self.assertEqual(result["reply_to_message_id"], "m-old")
+        self.assertEqual(
+            self.store.get_history(10, session)[-1]["reply_to_message_id"], "m-old")
+
+        self.generate.return_value = {**self.generate.return_value, "reply_to": "u-fake"}
+        result = await pipeline.process_message(message, input_saved=True)
+        self.assertEqual(result["reply_to_message_id"], "m-now")
+
+    async def test_a_turn_may_choose_silence_without_saving_anything(self):
+        session = "group:silent"
+        self.generate.return_value = {
+            "reply": "", "summary": "สรุป", "memory": "ความจำใหม่",
+            "relationship": "ความสัมพันธ์ใหม่", "mood": "", "color": "",
+            "image": "", "rps": None,
+        }
+        with patch.object(pipeline, "_frame_for", new=AsyncMock()) as frame:
+            result = await pipeline.process_message({
+                "user_id": "1", "user": "Yuuta", "text": "คุยกันเองนะ",
+                "timestamp": utc_now(), "session_key": session,
+            }, input_saved=True)
+        self.assertEqual(result["text"], "")
+        self.assertEqual(self.store.count_messages(session_key=session), 0)
+        self.assertEqual(self.store.get_character_relationship("lily", "1"),
+                         "ยังไม่เคยสร้างความสัมพันธ์")
+        pipeline.ingest_memory_background.assert_not_called()
+        pipeline.persist_episode_background.assert_not_called()
+        frame.assert_not_awaited()
+        context = self.generate.await_args.args[1]
+        prompt = self.generate.await_args.args[0]
+        self.assertIn('reply เป็น ', prompt)
+        self.assertIn("reply_to", prompt)
+
 
 class HumanLikeTurnTests(PipelineTestCase):
     """The turn is told the way a person tells one: varied, bounded and never repeated."""
