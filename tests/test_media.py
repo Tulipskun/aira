@@ -58,6 +58,19 @@ class MediaTests(unittest.TestCase):
                        duration=[300, 400], loop=0)
         self.assertAlmostEqual(_gif_duration(gif.getvalue()), 0.7, delta=0.1)
 
+    def test_the_whole_response_body_is_read_not_just_the_first_packet(self):
+        class Content:
+            def iter_chunked(self, _size):
+                async def stream():
+                    yield b"abc"
+                    yield b"def"
+                return stream()
+
+        response = SimpleNamespace(content=Content())
+        self.assertEqual(asyncio.run(media._read_body(response, 10)), (b"abcdef", False))
+        response = SimpleNamespace(content=Content())
+        self.assertEqual(asyncio.run(media._read_body(response, 4)), (b"", True))
+
     def test_a_clipped_image_is_recovered_and_an_unreadable_one_is_a_note(self):
         image = Image.new("RGB", (400, 300), "red")
         buffer = io.BytesIO()

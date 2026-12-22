@@ -257,6 +257,18 @@ def _embed_sources(embeds) -> list[dict]:
     return found
 
 
+async def _read_body(response, limit: int) -> tuple[bytes, bool]:
+    """Read the whole body: a sized content.read(n) can return the first packet only."""
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in response.content.iter_chunked(64 * 1024):
+        size += len(chunk)
+        if size > limit:
+            return b"", True
+        chunks.append(chunk)
+    return b"".join(chunks), False
+
+
 async def _fetch_source(session: aiohttp.ClientSession, source: dict) -> tuple[bytes | None, bool]:
     primary = str(source.get("proxy_url") or source.get("url") or "")
     fallback = str(source.get("url") or "")
@@ -273,8 +285,8 @@ async def _fetch_source(session: aiohttp.ClientSession, source: dict) -> tuple[b
                 declared = response.content_length
                 if declared is not None and declared > MAX_MEDIA_BYTES:
                     return None, True
-                data = await response.content.read(MAX_MEDIA_BYTES + 1)
-                if len(data) > MAX_MEDIA_BYTES:
+                data, too_large = await _read_body(response, MAX_MEDIA_BYTES)
+                if too_large:
                     return None, True
                 if data:
                     return data, False
@@ -327,7 +339,7 @@ async def prepare_attachments(attachments, content: str = "", embeds=None,
                 descriptions.append(f"{filename} (file is too large to read)")
                 parts.append({"type": "text", "text": f"[{filename} — file is too large to read]"})
                 continue
-            if data is None:
+            if data is None or (size and len(data) < size):
                 descriptions.append(f"{filename} (could not be downloaded)")
                 parts.append({"type": "text", "text": f"[{filename} — could not be downloaded]"})
                 continue
