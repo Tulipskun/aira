@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from urllib.parse import urlparse
 
 import aiohttp
-from PIL import Image, ImageOps
+from PIL import Image, ImageFile, ImageOps
 
 log = logging.getLogger("aira.media")
 
@@ -119,27 +119,41 @@ def _looks_binary(data: bytes) -> bool:
     return b"\x00" in data[:1024]
 
 
+def _decode_image(data: bytes) -> Image.Image:
+    with Image.open(io.BytesIO(data)) as source:
+        if getattr(source, "is_animated", False):
+            source.seek(0)
+        return ImageOps.exif_transpose(source.copy())
+
+
 def _image_for_model(data: bytes, mime: str) -> tuple[bytes, str]:
     """Re-encoded pixels for the model, or empty bytes when the image cannot be decoded.
 
-    A truncated or corrupt picture used to be sent through untouched; the Live API then
-    stalled before rejecting it and the turn ended with no answer.
+    A corrupt picture used to be sent through untouched; the Live API then stalled before
+    rejecting it and the turn ended with no answer. A picture whose tail was clipped (a
+    missing end-of-file marker, for one) is decoded with Pillow's truncated tolerance and
+    re-encoded, which still shows almost everything.
     """
     try:
-        with Image.open(io.BytesIO(data)) as source:
-            if getattr(source, "is_animated", False):
-                source.seek(0)
-            image = ImageOps.exif_transpose(source.copy())
-            image.thumbnail((MAX_IMAGE_EDGE, MAX_IMAGE_EDGE), Image.Resampling.LANCZOS)
-            if image.mode not in ("RGB", "RGBA"):
-                image = image.convert("RGBA" if "A" in image.getbands() else "RGB")
-            output = io.BytesIO()
-            out_mime = "image/png" if image.mode == "RGBA" else "image/jpeg"
-            image.save(
-                output, format="PNG" if out_mime == "image/png" else "JPEG",
-                quality=90, optimize=True,
-            )
-            return output.getvalue(), out_mime
+        try:
+            image = _decode_image(data)
+        except OSError:
+            previous = ImageFile.LOAD_TRUNCATED_IMAGES
+            ImageFile.LOAD_TRUNCATED_IMAGES = True
+            try:
+                image = _decode_image(data)
+            finally:
+                ImageFile.LOAD_TRUNCATED_IMAGES = previous
+        image.thumbnail((MAX_IMAGE_EDGE, MAX_IMAGE_EDGE), Image.Resampling.LANCZOS)
+        if image.mode not in ("RGB", "RGBA"):
+            image = image.convert("RGBA" if "A" in image.getbands() else "RGB")
+        output = io.BytesIO()
+        out_mime = "image/png" if image.mode == "RGBA" else "image/jpeg"
+        image.save(
+            output, format="PNG" if out_mime == "image/png" else "JPEG",
+            quality=90, optimize=True,
+        )
+        return output.getvalue(), out_mime
     except Exception:
         return b"", ""
 

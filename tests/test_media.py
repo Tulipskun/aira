@@ -58,11 +58,18 @@ class MediaTests(unittest.TestCase):
                        duration=[300, 400], loop=0)
         self.assertAlmostEqual(_gif_duration(gif.getvalue()), 0.7, delta=0.1)
 
-    def test_a_corrupt_image_becomes_a_note_instead_of_model_input(self):
+    def test_a_clipped_image_is_recovered_and_an_unreadable_one_is_a_note(self):
         image = Image.new("RGB", (400, 300), "red")
         buffer = io.BytesIO()
         image.save(buffer, format="JPEG")
-        bad = buffer.getvalue()[:300]
+        valid = buffer.getvalue()
+        clipped = valid[:-2]
+        recovered, mime = _image_for_model(clipped, "image/jpeg")
+        self.assertEqual(mime, "image/jpeg")
+        with Image.open(io.BytesIO(recovered)) as result:
+            self.assertEqual(result.size, (400, 300))
+
+        bad = valid[:len(valid) // 10]
         self.assertEqual(_image_for_model(bad, "image/jpeg"), (b"", ""))
 
         class Session:
