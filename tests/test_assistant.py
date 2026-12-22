@@ -731,3 +731,4 @@ class ToolFollowupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(connects), 2)
         self.assertIn("ผลลัพธ์จากเครื่องมือที่เรียกไปแล้ว", questions[1])
         self.assertIn("Alice: สวัสดี", questions[1])
+        self.assertIn("JSON", questions[1])
