@@ -289,6 +289,20 @@ async def _lily_reply(message: dict, character: Character, prepared_media=None,
         ),
         "ข้อความในประวัติที่ขึ้นต้นด้วยชื่อและ Discord User ID เป็นของบุคคลนั้น ห้ามสับสนตัวตนหรือย้ายความทรงจำ/ความสัมพันธ์ข้ามคน",
     ])
+    history_hint = (
+        "ถ้าคนในห้องขอให้อ่านข้อความย้อนหลังหรือถามถึงเรื่องที่คุยกันก่อนหน้า "
+        "แล้วเรื่องนั้นไม่อยู่ในประวัติด้านบน ให้เรียก read_history เพื่ออ่านบันทึกของห้องก่อนตอบ "
+        "ห้ามตอบว่าจำไม่ได้หรือไม่มีข้อมูลทั้งที่ยังไม่ได้ลองอ่าน")
+    if history:
+        oldest = str(history[0].get("timestamp") or "")
+        oldest_label = thai_timestamp(oldest)
+        older_count = store.count_messages_before(base_session, oldest)
+        history_hint += f" (ประวัติที่เห็นย้อนไปถึง {oldest_label}"
+        if older_count:
+            history_hint += (f" และยังมีข้อความเก่ากว่านั้นในบันทึกอีก {older_count} ข้อความ "
+                             f"— ส่ง before เป็น {oldest_label} หรือ search เป็นคำค้นได้")
+        history_hint += ")"
+    context_lines.append(history_hint)
 
     if has_memories(session_key):
         vector = await embed(str(message.get("text") or media.summary or "(no text)"), "query")
@@ -367,6 +381,8 @@ async def _lily_reply(message: dict, character: Character, prepared_media=None,
         "ให้ใส่ reply เป็น \"\" แล้วระบบจะไม่ส่งข้อความออกไป แต่ถ้ามีคนเรียกชื่อคุณ ถามคุณ หรือตอบกลับข้อความของคุณ ต้องตอบเสมอ",
         "ถ้าคุณกำลังตอบข้อความใดข้อความหนึ่งโดยเฉพาะ ให้ใส่ reply_to เป็น Discord Message ID ของข้อความนั้น "
         "(ดูจาก [id:...] นำหน้าข้อความในประวัติ) ถ้าไม่ระบุหรือไม่พบ ระบบจะตอบกลับข้อความล่าสุดของผู้ใช้ให้เอง",
+        "ถ้ามีคนขอให้อ่านข้อความย้อนหลังหรือถามเรื่องที่คุยกันเมื่อก่อนซึ่งไม่อยู่ในประวัติที่ให้มา "
+        "ให้เรียก read_history ก่อนตอบเสมอ แล้วตอบจากข้อความที่พบจริง ห้ามตอบว่าจำไม่ได้เฉย ๆ",
         "memory คือสิ่งที่คุณอยากจำเกี่ยวกับผู้ใช้คนนี้ และ summary คือสรุปสั้น ๆ ของเทิร์นนี้",
         "ถ้าผู้ใช้ยืนยันข้อเท็จจริงหรือบอกชื่อเรียกที่ยอมรับเอง เก็บใน add_facts และ add_nicknames (พร้อม owner_user_id) "
         "ได้ไม่เกิน 3 ข้อต่อเทิร์น ห้ามเดาหรือสันนิษฐาน",

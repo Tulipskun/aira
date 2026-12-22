@@ -105,8 +105,9 @@ DECLARATIONS = [
                     "required": ["path"]}),
     types.FunctionDeclaration(
         name="read_history",
-        description="อ่านข้อความย้อนหลังในห้องแชทนี้จากบันทึกที่เก็บไว้ (เช่น ข้อความก่อนหน้าเทิร์นนี้ "
-                    "หรือค้นหาข้อความเก่าด้วยคำ)",
+        description="อ่านข้อความย้อนหลังในห้องแชทนี้จากบันทึกที่เก็บไว้ ใช้เมื่อมีคนขอให้อ่านข้อความย้อนหลัง "
+                    "ถามถึงเรื่องที่คุยกันก่อนหน้า หรือค้นหาข้อความเก่าด้วยคำ "
+                    "(limit สูงสุด 50, before เป็นเวลา ISO, search เป็นคำค้น)",
         parameters={"type": "object",
                     "properties": {
                         "limit": {"type": "integer", "minimum": 1, "maximum": 50,

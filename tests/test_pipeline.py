@@ -253,6 +253,26 @@ class RoomWindowTests(PipelineTestCase):
         note = pipeline._reply_note(row, {}, lambda target: target.get("user_name") or "ผู้ใช้", lookup)
         self.assertIn('ตอบกลับ Alice: "ข้อความเก่ามาก"', note)
 
+    async def test_the_turn_points_to_older_messages_beyond_the_visible_window(self):
+        session = "group:hint"
+        for index, hour in enumerate(("00", "01", "02")):
+            self.store.save_message("user", f"ข้อความชั่วโมง {hour}",
+                                    f"2026-12-22T{hour}:00:00Z", session, "1", "Alice",
+                                    discord_message_id=f"h{index}")
+        visible = self.store.get_recent_history(1, session)
+        with patch.object(pipeline, "room_history", return_value=visible):
+            await pipeline.process_message({
+                "user_id": "1", "user": "Alice", "text": "ว่าไง",
+                "timestamp": "2026-12-22T03:00:00Z", "session_key": session,
+                "discord_message_id": "m-now",
+            }, input_saved=True)
+        context = self.generate.await_args.args[1]
+        self.assertIn("read_history", context)
+        self.assertIn("ยังมีข้อความเก่ากว่านั้นในบันทึกอีก 2 ข้อความ", context)
+        self.assertIn("2026-12-22T09:00:00+07:00", context)
+        prompt = self.generate.await_args.args[0]
+        self.assertIn("read_history", prompt)
+
     async def test_a_reply_quote_outside_the_window_is_shown_in_context(self):
         self.store.save_message("model", "ข้อความของลิลลี่", utc_now(), "group:quote", None, "Lily",
                                 None, None, "lily", discord_message_id="card-7")

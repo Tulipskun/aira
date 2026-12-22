@@ -392,6 +392,13 @@ class Store:
             + " AND ".join(clauses) + " ORDER BY id DESC LIMIT ?", parameters).fetchall()
         return [dict(row) for row in reversed(rows)]
 
+    def count_messages_before(self, session_key: str, timestamp: str) -> int:
+        """How many room lines are older than the oldest line the turn can see."""
+        row = self.db.execute(
+            "SELECT COUNT(*) FROM messages WHERE session_key=? "
+            "AND julianday(timestamp) < julianday(?)", (session_key, timestamp)).fetchone()
+        return int(row[0] or 0)
+
     def get_message_by_discord_id(self, session_key: str,
                                   discord_message_id: str) -> dict | None:
         """One stored room line by its Discord id, so a reply arrow to it still shows."""
