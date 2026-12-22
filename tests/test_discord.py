@@ -615,9 +615,10 @@ class HistoryRebuildTests(unittest.IsolatedAsyncioTestCase):
 
             return generator()
 
-    async def _run(self, bot, channel):
+    async def _run(self, bot, channel, floor=None):
         with patch.object(AiraBot, "user", new_callable=PropertyMock,
                           return_value=SimpleNamespace(id=1)), \
+             patch.object(discord_app, "history_floor", return_value=floor), \
              patch.object(discord_app.store, "save_message") as saved, \
              patch.object(discord_app.store, "db") as db:
             db.execute.return_value.fetchall.return_value = []
@@ -666,6 +667,7 @@ class HistoryRebuildTests(unittest.IsolatedAsyncioTestCase):
         ])
         with patch.object(AiraBot, "user", new_callable=PropertyMock,
                           return_value=SimpleNamespace(id=1)), \
+             patch.object(discord_app, "history_floor", return_value=None), \
              patch.object(discord_app.store, "save_message") as saved, \
              patch.object(discord_app.store, "db") as db:
             db.execute.return_value.fetchall.return_value = [{"discord_message_id": "1001"}]
@@ -692,8 +694,7 @@ class HistoryRebuildTests(unittest.IsolatedAsyncioTestCase):
             self._message(2, "เก่ากว่านั้น"),
         ])
         floor = datetime(2026, 12, 2, 10, 3, 30, tzinfo=timezone.utc)
-        with patch.object(discord_app, "history_floor", return_value=floor):
-            count, saved = await self._run(bot, channel)
+        count, saved = await self._run(bot, channel, floor=floor)
         self.assertEqual(count, 1)
         self.assertEqual([call.args[1] for call in saved.call_args_list], ["หลังรีเซ็ต"])
         await bot.close()
