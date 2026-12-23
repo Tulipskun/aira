@@ -59,6 +59,9 @@ TOOL_INSTRUCTIONS = (
     "10. ถ้ามีคนขอให้อ่านข้อความย้อนหลังหรือถามถึงเรื่องที่คุยกันก่อนหน้าที่ไม่อยู่ในประวัติที่ให้มา "
     "ต้องเรียก read_history ก่อนตอบเสมอ (limit สูงสุด 50, before เป็นเวลา ISO, search เป็นคำค้น) "
     "แล้วตอบจากข้อความที่พบจริง ห้ามตอบว่าจำไม่ได้เฉย ๆ\n"
+    "11. ถ้ามีคนถามถึงรูปหรือไฟล์แนบของข้อความเก่า ให้ดู [id:...] ของข้อความนั้นในประวัติ "
+    "หรือในผลของ read_history แล้วเรียก read_attachment ด้วย Discord Message ID นั้น "
+    "เพื่อดึงไฟล์จริงจาก Discord มาดู ห้ามเดาเนื้อหารูปจากชื่อไฟล์\n"
     "\n"
     "สภาพแวดล้อม:\n"
     "- ทุก tool ไฟล์ (read_file, write_file, edit_file, unpack, pack, send_file) ทำงานใน workspace เดียวเท่านั้น\n"
@@ -130,7 +133,8 @@ def _live_config(persona: str) -> types.LiveConnectConfig:
 
 
 async def _tool_responses(call, session_key: str, character, channel=None,
-                          on_tool=None, on_file=None) -> list[types.FunctionResponse]:
+                          on_tool=None, on_file=None,
+                          images: list[dict] | None = None) -> list[types.FunctionResponse]:
     responses = []
     for item in call.function_calls:
         arguments = dict(getattr(item, "args", None) or {})
@@ -138,6 +142,11 @@ async def _tool_responses(call, session_key: str, character, channel=None,
                                 on_tool, on_file)
         log.info("Assistant tool call: tool=%s args=%s result_chars=%s",
                  item.name, arguments, len(str(result)))
+        extra_parts = None
+        if isinstance(result, dict):
+            extra_parts = result.pop("_parts", None)
+        if extra_parts and images is not None:
+            images.extend(extra_parts)
         responses.append(types.FunctionResponse(id=item.id, name=str(item.name), response=result))
     return responses
 
@@ -175,6 +184,7 @@ async def respond(question: str, session_key: str, character, channel=None,
     spent: list[int] = []
     text: list[str] = []
     tool_results: list[str] = []
+    tool_parts: list[dict] = []
     calls = 0
 
     async def session_body_for(model: str, prompt_text: str,
@@ -240,7 +250,8 @@ async def respond(question: str, session_key: str, character, channel=None,
                         # while it runs, otherwise the queue waits for the slowest command.
                         work = asyncio.create_task(
                             _tool_responses(call, session_key, character, channel, on_tool,
-                                            files.append if files is not None else None))
+                                            files.append if files is not None else None,
+                                            images=tool_parts))
                         while not work.done():
                             await asyncio.wait({work}, timeout=INPUT_CHECK_SECONDS)
                             fresh = next_input() if next_input is not None else ""
@@ -290,7 +301,7 @@ async def respond(question: str, session_key: str, character, channel=None,
             before_calls = calls
             try:
                 await session_body_for(config.assistant_model, prompt_text,
-                                       extra_parts if round_index == 0 else None)
+                                       extra_parts if round_index == 0 else (tool_parts or None))
             except Exception:
                 log.exception("Assistant session failed: character=%s", character.id)
                 if calls == before_calls:

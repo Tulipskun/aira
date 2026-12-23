@@ -15,7 +15,7 @@ from urllib.parse import urljoin, urlsplit
 
 from google.genai import types
 
-from . import gemini, permissions
+from . import gemini, media, permissions
 from .config import config
 from .store import store
 from .token_budget import assistant_token_budget, estimate_tokens, usage_tpm_tokens
@@ -118,6 +118,14 @@ DECLARATIONS = [
                                    "description": "คำที่ต้องการค้นในข้อความย้อนหลัง"},
                     },
                     "required": []}),
+    types.FunctionDeclaration(
+        name="read_attachment",
+        description="ดึงรูปหรือไฟล์แนบของข้อความเก่าในห้องจาก Discord กลับมาดู ใช้เมื่อมีคนถามถึงรูป/ไฟล์ที่แนบ "
+                    "ในข้อความก่อนหน้า (ระบุ Discord Message ID โดยดูจาก [id:...] ในประวัติหรือผลของ read_history)",
+        parameters={"type": "object",
+                    "properties": {"message_id": {"type": "string",
+                                                "description": "Discord Message ID ของข้อความที่มีไฟล์แนบ"}},
+                    "required": ["message_id"]}),
     types.FunctionDeclaration(
         name="web_search",
         description="ค้นข้อมูลบนเว็บผ่าน Google Search",
@@ -509,10 +517,34 @@ def _read_history(session_key: str, arguments: dict) -> dict:
         speaker = row.get("user_name") or ("Lily" if row.get("role") == "model" else "ผู้ใช้")
         text = " ".join(str(row.get("text") or "").split())
         attachment = f" [แนบ: {row['media_summary']}]" if row.get("media_summary") else ""
-        lines.append(f"[{gemini.thai_timestamp(row.get('timestamp'))}] {speaker}: {text}{attachment}")
+        message_id = row.get("discord_message_id")
+        id_tag = f"[id:{message_id}] " if message_id else ""
+        lines.append(
+            f"[{gemini.thai_timestamp(row.get('timestamp'))}] {id_tag}{speaker}: {text}{attachment}")
     body = "\n".join(lines)
     return {"messages": body[:MAX_TOOL_RESULT_CHARS], "count": len(rows),
             "truncated": len(body) > MAX_TOOL_RESULT_CHARS}
+
+
+async def _read_attachment(channel, arguments: dict) -> dict:
+    """Fetch a past message's attachments from Discord so the original files can be seen."""
+    message_id = str(arguments.get("message_id") or "").strip()
+    if not message_id.isdigit():
+        return {"error": "ต้องระบุ message_id เป็นตัวเลข Discord Message ID"}
+    if channel is None or not hasattr(channel, "fetch_message"):
+        return {"error": "เข้าถึงช่องแชทเพื่อดึงไฟล์แนบไม่ได้"}
+    try:
+        message = await asyncio.wait_for(channel.fetch_message(int(message_id)), timeout=10.0)
+    except Exception:
+        return {"error": "ไม่พบข้อความนี้ใน Discord"}
+    attachments = list(getattr(message, "attachments", None) or [])
+    if not attachments:
+        return {"error": "ข้อความนี้ไม่มีไฟล์แนบ"}
+    prepared = await media.prepare_attachments(attachments[:media.MAX_MEDIA_ITEMS])
+    if not prepared.parts:
+        return {"error": "อ่านไฟล์แนบไม่ได้"}
+    return {"message_id": message_id, "attachments": prepared.summary,
+            "has_visual": prepared.has_visual, "_parts": prepared.parts}
 
 
 async def _web_search(query: str) -> dict:
@@ -641,6 +673,8 @@ async def run_tool(name: str, arguments: dict, session_key: str, character, chan
         return result
     if name == "read_history":
         return _read_history(session_key, arguments)
+    if name == "read_attachment":
+        return await _read_attachment(channel, arguments)
     if name == "web_search":
         return await _web_search(arguments.get("query", ""))
     if name == "curl":

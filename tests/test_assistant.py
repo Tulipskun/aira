@@ -401,13 +401,15 @@ class ToolSetTests(unittest.IsolatedAsyncioTestCase):
     def test_the_tool_list_exposes_workspace_tools_without_a_shell(self):
         names = [item.name for item in assistant.declarations()]
         self.assertEqual(names, ["read_file", "list_files", "write_file", "edit_file", "unpack", "pack",
-                                 "send_file", "read_history", "web_search", "curl"])
+                                 "send_file", "read_history", "read_attachment", "web_search", "curl"])
         self.assertIn("read_history", assistant.TOOL_INSTRUCTIONS)
+        self.assertIn("read_attachment", assistant.TOOL_INSTRUCTIONS)
 
     async def test_read_history_returns_older_room_lines_with_filters(self):
         for index, text in enumerate(("คุยเรื่องชา", "คุยเรื่องหนังสือ", "คุยเรื่องสวน")):
             self.store.save_message(
-                "user", text, f"2026-12-22T0{index + 1}:00:00Z", "group:7", "1", "Alice")
+                "user", text, f"2026-12-22T0{index + 1}:00:00Z", "group:7", "1", "Alice",
+                discord_message_id=f"hist-{index}")
         boundary = self.store.save_message(
             "user", "ข้อความล่าสุด", "2026-12-22T05:00:00Z", "group:7", "1", "Alice")
         self.assertGreater(boundary, 0)
@@ -425,6 +427,48 @@ class ToolSetTests(unittest.IsolatedAsyncioTestCase):
             "read_history", {"search": "หนังสือ"}, "group:7", writer())
         self.assertEqual(found["count"], 1)
         self.assertIn("คุยเรื่องหนังสือ", found["messages"])
+        self.assertIn("[id:", found["messages"])
+
+    async def test_read_attachment_fetches_the_original_from_discord(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        class FakeChannel:
+            fetch_message = AsyncMock(return_value=SimpleNamespace(attachments=[
+                SimpleNamespace(filename="shot.jpg", url="https://cdn.discordapp.com/shot.jpg",
+                                proxy_url=None, content_type="image/jpeg", size=1234)]))
+
+        prepared = SimpleNamespace(parts=[{"type": "image", "data": "aGk=", "mime_type": "image/png"}],
+                                   summary="shot.jpg [image]", has_visual=True)
+        channel = FakeChannel()
+        with patch.object(assistant_tools.media, "prepare_attachments",
+                          new=AsyncMock(return_value=prepared)) as prepare:
+            result = await assistant.run_tool(
+                "read_attachment", {"message_id": "1584948800328437802"}, "group:1", writer(),
+                channel=channel)
+        channel.fetch_message.assert_awaited_once_with(1584948800328437802)
+        prepare.assert_awaited_once()
+        self.assertEqual(result["attachments"], "shot.jpg [image]")
+        self.assertTrue(result["has_visual"])
+        self.assertEqual(result["_parts"][0]["type"], "image")
+
+    async def test_read_attachment_rejects_a_missing_or_malformed_id(self):
+        result = await assistant.run_tool(
+            "read_attachment", {"message_id": "not-a-number"}, "group:1", writer(),
+            channel=None)
+        self.assertIn("error", result)
+
+    async def test_tool_responses_keep_images_out_of_the_function_response(self):
+        call = SimpleNamespace(function_calls=[SimpleNamespace(
+            id="c1", name="read_attachment", args={"message_id": "1"})])
+        images: list[dict] = []
+        result = {"attachments": "shot.jpg [image]", "_parts": [{"type": "image"}]}
+        with patch.object(assistant, "run_tool", new=AsyncMock(return_value=result)):
+            responses = await assistant._tool_responses(
+                call, "group:1", writer(), images=images)
+        self.assertNotIn("_parts", responses[0].response)
+        self.assertEqual(responses[0].response["attachments"], "shot.jpg [image]")
+        self.assertEqual(images, [{"type": "image"}])
 
 
     async def test_a_file_is_written_inside_the_workspace(self):
@@ -713,7 +757,7 @@ class ToolFollowupTests(unittest.IsolatedAsyncioTestCase):
             aio = type("Aio", (), {"live": FakeLive()})()
 
         async def fake_tool_responses(call, session_key, character, channel=None,
-                                      on_tool=None, on_file=None):
+                                      on_tool=None, on_file=None, images=None):
             return [SimpleNamespace(name="read_history",
                                     response={"messages": "[test] Alice: สวัสดี"})]
 
@@ -732,3 +776,78 @@ class ToolFollowupTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ผลลัพธ์จากเครื่องมือที่เรียกไปแล้ว", questions[1])
         self.assertIn("Alice: สวัสดี", questions[1])
         self.assertIn("JSON", questions[1])
+
+
+class ToolImageFollowupTests(unittest.IsolatedAsyncioTestCase):
+    """An image a tool fetched from Discord rides into the follow-up turn."""
+
+    async def test_an_image_from_a_tool_is_sent_into_the_followup_turn(self):
+        second_parts: list = []
+
+        def message(text=None):
+            content = SimpleNamespace(
+                output_transcription=SimpleNamespace(text=text) if text is not None else None,
+                generation_complete=text is not None,
+                turn_complete=text is not None,
+            )
+            return SimpleNamespace(server_content=content)
+
+        class FirstSession:
+            async def send_client_content(self, turns, turn_complete=True):
+                pass
+
+            def receive(self):
+                async def stream():
+                    call = SimpleNamespace(function_calls=[SimpleNamespace(
+                        id="c1", name="read_attachment", args={"message_id": "1"})])
+                    yield SimpleNamespace(tool_call=call)
+                    yield message()
+                return stream()
+
+            async def send_tool_response(self, function_responses):
+                self.responses = function_responses
+
+        class SecondSession:
+            async def send_client_content(self, turns, turn_complete=True):
+                second_parts.extend(turns.parts)
+
+            def receive(self):
+                async def stream():
+                    yield message("เห็นรูปแล้วค่ะ")
+                return stream()
+
+        class FakeLive:
+            def __init__(self):
+                self.count = 0
+
+            def connect(self, model=None, config=None):
+                self.count += 1
+                session = FirstSession() if self.count == 1 else SecondSession()
+
+                class Cm:
+                    async def __aenter__(self_inner):
+                        return session
+
+                    async def __aexit__(self_inner, *exc):
+                        return False
+
+                return Cm()
+
+        class FakeClient:
+            aio = type("Aio", (), {"live": FakeLive()})()
+
+        result = {"attachments": "shot.jpg [image]",
+                  "_parts": [{"type": "image", "data": "aGk=", "mime_type": "image/png"}]}
+        with patch.object(assistant.gemini, "live_client", new=lambda *a, **k: FakeClient()), \
+             patch.object(assistant, "run_tool", new=AsyncMock(return_value=result)), \
+             patch.object(assistant, "INPUT_CHECK_SECONDS", 0.01), \
+             patch.object(assistant, "QUIET_SECONDS", 0.3), \
+             patch.object(assistant, "assistant_token_budget") as budget, \
+             patch.object(assistant.store, "record_usage", new=lambda *a, **k: None):
+            budget.reserve = AsyncMock(return_value=object())
+            budget.settle = AsyncMock()
+            reply = await asyncio.wait_for(
+                assistant.respond("ดูรูปในข้อความเก่าให้หน่อย", "group:1", writer()), 3.0)
+        self.assertEqual(reply, "เห็นรูปแล้วค่ะ")
+        self.assertEqual(len(second_parts), 2)
+        self.assertIsNotNone(getattr(second_parts[1], "inline_data", None))
