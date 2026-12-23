@@ -140,11 +140,11 @@ async def _tool_responses(call, session_key: str, character, channel=None,
         arguments = dict(getattr(item, "args", None) or {})
         result = await run_tool(str(item.name), arguments, session_key, character, channel,
                                 on_tool, on_file)
-        log.info("Assistant tool call: tool=%s args=%s result_chars=%s",
-                 item.name, arguments, len(str(result)))
         extra_parts = None
         if isinstance(result, dict):
             extra_parts = result.pop("_parts", None)
+        log.info("Assistant tool call: tool=%s args=%s result_chars=%s",
+                 item.name, arguments, len(str(result)))
         if extra_parts and images is not None:
             images.extend(extra_parts)
         responses.append(types.FunctionResponse(id=item.id, name=str(item.name), response=result))
