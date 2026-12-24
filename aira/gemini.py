@@ -483,6 +483,7 @@ def parse_character_reply(raw: str) -> dict | None:
 def clean_reply_text(text: str) -> str:
     """Thai chat cleanup: drop ellipsis pauses and stray spaces between Thai words."""
     text = str(text or "")
+    text = re.sub(r"<[^>]+>", "", text)
     text = text.replace("…", "...")
     text = re.sub(r"\.{2,}", " ", text)
     text = re.sub(r"(?<=[\u0E00-\u0E7F])\s+(?=[\u0E00-\u0E7F])", "", text)
