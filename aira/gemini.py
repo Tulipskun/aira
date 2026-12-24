@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import random
+import re
 from pathlib import Path
 
 from google import genai
@@ -479,6 +480,15 @@ def parse_character_reply(raw: str) -> dict | None:
     return character_reply_fields(parsed)
 
 
+def clean_reply_text(text: str) -> str:
+    """Thai chat cleanup: drop ellipsis pauses and stray spaces between Thai words."""
+    text = str(text or "")
+    text = text.replace("…", "...")
+    text = re.sub(r"\.{2,}", " ", text)
+    text = re.sub(r"(?<=[\u0E00-\u0E7F])\s+(?=[\u0E00-\u0E7F])", "", text)
+    return re.sub(r"[ \t]+", " ", text).strip()
+
+
 def character_reply_fields(parsed: dict) -> dict:
     """Turn the model's object into the fields the room stores, whoever produced it."""
     facts = []
@@ -496,7 +506,7 @@ def character_reply_fields(parsed: dict) -> dict:
     nicknames = [str(item).strip()[:80] for item in raw_nicknames
                  if isinstance(item, str) and item.strip()][:8] if isinstance(raw_nicknames, list) else []
     rps = parsed.get("rps")
-    return {"reply": str(parsed.get("reply") or "").strip(),
+    return {"reply": clean_reply_text(str(parsed.get("reply") or "")),
             "reply_to": str(parsed.get("reply_to") or parsed.get("reply_to_message_id") or "").strip(),
             "summary": str(parsed.get("summary") or "").strip(),
             "memory": str(parsed.get("memory") or "").strip(),
