@@ -17,6 +17,16 @@ class CharacterTests(unittest.TestCase):
         self.assertEqual(character.name, "Lily")
         self.assertGreater(len(load_character_prompt(character)), 300)
 
+    def test_lily_is_reserved_but_never_cold(self):
+        prompt = load_character_prompt(load_character())
+        # Her gothic-bridal theme stays, and her quietness is shyness, not unfriendliness.
+        self.assertIn("ชุดเจ้าสาวโกธิคสีขาว-ดำ", prompt)
+        self.assertIn("กุหลาบขาว", prompt)
+        self.assertIn("เรียกตัวเองว่า “ลิลลี่”", prompt)
+        self.assertIn("ห้องนี้คือบ้านของลิลลี่", prompt)
+        self.assertNotIn("เย็นและสงบ", prompt)
+        self.assertNotIn("ดิฉัน", prompt)
+
     def test_lily_is_the_only_definition_on_disk(self):
         self.assertEqual(sorted(path.name for path in CHAR_DIR.glob("*.json")), ["lily.json"])
         self.assertEqual(sorted(path.name for path in (CHAR_DIR / "prompts").glob("*.md")),

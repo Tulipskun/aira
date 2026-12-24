@@ -15,6 +15,7 @@ from .config import ROOT, config
 from .gemini import embed
 from .memory_index import VectorIndex
 from .store import store
+from .store_schema import is_judgment_framing
 
 log = logging.getLogger("aira.memory")
 LEGACY_SESSION_KEY = "legacy:unattributed"
@@ -272,9 +273,12 @@ def _restates_dialogue(text: str) -> bool:
 
 
 def is_boilerplate(text: str) -> bool:
-    """A line that only describes the character's availability, or reports the dialogue."""
+    """A line that is not a fact worth recalling: availability talk, a retelling of
+    the dialogue, or a verdict on someone's intent or manners. Records already in
+    the store that match are marked unusable, so they stop being retrieved."""
     compact = re.sub(r"\s+", " ", str(text or "").strip())
-    return bool(SELF_PRESENCE.search(compact)) or _restates_dialogue(compact)
+    return (bool(SELF_PRESENCE.search(compact)) or _restates_dialogue(compact)
+            or is_judgment_framing(compact))
 
 
 def worth_remembering(text: str, existing: list[str] | None = None) -> bool:
@@ -284,7 +288,9 @@ def worth_remembering(text: str, existing: list[str] | None = None) -> bool:
     if is_boilerplate(compact):
         return False
     for other in existing or []:
-        if overlap_ratio(compact, other) >= 0.8:
+        # A reworded copy of a memory already held adds no fact; it only makes
+        # that one framing louder every time it is retrieved.
+        if overlap_ratio(compact, other) >= 0.6:
             return False
     return True
 

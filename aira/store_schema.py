@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from typing import Any
 
@@ -32,12 +33,34 @@ LEGACY_BOND_DESCRIPTIONS = {
 }
 
 
+# A character's verdict on another person's intent or manners ("he keeps disturbing
+# my work", "she is being rude") is a feeling from one turn, not a fact about that
+# person. Stored as memory or as the relationship, it is retrieved next turn as if
+# it were true and the character scolds again, so the framing feeds itself. Memory
+# and relationship records therefore hold observable facts and shared history only;
+# judgments like these never enter them, and records already holding them are not
+# read back.
+JUDGMENT_FRAMING = re.compile(
+    r"รบกวน|ก่อกวน|เวลาทำงาน|มีงานอื่นต้องทำ|ปล่อยให้.{0,12}ทำงาน|"
+    r"เสียมารยาท|ไร้มารยาท|ไม่มีมารยาท|ไร้สาระ|กวนประสาท|กวนเวลา|"
+    r"เรียกร้องความสนใจ|เซ้าซี้|ปั่นหัว|ละลาบละล้วง|น่ารำคาญ|"
+    r"ไม่มีธุระ|ธุระสำคัญ|เรื่องสำคัญจริง|พื้นที่นี้มีไว้สำหรับ|"
+    r"กรุณาหยุด|หยุดพฤติกรรม|พูดจาเหลวไหล|เหลวไหล")
+
+
+def is_judgment_framing(text: str | None) -> bool:
+    """Whether a record is a verdict on someone's intent or manners, not a fact."""
+    return bool(JUDGMENT_FRAMING.search(str(text or "")))
+
+
 def real_relationship(value: str | None) -> str:
     """Return the text only when it says something about the relationship."""
     text = str(value or "").strip()
     if not text or len(text) > 1200:
         return ""
     if text.rstrip(" .!") in RELATIONSHIP_PLACEHOLDERS:
+        return ""
+    if is_judgment_framing(text):
         return ""
     return text
 

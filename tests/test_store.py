@@ -64,6 +64,18 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(self.db.save_character_relationship("lily", "1", "เราคุยกันบ่อยขึ้น"))
         self.assertEqual(self.db.get_character_relationship("lily", "1"), "เราคุยกันบ่อยขึ้น")
 
+    def test_a_grievance_never_becomes_or_reads_back_as_a_relationship(self):
+        grievance = "Yuuta ยังคงรบกวนเวลาทำงานของดิฉันด้วยเรื่องไร้สาระอยู่เสมอ"
+        self.assertFalse(self.db.save_character_relationship("lily", "1", grievance))
+        self.assertEqual(self.db.get_character_relationship("lily", "1"),
+                         "ยังไม่เคยสร้างความสัมพันธ์")
+        # A grievance stored before this gate existed is not read back either.
+        self.db.db.execute(
+            "INSERT INTO character_relationships(character_id,user_id,relationship,updated_at)"
+            " VALUES('lily','2',?,'2026-12-24T00:00:00Z')", (grievance,))
+        self.assertEqual(self.db.get_character_relationship("lily", "2"),
+                         "ยังไม่เคยสร้างความสัมพันธ์")
+
     def test_character_messages_and_relationships_are_persisted(self):
         timestamp = utc_now()
         self.db.save_message(

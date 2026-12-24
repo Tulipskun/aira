@@ -24,6 +24,7 @@ from .store_schema import (
     _normalize_facts,
     group_session_key,
     initialize_database,
+    is_judgment_framing,
     real_relationship,
     user_session_key,
     utc_now,
@@ -539,7 +540,10 @@ class Store:
     def get_character_relationship(self, character_id: str, user_id: str) -> str:
         row = self.db.execute("SELECT relationship FROM character_relationships WHERE character_id=? AND user_id=?",
                               (character_id, user_id)).fetchone()
-        return row["relationship"] if row else "ยังไม่เคยสร้างความสัมพันธ์"
+        if not row or is_judgment_framing(row["relationship"]):
+            # A stored grievance is not a relationship; it is never read back.
+            return "ยังไม่เคยสร้างความสัมพันธ์"
+        return row["relationship"]
 
     def save_character_relationship(self, character_id: str, user_id: str, relationship: str) -> bool:
         relationship = real_relationship(relationship)

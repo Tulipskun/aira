@@ -16,6 +16,14 @@ class MemoryHygieneTests(unittest.TestCase):
         self.assertFalse(memory.worth_remembering(
             "โอริกามิตอบกลับข้อความของคุณยูตะว่าเธออยู่ที่นี่"))
 
+    def test_a_verdict_on_someones_manners_is_not_a_memory(self):
+        for text in ("Yuuta ยังคงรบกวนเวลาทำงานของดิฉันด้วยการส่งข้อความไร้สาระอยู่เสมอ",
+                     "Yuuta ชอบเรียกชื่อเฉย ๆ โดยไม่มีธุระสำคัญ",
+                     "Shadow พูดจาละลาบละล้วงเรื่องคนอื่นอย่างไร้มารยาท",
+                     "Yuuta พยายามเรียกร้องความสนใจและกวนประสาทลิลลี่"):
+            self.assertFalse(memory.worth_remembering(text), text)
+            self.assertTrue(memory.is_boilerplate(text), text)
+
     def test_a_real_fact_is_kept(self):
         self.assertTrue(memory.worth_remembering("คุณยูตะชอบดื่มชาเขียวตอนเช้า"))
 
