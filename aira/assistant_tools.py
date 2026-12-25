@@ -22,8 +22,9 @@ from .token_budget import assistant_token_budget, estimate_tokens, usage_tpm_tok
 
 log = logging.getLogger("aira.assistant")
 
-# A search is a Live turn of its own: it is read until the socket goes quiet, on a clock.
-SEARCH_QUIET_SECONDS = 20.0
+# A search is a Live turn of its own, read until the turn completes. The quiet
+# window is only a fallback for a turn that never closes.
+SEARCH_QUIET_SECONDS = 8.0
 SEARCH_TIMEOUT_SECONDS = 90.0
 
 # A secret never reaches the room: what it said is kept, the value itself is not.
@@ -548,11 +549,12 @@ async def _read_attachment(channel, arguments: dict) -> dict:
 
 
 async def _web_search(query: str) -> dict:
-    """Search with the grounded native-audio model and keep everything it says.
+    """Search with the grounded native-audio model; keep its links and short answer.
 
-    That model is a Live model, so the search runs on a socket, and it keeps talking
-    after the first turn closes: the socket is read until it goes quiet instead of
-    stopping at the first turn, which is what cut answers in half.
+    The model only speaks audio, so a long answer is slow to arrive: it is asked
+    for one short sentence, the socket is read only until the turn completes, and
+    the grounding links that arrive with the turn are handed back so the caller
+    can open the sources itself.
     """
     question = str(query or "").strip()
     if not question:
@@ -562,6 +564,7 @@ async def _web_search(query: str) -> dict:
         estimate_tokens(question) + 2000, label="assistant_search")
     spent: list[int] = []
     answer: list[str] = []
+    links: list[str] = []
     try:
         async with client.aio.live.connect(model=config.web_search_model, config=types.LiveConnectConfig(
                 response_modalities=[types.Modality.AUDIO],
@@ -570,7 +573,7 @@ async def _web_search(query: str) -> dict:
             gemini.shorten_live_close_timeout(session)
             await session.send_client_content(
                 turns=types.Content(role="user", parts=[types.Part.from_text(
-                    text=question + "\n\nตอบให้จบในคำตอบเดียว และบอกแหล่งที่มาถ้ามี")]),
+                    text=f"ค้นเว็บ: {question}\nตอบสั้นที่สุดไม่เกินหนึ่งประโยค")]),
                 turn_complete=True)
             stream = session.receive()
             deadline = time.monotonic() + SEARCH_TIMEOUT_SECONDS
@@ -586,24 +589,26 @@ async def _web_search(query: str) -> dict:
                 content = getattr(message, "server_content", None)
                 if content is None:
                     continue
+                grounding = getattr(content, "grounding_metadata", None)
+                for chunk in getattr(grounding, "grounding_chunks", None) or []:
+                    uri = getattr(getattr(chunk, "web", None), "uri", None)
+                    if uri and uri not in links:
+                        links.append(uri)
                 if content.output_transcription and content.output_transcription.text:
                     answer.append(content.output_transcription.text)
                 if getattr(content, "turn_complete", False):
-                    # The turn is over but the model may still be working: keep reading
-                    # until the socket goes quiet.
-                    continue
+                    break
     except Exception as exc:
         await assistant_token_budget.settle(reservation, sum(spent) or estimate_tokens(question))
         log.warning("Web search failed: %s %s", type(exc).__name__, str(exc)[:120])
         return {"error": f"ค้นเว็บไม่สำเร็จ ({type(exc).__name__})"}
     await assistant_token_budget.settle(reservation, sum(spent) or estimate_tokens(question))
     text = " ".join("".join(answer).split())
-    log.info("Web search: chars=%s model=%s", len(text), config.web_search_model)
-    if not text:
+    log.info("Web search: chars=%s links=%s model=%s", len(text), len(links),
+             config.web_search_model)
+    if not text and not links:
         return {"error": "ค้นเว็บแล้วไม่ได้คำตอบ"}
-    # The Live path carries no grounding metadata, so there are no links to hand back;
-    # the model is asked to name its sources in the answer instead.
-    return {"answer": text[:2000], "links": []}
+    return {"answer": text[:2000], "links": links[:6]}
 
 
 IMAGE_MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
