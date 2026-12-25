@@ -227,29 +227,73 @@ class RedactionTests(unittest.TestCase):
 
 
 class WebSearchTests(unittest.IsolatedAsyncioTestCase):
-    """Search returns snippets only: no model call, no page bodies."""
+    """The search is a Live turn of its own: it needs its budget and its clock."""
 
-    HTML = """
-    <a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa" class='result-link'>หัวข้อแรก</a>
-    <a class='result-snippet' href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa">ข้อความย่อแรก</a>
-    <a rel="nofollow" href="https://example.org/b" class='result-link'>Second</a>
-    <a class='result-snippet' href="https://example.org/b">Second snippet</a>
-    """
+    class FakeStream:
+        def __init__(self, messages):
+            self._messages = list(messages)
 
-    def test_lite_results_parse_to_title_snippet_url(self):
+        async def __anext__(self):
+            if not self._messages:
+                raise StopAsyncIteration
+            return self._messages.pop(0)
+
+    class FakeSession:
+        def __init__(self, messages):
+            self._messages = messages
+            self.sent = []
+
+        async def send_client_content(self, turns, turn_complete=True):
+            self.sent.append(turns)
+
+        def receive(self):
+            return WebSearchTests.FakeStream(self._messages)
+
+    class FakeLive:
+        def __init__(self, session):
+            self._session = session
+
+        def connect(self, **_kwargs):
+            session = self._session
+
+            class Manager:
+                async def __aenter__(self):
+                    return session
+
+                async def __aexit__(self, *_args):
+                    return False
+
+            return Manager()
+
+    async def test_a_search_spends_its_budget_and_keeps_what_was_said(self):
         from aira import assistant_tools
 
-        rows = assistant_tools._parse_search_results(self.HTML)
-        self.assertEqual(rows, [
-            {"title": "หัวข้อแรก", "url": "https://example.com/a", "snippet": "ข้อความย่อแรก"},
-            {"title": "Second", "url": "https://example.org/b", "snippet": "Second snippet"},
-        ])
+        message = SimpleNamespace(
+            usage_metadata=SimpleNamespace(prompt_token_count=120, response_token_count=40),
+            server_content=SimpleNamespace(
+                output_transcription=SimpleNamespace(text="Gemini Live รองรับ function calling"),
+                turn_complete=True),
+        )
+        session = self.FakeSession([message])
+        client = SimpleNamespace(aio=SimpleNamespace(live=self.FakeLive(session)))
+        with patch.object(assistant_tools.gemini, "live_client", return_value=client), \
+             patch.object(assistant_tools, "assistant_token_budget") as budget, \
+             patch.object(assistant_tools, "SEARCH_QUIET_SECONDS", 0.01):
+            budget.reserve = AsyncMock(return_value="r1")
+            budget.settle = AsyncMock()
+            result = await assistant_tools._web_search("function calling")
+        self.assertIn("function calling", result["answer"])
+        budget.reserve.assert_awaited_once()
+        budget.settle.assert_awaited_once()
+        self.assertEqual(len(session.sent), 1)
 
-    async def test_an_empty_search_is_refused_without_a_request(self):
+    async def test_an_empty_search_is_refused_before_a_socket_is_opened(self):
         from aira import assistant_tools
 
-        result = await assistant_tools._web_search("   ")
+        with patch.object(assistant_tools.gemini, "live_client") as live:
+            result = await assistant_tools._web_search("   ")
         self.assertIn("error", result)
+        live.assert_not_called()
 
 
 class SlowToolInputTests(unittest.IsolatedAsyncioTestCase):
