@@ -296,6 +296,128 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         live.assert_not_called()
 
 
+class WebSearchPipelineTests(unittest.IsolatedAsyncioTestCase):
+    """Grounding, parallel fetch and the sub-agent summary run in one call."""
+
+    SOURCES = [{"title": "a.example", "url": "https://a.example/1"},
+               {"title": "b.example", "url": "https://b.example/2"},
+               {"title": "dead.example", "url": "https://dead.example/3"}]
+
+    def _grounded(self):
+        return {"answer": "สั้น ๆ", "links": [s["url"] for s in self.SOURCES],
+                "sources": list(self.SOURCES)}
+
+    async def test_sources_are_fetched_in_parallel_and_summarised(self):
+        seen = {}
+
+        async def fetch(source):
+            await asyncio.sleep(0.05)
+            if source["title"] == "dead.example":
+                return None
+            return {**source, "text": f"เนื้อหาจาก {source['title']}"}
+
+        async def summarize(question, pages):
+            seen["question"] = question
+            seen["titles"] = [page["title"] for page in pages]
+            return "สรุปจากสองแหล่ง (a.example)"
+
+        with patch.object(assistant_tools, "_grounded_search",
+                          new=AsyncMock(return_value=self._grounded())), \
+             patch.object(assistant_tools, "_fetch_page", new=fetch), \
+             patch.object(assistant_tools, "_summarize_search", new=summarize):
+            started = asyncio.get_running_loop().time()
+            result = await assistant_tools._web_search("ราคาทองวันนี้")
+            elapsed = asyncio.get_running_loop().time() - started
+        # Three 50ms fetches in parallel finish well under the 150ms serial time.
+        self.assertLess(elapsed, 0.14)
+        self.assertEqual(result["summary"], "สรุปจากสองแหล่ง (a.example)")
+        self.assertEqual(result["fetched"], 2)
+        self.assertEqual(result["sources"], self.SOURCES)
+        self.assertEqual(seen["titles"], ["a.example", "b.example"])
+
+    async def test_no_fetchable_page_returns_the_grounded_result(self):
+        summarize = AsyncMock()
+        with patch.object(assistant_tools, "_grounded_search",
+                          new=AsyncMock(return_value=self._grounded())), \
+             patch.object(assistant_tools, "_fetch_page", new=AsyncMock(return_value=None)), \
+             patch.object(assistant_tools, "_summarize_search", new=summarize):
+            result = await assistant_tools._web_search("ราคาทองวันนี้")
+        self.assertNotIn("summary", result)
+        self.assertNotIn("error", result)
+        self.assertEqual(result["answer"], "สั้น ๆ")
+        self.assertEqual(result["fetched"], 0)
+        summarize.assert_not_awaited()
+
+    async def test_a_failed_summary_still_returns_links_and_sources(self):
+        async def fetch(source):
+            return {**source, "text": "เนื้อหา"}
+
+        with patch.object(assistant_tools, "_grounded_search",
+                          new=AsyncMock(return_value=self._grounded())), \
+             patch.object(assistant_tools, "_fetch_page", new=fetch), \
+             patch.object(assistant_tools, "_summarize_search",
+                          new=AsyncMock(side_effect=RuntimeError("boom"))):
+            result = await assistant_tools._web_search("ราคาทองวันนี้")
+        self.assertNotIn("summary", result)
+        self.assertNotIn("error", result)
+        self.assertEqual(result["links"], [s["url"] for s in self.SOURCES])
+        self.assertEqual(result["fetched"], 3)
+
+    async def test_summary_ends_at_generation_complete_without_turn_complete(self):
+        # The Live model sends generation_complete and then goes quiet;
+        # turn_complete may never arrive, so waiting for it alone would
+        # burn the whole quiet timeout on every summary.
+        def message(text=None, generation_complete=False):
+            return SimpleNamespace(server_content=SimpleNamespace(
+                output_transcription=SimpleNamespace(text=text) if text else None,
+                generation_complete=generation_complete, turn_complete=False))
+
+        class Session:
+            async def send_client_content(self, turns, turn_complete=True):
+                pass
+
+            def receive(self):
+                async def stream():
+                    yield message("ทองขายออกบาทละ 58,500 (a.example)")
+                    yield message(generation_complete=True)
+                    await asyncio.sleep(30)  # turn_complete never comes
+                    yield message("สายเกินไป")
+                return stream()
+
+        class Live:
+            def connect(self, **_kwargs):
+                class Manager:
+                    async def __aenter__(self):
+                        return Session()
+
+                    async def __aexit__(self, *_args):
+                        return False
+
+                return Manager()
+
+        client = SimpleNamespace(aio=SimpleNamespace(live=Live()))
+        pages = [{"title": "a.example", "url": "https://a.example/1",
+                  "text": "ราคาทองวันนี้"}]
+        with patch.object(assistant_tools.gemini, "live_client", return_value=client), \
+             patch.object(assistant_tools, "assistant_token_budget") as budget, \
+             patch.object(assistant_tools, "SUMMARY_QUIET_SECONDS", 30.0):
+            budget.reserve = AsyncMock(return_value="r1")
+            budget.settle = AsyncMock()
+            summary = await asyncio.wait_for(
+                assistant_tools._summarize_search("ราคาทองวันนี้", pages), 2.0)
+        self.assertEqual(summary, "ทองขายออกบาทละ 58,500 (a.example)")
+
+    def test_html_is_reduced_to_visible_text(self):
+        raw = ("<html><head><title>หัว</title><style>.x{}</style></head><body>"
+               "<nav>เมนู</nav><script>alert(1)</script>"
+               "<p>ราคาทอง &amp; เงิน</p><p>บาทละ 58,000</p></body></html>").encode()
+        text = assistant_tools._html_to_text(raw, "text/html; charset=utf-8")
+        self.assertIn("ราคาทอง & เงิน", text)
+        self.assertIn("58,000", text)
+        self.assertNotIn("alert", text)
+        self.assertNotIn("เมนู", text)
+
+
 class SlowToolInputTests(unittest.IsolatedAsyncioTestCase):
     """A message that arrives while a tool runs joins the turn, not the queue."""
 
