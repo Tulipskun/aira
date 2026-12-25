@@ -596,6 +596,10 @@ async def _web_search(query: str) -> dict:
                         links.append(uri)
                 if content.output_transcription and content.output_transcription.text:
                     answer.append(content.output_transcription.text)
+                if links:
+                    # The sources are in; the spoken answer adds seconds and
+                    # nothing the links do not already carry.
+                    break
                 if getattr(content, "turn_complete", False):
                     break
     except Exception as exc:
