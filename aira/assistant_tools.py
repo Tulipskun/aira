@@ -565,6 +565,7 @@ async def _web_search(query: str) -> dict:
     spent: list[int] = []
     answer: list[str] = []
     links: list[str] = []
+    sources: list[dict] = []
     try:
         async with client.aio.live.connect(model=config.web_search_model, config=types.LiveConnectConfig(
                 response_modalities=[types.Modality.AUDIO],
@@ -592,8 +593,13 @@ async def _web_search(query: str) -> dict:
                 grounding = getattr(content, "grounding_metadata", None)
                 for chunk in getattr(grounding, "grounding_chunks", None) or []:
                     uri = getattr(getattr(chunk, "web", None), "uri", None)
+                    title = getattr(getattr(chunk, "web", None), "title", None)
                     if uri and uri not in links:
                         links.append(uri)
+                        # Keep the page title too: the URI is an opaque Google
+                        # redirect, so the title is what lets the caller pick
+                        # which source to open instead of curling every link.
+                        sources.append({"title": title or "", "url": uri})
                 if content.output_transcription and content.output_transcription.text:
                     answer.append(content.output_transcription.text)
                 if links:
@@ -612,7 +618,7 @@ async def _web_search(query: str) -> dict:
              config.web_search_model)
     if not text and not links:
         return {"error": "ค้นเว็บแล้วไม่ได้คำตอบ"}
-    return {"answer": text[:2000], "links": links[:6]}
+    return {"answer": text[:2000], "links": links[:6], "sources": sources[:6]}
 
 
 IMAGE_MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
