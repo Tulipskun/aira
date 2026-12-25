@@ -44,16 +44,6 @@ def _model_setting(key: str, default: str) -> str:
     if not value or "lite" in lowered or "flash" in lowered:
         return default
     return value
-def _web_search_model_setting() -> str:
-    """The one non-Lite Flash model explicitly allowed for Google Search grounding."""
-    default = "gemini-2.5-flash-native-audio-latest"
-    value = str(_setting("webSearchModel", default)).strip()
-    lowered = value.lower()
-    if not value or "lite" in lowered:
-        return default
-    if "flash" in lowered and value != default:
-        return default
-    return value
 def _split_keys(value) -> list[str]:
     if isinstance(value, list): return [str(x).strip() for x in value if str(x).strip()]
     return [x.strip() for x in str(value or "").split(",") if x.strip()]
@@ -118,9 +108,6 @@ class Config:
         lambda value: value if value and "lite" not in value.lower() and "flash" not in value.lower()
         else ""
     )(str(_setting("emotionModel", "")).strip()))
-    # Search runs on the one Flash native-audio model that supports Google Search;
-    # Flash-Lite and other Flash models are rejected.
-    web_search_model: str = field(default_factory=_web_search_model_setting)
     embedding_model: str = field(default_factory=lambda: str(_setting("embeddingModel", "gemini-embedding-2")))
     embedding_dimension: int = field(default_factory=lambda: int(_setting("embeddingDimension", 768)))
     sqlite_path: Path = field(default_factory=lambda: _resolve_path(".aira/aira.db"))

@@ -117,8 +117,6 @@ class GeminiRequestTests(unittest.TestCase):
                 self.assertEqual(cfg.emotion_model, "")
                 self.assertNotIn("flash", cfg.gemini1_model.lower())
                 self.assertNotIn("flash", cfg.assistant_model.lower())
-                self.assertEqual(cfg.web_search_model, "gemini-2.5-flash-native-audio-latest")
-                self.assertNotIn("lite", cfg.web_search_model.lower())
             settings_path.write_text(json.dumps({"emotionModel": "gemini-3.5-flash-lite"}),
                                      encoding="utf-8")
             with patch.object(config_module, "SETTINGS_PATH", settings_path):
@@ -127,17 +125,6 @@ class GeminiRequestTests(unittest.TestCase):
                                      encoding="utf-8")
             with patch.object(config_module, "SETTINGS_PATH", settings_path):
                 self.assertEqual(config_module.Config().emotion_model, "custom-model-a")
-            settings_path.write_text(json.dumps({"webSearchModel": "gemini-3.5-flash-lite"}),
-                                     encoding="utf-8")
-            with patch.object(config_module, "SETTINGS_PATH", settings_path):
-                self.assertEqual(config_module.Config().web_search_model,
-                                 "gemini-2.5-flash-native-audio-latest")
-            settings_path.write_text(json.dumps({"webSearchModel": "gemini-3.8-flash"}),
-                                     encoding="utf-8")
-            with patch.object(config_module, "SETTINGS_PATH", settings_path):
-                self.assertEqual(config_module.Config().web_search_model,
-                                 "gemini-2.5-flash-native-audio-latest")
-
     def test_legacy_default_model_is_upgraded_but_custom_model_is_preserved(self):
         import json
         import tempfile

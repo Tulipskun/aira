@@ -18,13 +18,14 @@ from google.genai import types
 from . import gemini, media, permissions
 from .config import config
 from .store import store
-from .token_budget import assistant_token_budget, estimate_tokens, usage_tpm_tokens
 
 log = logging.getLogger("aira.assistant")
 
-# A search is a Live turn of its own: it is read until the socket goes quiet, on a clock.
-SEARCH_QUIET_SECONDS = 20.0
-SEARCH_TIMEOUT_SECONDS = 90.0
+# Search returns snippets only: the model reads titles and short excerpts, and
+# fetches a page itself with curl only when a snippet is not enough.
+SEARCH_TIMEOUT_SECONDS = 15.0
+SEARCH_MAX_RESULTS = 6
+SEARCH_SNIPPET_CHARS = 220
 
 # A secret never reaches the room: what it said is kept, the value itself is not.
 REDACTED = "[ตัดออก: ข้อมูลลับ]"
@@ -128,7 +129,8 @@ DECLARATIONS = [
                     "required": ["message_id"]}),
     types.FunctionDeclaration(
         name="web_search",
-        description="ค้นข้อมูลบนเว็บผ่าน Google Search",
+        description="ค้นเว็บ คืนหัวข้อ ข้อความย่อ และลิงก์ของผลลัพธ์อันดับต้น ๆ "
+                    "ถ้าข้อความย่อไม่พอ ใช้ curl ดึงหน้าเว็บนั้นต่อ",
         parameters={"type": "object",
                     "properties": {"query": {"type": "string", "description": "คำค้น"}},
                     "required": ["query"]}),
@@ -547,63 +549,76 @@ async def _read_attachment(channel, arguments: dict) -> dict:
             "has_visual": prepared.has_visual, "_parts": prepared.parts}
 
 
-async def _web_search(query: str) -> dict:
-    """Search with the grounded native-audio model and keep everything it says.
+def _parse_search_results(html_text: str) -> list[dict]:
+    """DuckDuckGo Lite results as title/snippet/url rows, snippets only."""
+    from html.parser import HTMLParser
+    from urllib.parse import parse_qs, unquote
 
-    That model is a Live model, so the search runs on a socket, and it keeps talking
-    after the first turn closes: the socket is read until it goes quiet instead of
-    stopping at the first turn, which is what cut answers in half.
-    """
+    class Parser(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.rows: list[dict] = []
+            self._field: str | None = None
+            self._href = ""
+            self._text: list[str] = []
+
+        def handle_starttag(self, tag, attrs):
+            if tag != "a":
+                return
+            values = dict(attrs)
+            classes = values.get("class", "")
+            if "result-link" in classes:
+                self._field, self._href, self._text = "title", values.get("href", ""), []
+            elif "result-snippet" in classes:
+                self._field, self._text = "snippet", []
+
+        def handle_data(self, data):
+            if self._field:
+                self._text.append(data)
+
+        def handle_endtag(self, tag):
+            if tag != "a" or not self._field:
+                return
+            text = " ".join("".join(self._text).split())
+            if self._field == "title" and text:
+                url = self._href
+                if "uddg=" in url:
+                    url = unquote(parse_qs(urlsplit(url).query).get("uddg", [url])[0])
+                self.rows.append({"title": text, "url": url, "snippet": ""})
+            elif self._field == "snippet" and self.rows and not self.rows[-1]["snippet"]:
+                self.rows[-1]["snippet"] = text[:SEARCH_SNIPPET_CHARS]
+            self._field = None
+
+    parser = Parser()
+    parser.feed(html_text)
+    return [row for row in parser.rows if row["url"].startswith(("http://", "https://"))]
+
+
+async def _web_search(query: str) -> dict:
+    """Snippet search on DuckDuckGo Lite: no model call, no page bodies."""
+    import aiohttp
+    from urllib.parse import quote_plus
+
     question = str(query or "").strip()
     if not question:
         return {"error": "ไม่มีคำค้น"}
-    client = gemini.live_client("gemini1")
-    reservation = await assistant_token_budget.reserve(
-        estimate_tokens(question) + 2000, label="assistant_search")
-    spent: list[int] = []
-    answer: list[str] = []
+    url = "https://lite.duckduckgo.com/lite/?q=" + quote_plus(question)
     try:
-        async with client.aio.live.connect(model=config.web_search_model, config=types.LiveConnectConfig(
-                response_modalities=[types.Modality.AUDIO],
-                output_audio_transcription=types.AudioTranscriptionConfig(),
-                tools=[types.Tool(google_search=types.GoogleSearch())])) as session:
-            gemini.shorten_live_close_timeout(session)
-            await session.send_client_content(
-                turns=types.Content(role="user", parts=[types.Part.from_text(
-                    text=question + "\n\nตอบให้จบในคำตอบเดียว และบอกแหล่งที่มาถ้ามี")]),
-                turn_complete=True)
-            stream = session.receive()
-            deadline = time.monotonic() + SEARCH_TIMEOUT_SECONDS
-            while time.monotonic() < deadline:
-                try:
-                    message = await asyncio.wait_for(stream.__anext__(),
-                                                     timeout=SEARCH_QUIET_SECONDS)
-                except (asyncio.TimeoutError, StopAsyncIteration):
-                    break
-                usage = getattr(message, "usage_metadata", None)
-                if usage is not None:
-                    spent.append(usage_tpm_tokens(usage) or 0)
-                content = getattr(message, "server_content", None)
-                if content is None:
-                    continue
-                if content.output_transcription and content.output_transcription.text:
-                    answer.append(content.output_transcription.text)
-                if getattr(content, "turn_complete", False):
-                    # The turn is over but the model may still be working: keep reading
-                    # until the socket goes quiet.
-                    continue
+        timeout = aiohttp.ClientTimeout(total=SEARCH_TIMEOUT_SECONDS)
+        headers = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"}
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(url, headers=headers) as response:
+                if response.status != 200:
+                    return {"error": f"ค้นเว็บไม่สำเร็จ (HTTP {response.status})"}
+                html_text = await response.text()
     except Exception as exc:
-        await assistant_token_budget.settle(reservation, sum(spent) or estimate_tokens(question))
         log.warning("Web search failed: %s %s", type(exc).__name__, str(exc)[:120])
         return {"error": f"ค้นเว็บไม่สำเร็จ ({type(exc).__name__})"}
-    await assistant_token_budget.settle(reservation, sum(spent) or estimate_tokens(question))
-    text = " ".join("".join(answer).split())
-    log.info("Web search: chars=%s model=%s", len(text), config.web_search_model)
-    if not text:
-        return {"error": "ค้นเว็บแล้วไม่ได้คำตอบ"}
-    # The Live path carries no grounding metadata, so there are no links to hand back;
-    # the model is asked to name its sources in the answer instead.
-    return {"answer": text[:2000], "links": []}
+    results = _parse_search_results(html_text)[:SEARCH_MAX_RESULTS]
+    log.info("Web search: query_chars=%s results=%s", len(question), len(results))
+    if not results:
+        return {"error": "ค้นเว็บแล้วไม่พบผลลัพธ์"}
+    return {"query": question, "results": results}
 
 
 IMAGE_MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
