@@ -26,7 +26,8 @@ class FakeChannel:
         self.send = AsyncMock(side_effect=self._send)
 
     async def _send(self, **kwargs):
-        message = SimpleNamespace(id=4242 + len(self.sent), **kwargs)
+        message = SimpleNamespace(id=4242 + len(self.sent),
+                                  edit=AsyncMock(), delete=AsyncMock(), **kwargs)
         self.sent.append(kwargs)
         return message
 
@@ -79,6 +80,13 @@ class DiscordRowTests(unittest.TestCase):
         self.assertEqual(row["user_name"], "Lily")
         self.assertEqual(row["character_id"], "lily")
         self.assertEqual(row["text"], "ได้เลยค่ะ")
+
+    def test_a_leftover_tool_status_line_is_not_lily_speaking(self):
+        message = self._message(
+            author=SimpleNamespace(id=1, bot=True, name="Aira", display_name="Aira"),
+            clean_content='-# 🔧 ลิลลี่กำลังใช้ `web_search("ราคาทองวันนี้")`',
+        )
+        self.assertIsNone(discord_app._discord_row(message, bot_user_id=1))
 
     def test_another_bot_or_a_webhook_is_not_part_of_the_room(self):
         other_bot = self._message(author=SimpleNamespace(id=2, bot=True, name="Mee6", display_name="Mee6"))
@@ -458,14 +466,71 @@ class CharacterTurnTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(channel.active_typing, 0)
         channel.send.assert_not_awaited()
 
-    async def test_tool_calls_are_logged_but_never_posted(self):
+    async def test_a_tool_call_posts_one_small_status_line(self):
+        turn, channel = self._turn()
+        await turn.note(LILY, 'web_search("ราคาทองวันนี้")')
+        channel.send.assert_awaited_once()
+        kwargs = channel.send.await_args.kwargs
+        self.assertEqual(kwargs["content"],
+                         '-# 🔧 ลิลลี่กำลังใช้ `web_search("ราคาทองวันนี้")`')
+        # Tool arguments are untrusted text; they must never ping the room.
+        self.assertEqual(kwargs["allowed_mentions"].everyone, False)
+        self.assertEqual(kwargs["allowed_mentions"].users, False)
+        self.assertIsNotNone(turn.status_message)
+
+    async def test_more_tools_edit_the_same_status_line(self):
+        turn, channel = self._turn()
+        await turn.note(LILY, 'web_search("ราคาทองวันนี้")')
+        status = turn.status_message
+        await turn.note(LILY, 'curl("https://example.com")')
+        channel.send.assert_awaited_once()
+        status.edit.assert_awaited_once()
+        self.assertEqual(
+            status.edit.await_args.kwargs["content"],
+            '-# 🔧 ลิลลี่กำลังใช้ `web_search("ราคาทองวันนี้")` · `curl("https://example.com")`')
+        self.assertIs(turn.status_message, status)
+
+    async def test_finish_deletes_the_status_line_after_the_answer(self):
+        turn, channel = self._turn()
+        await turn.note(LILY, 'web_search("ราคาทองวันนี้")')
+        status = turn.status_message
+        sent = await turn.finish("ทองแท่งขายออก 58,500 ค่ะ")
+        status.delete.assert_awaited_once()
+        self.assertIsNone(turn.status_message)
+        self.assertEqual(sent.content, "ทองแท่งขายออก 58,500 ค่ะ")
+        await turn.note(LILY, 'bash("ls")')
+        self.assertEqual(turn.lines, ['web_search("ราคาทองวันนี้")'])
+
+    async def test_discard_deletes_the_status_line(self):
         turn, channel = self._turn()
         await turn.note(LILY, 'read_file("aira/pipeline.py")')
-        self.assertEqual(turn.lines, ['read_file("aira/pipeline.py")'])
-        channel.send.assert_not_awaited()
-        await turn.finish("ได้เลยค่ะ")
-        await turn.note(LILY, 'bash("ls")')
-        self.assertEqual(turn.lines, ['read_file("aira/pipeline.py")'])
+        status = turn.status_message
+        await turn.discard()
+        status.delete.assert_awaited_once()
+        self.assertIsNone(turn.status_message)
+        channel.send.assert_awaited_once()
+
+    async def test_a_failed_status_post_never_breaks_the_turn(self):
+        turn, channel = self._turn()
+        refused = discord.HTTPException(
+            SimpleNamespace(status=403, reason="Forbidden"), "no permission")
+        channel.send.side_effect = [refused, SimpleNamespace(id=99, edit=AsyncMock(),
+                                                              delete=AsyncMock())]
+        await turn.note(LILY, 'web_search("ราคาทองวันนี้")')
+        self.assertIsNone(turn.status_message)
+        sent = await turn.finish("ได้เลยค่ะ")
+        self.assertEqual(sent.id, 99)
+
+    async def test_a_failed_status_edit_or_delete_never_breaks_the_turn(self):
+        turn, channel = self._turn()
+        await turn.note(LILY, 'web_search("ราคาทองวันนี้")')
+        refused = discord.HTTPException(
+            SimpleNamespace(status=500, reason="Server Error"), "boom")
+        turn.status_message.edit.side_effect = refused
+        turn.status_message.delete.side_effect = refused
+        await turn.note(LILY, 'curl("https://example.com")')
+        sent = await turn.finish("ได้เลยค่ะ")
+        self.assertEqual(sent.content, "ได้เลยค่ะ")
 
     async def test_another_characters_call_is_ignored(self):
         turn, channel = self._turn()

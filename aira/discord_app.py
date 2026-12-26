@@ -31,6 +31,9 @@ from .token_budget import assistant_token_budget, live_token_budget
 log = logging.getLogger("aira.discord")
 # The whole channel is read back; this only stops a runaway channel from paging for ever.
 HISTORY_SCAN_LIMIT = 20_000
+# A tool-status line the bot posts while Lily works and deletes when the turn ends.
+# It is room furniture, never conversation, so history rebuilds skip it too.
+TOOL_STATUS_PREFIX = "-# 🔧 "
 
 
 def _discord_row(message, bot_user_id: int | None) -> dict | None:
@@ -46,6 +49,10 @@ def _discord_row(message, bot_user_id: int | None) -> dict | None:
     if getattr(author, "bot", False) and not is_lily:
         return None
     text = str(getattr(message, "clean_content", "") or "").strip()
+    if is_lily and text.startswith(TOOL_STATUS_PREFIX):
+        # A leftover tool-status line (the turn died before deleting it) is not
+        # something Lily said, so it never enters her transcript or memory.
+        return None
     attachments = list(getattr(message, "attachments", []) or [])
     if not text and not attachments:
         return None
@@ -124,21 +131,26 @@ def batch_incoming(messages: list[dict], media_summary: str, channel) -> dict:
 class CharacterTurn:
     """Lily's turn in the room, told the way a person tells one.
 
-    Nothing is posted while she thinks: the room sees Discord's own typing indicator, the
-    way it sees a person writing. The answer lands as one message in her colour the moment
-    it exists. Tool calls are logged, never posted.
+    While she thinks the room sees Discord's own typing indicator, the way it sees a
+    person writing. When she reaches for a tool, one small subtext status line names
+    what she is using, edited in place as more tools run; it is deleted the moment the
+    answer lands (or the turn is discarded), so the room keeps only the conversation.
+    The answer lands as one message in her colour the moment it exists.
     """
 
     # The indicator is renewed while the model is still working.
     TYPING_REFRESH_SECONDS = 5.0
     # A refused send is retried a few times before the turn gives up on that message.
     RETRY_ATTEMPTS = 3
+    # Discord caps a message at 2000 characters; the status line stays under it.
+    STATUS_MAX_CHARS = 1900
 
     def __init__(self, channel, character):
         self.channel = channel
         self.character = character
         self.lines: list[str] = []
         self.message = None
+        self.status_message = None
         self._typing_task: asyncio.Task | None = None
         self._closed = False
 
@@ -168,11 +180,56 @@ class CharacterTurn:
                 await task
 
     async def note(self, character, call: str) -> None:
-        """A tool ran during this turn: it stays in the log, out of the conversation."""
+        """A tool is running: name it on the turn's one status line in the room."""
         if character.id != self.character.id or self._closed:
             return
         self.lines.append(call)
         log.info("Tool call during %s's turn: %s", self.character.id, call)
+        await self._show_status()
+
+    def _status_text(self) -> str:
+        """The status line: every tool this turn has used, oldest first, one line."""
+        shown: list[str] = []
+        length = len(TOOL_STATUS_PREFIX) + len("ลิลลี่กำลังใช้ ")
+        for call in reversed(self.lines):
+            # A backtick or newline inside an argument would break the code span.
+            clean = " ".join(str(call).replace("`", "'").split())
+            piece = f"`{clean}`"
+            extra = len(piece) + (3 if shown else 0)
+            if shown and length + extra > self.STATUS_MAX_CHARS:
+                shown.append(f"`…อีก {len(self.lines) - len(shown)} อันก่อนหน้า`")
+                break
+            shown.append(piece)
+            length += extra
+        return TOOL_STATUS_PREFIX + "ลิลลี่กำลังใช้ " + " · ".join(reversed(shown))
+
+    async def _show_status(self) -> None:
+        """Post the status line, or edit it in place as more tools run.
+
+        Cosmetic like the typing indicator: a Discord failure here is logged and the
+        turn itself keeps going.
+        """
+        try:
+            if self.status_message is None:
+                self.status_message = await self.channel.send(
+                    content=self._status_text(),
+                    allowed_mentions=discord.AllowedMentions.none())
+            else:
+                await self.status_message.edit(
+                    content=self._status_text(),
+                    allowed_mentions=discord.AllowedMentions.none())
+        except (discord.HTTPException, aiohttp.ClientError, asyncio.TimeoutError):
+            log.debug("Tool status could not be shown", exc_info=True)
+
+    async def _delete_status(self) -> None:
+        """Take the status line back out of the room; the conversation is what stays."""
+        message, self.status_message = self.status_message, None
+        if message is None:
+            return
+        try:
+            await message.delete()
+        except (discord.HTTPException, aiohttp.ClientError, asyncio.TimeoutError):
+            log.debug("Tool status could not be deleted", exc_info=True)
 
     async def finish(self, text: str, image: str = "",
                      files: list[str] | None = None,
@@ -188,12 +245,15 @@ class CharacterTurn:
             path = ROOT / item
             if path.is_file():
                 attachments.append(discord.File(path, filename=path.name))
-        return await self._send(text, attachments, reply_to)
+        sent = await self._send(text, attachments, reply_to)
+        await self._delete_status()
+        return sent
 
     async def discard(self) -> None:
         """Nothing to say after all: stop typing and leave the room as it was."""
         self._closed = True
         await self._stop_typing()
+        await self._delete_status()
 
     async def _attempt(self, action, what: str):
         """Run one Discord call, waiting out a rate limit instead of losing the message."""
