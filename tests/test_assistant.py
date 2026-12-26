@@ -335,6 +335,31 @@ class WebSearchPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["sources"], self.SOURCES)
         self.assertEqual(seen["titles"], ["a.example", "b.example"])
 
+    async def test_citations_use_the_real_page_url_not_the_redirect(self):
+        # Both a.example redirects land on the same real page; it is
+        # summarised once and cited by its real URL, while the unfetched
+        # source keeps its grounded redirect.
+        async def fetch(source):
+            if source["title"] == "dead.example":
+                return None
+            return {"title": source["title"], "url": "https://a.example/real",
+                    "source_url": source["url"], "text": "เนื้อหา"}
+
+        async def summarize(question, pages):
+            self.assertEqual(len(pages), 1)
+            return "สรุป (a.example)"
+
+        with patch.object(assistant_tools, "_grounded_search",
+                          new=AsyncMock(return_value=self._grounded())), \
+             patch.object(assistant_tools, "_fetch_page", new=fetch), \
+             patch.object(assistant_tools, "_summarize_search", new=summarize):
+            result = await assistant_tools._web_search("ราคาทองวันนี้")
+        self.assertEqual(result["fetched"], 1)
+        self.assertEqual(result["links"],
+                         ["https://a.example/real", "https://dead.example/3"])
+        self.assertEqual([s["url"] for s in result["sources"]],
+                         ["https://a.example/real", "https://dead.example/3"])
+
     async def test_no_fetchable_page_returns_the_grounded_result(self):
         summarize = AsyncMock()
         with patch.object(assistant_tools, "_grounded_search",

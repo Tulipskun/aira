@@ -739,7 +739,11 @@ async def _fetch_page(source: dict) -> dict | None:
                  source.get("title"), len(text))
         return None
     host = urlsplit(fetched["url"]).hostname or ""
-    return {"title": str(source.get("title") or host), "url": url,
+    # The grounded URL is an opaque redirect; the fetch already followed it,
+    # so hand back the real page URL for citations, keeping the redirect
+    # only as the key that maps this page to its grounded source.
+    return {"title": str(source.get("title") or host),
+            "url": str(fetched.get("url") or url), "source_url": url,
             "text": text[:FETCH_PAGE_CHARS]}
 
 
@@ -827,7 +831,28 @@ async def _web_search(query: str) -> dict:
         return grounded
     grounded_at = time.monotonic()
     fetched = await asyncio.gather(*(_fetch_page(source) for source in grounded["sources"]))
-    pages = [page for page in fetched if page]
+    # Two redirects can land on the same page; summarise it once, and cite
+    # the real page URL instead of the opaque grounded redirect wherever
+    # the fetch resolved one. Unfetched sources keep their redirect.
+    pages = []
+    final_by_source = {}
+    for page in fetched:
+        if not page:
+            continue
+        final_by_source[str(page.get("source_url") or page["url"])] = page["url"]
+        if page["url"] not in {kept["url"] for kept in pages}:
+            pages.append(page)
+    if final_by_source:
+        sources = []
+        for source in grounded["sources"]:
+            resolved = {**source,
+                        "url": final_by_source.get(source["url"], source["url"])}
+            if resolved["url"] not in {kept["url"] for kept in sources}:
+                sources.append(resolved)
+        grounded = {**grounded,
+                    "links": list(dict.fromkeys(
+                        final_by_source.get(link, link) for link in grounded["links"])),
+                    "sources": sources}
     fetched_at = time.monotonic()
     summary = ""
     if pages:
